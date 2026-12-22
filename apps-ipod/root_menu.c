@@ -1407,7 +1407,8 @@ static int root_menu_off_find(const struct menu_item_ex *item)
  * shows it there, and turning it on leaves it there. Podcasts and the tagnavi
  * rows are left out: their settings and tagnavi.config place them. The
  * Arcade joins turned on instead: it shows itself only once a game is found
- * (item_callback()), so it costs an order saved before it nothing. */
+ * (item_callback()), so it costs an order saved before it nothing. So does
+ * the X5's USB mode, the only quick way to Files and the DAC. */
 static const struct {
     const struct menu_item_ex *item;
     const struct menu_item_ex *after[3];
@@ -1453,7 +1454,11 @@ static void root_menu_place(int idx, int home)
             break;
         }
     }
-    if (item == &arcade_item)
+    if (item == &arcade_item
+#ifdef FIIO_X5_USB_MODE_SELECTOR
+        || item == &usb_mode_row
+#endif
+        )
     {
         if (count < MAX_MENU_ITEMS)
         {
