@@ -3,8 +3,8 @@
  * does with the cards while it owns them.
  *
  * It looks like the menus: the background and the top bar are the theme's own
- * background layer, the panels those of its Quick Settings. The theme itself
- * is off, see usb_screen_fix_viewports(). Everything drawn here has to be in
+ * background layer, the panels like those of its Quick Settings. The theme
+ * itself is off, see usb_screen_fix_viewports(). Everything drawn here has to be in
  * the font cache before the cards are handed over, see cache_glyphs().
  *
  * This software is distributed on an "AS IS" basis, WITHOUT WARRANTY OF ANY
@@ -97,7 +97,6 @@ static struct
     char text[NUM_FIELDS][64];
     unsigned colour[NUM_FIELDS];
     unsigned bar_text, bright, soft, dim, mark;
-    unsigned tint;           /* of the panels */
     bool own_bar;            /* the theme has no background to take it from */
     bool present[2];
     unsigned long tenths[2]; /* of a GB */
@@ -159,7 +158,7 @@ static void draw_behind(struct viewport *vp)
         blend = PANEL_BLEND;
     else if (vp->y < BAR_H && files.own_bar)
         blend = BAR_BLEND;
-    lcd_set_foreground(files.tint);
+    lcd_set_foreground(LCD_WHITE);
     lcd_blendrect(0, 0, vp->width, vp->height, blend);
 }
 
@@ -437,8 +436,7 @@ void fiiox5_usb_files_open(void)
     files.bright = LCD_WHITE;
     files.soft = theme_colour("vivid>85:bdbdbd");
     files.mark = theme_colour("vivid>60:ffffff");
-    files.dim = LCD_RGBPACK(0x80, 0x80, 0x80);
-    files.tint = dynamic_colors_resolve(LCD_WHITE);
+    files.dim = LCD_RGBPACK(0x98, 0x98, 0x98);
 
     skin_backdrop_show(sb_get_backdrop(SCREEN_MAIN));
     files.own_bar = lcd_get_backdrop() == NULL;
@@ -452,7 +450,9 @@ void fiiox5_usb_files_open(void)
 
     open_viewport(&vp, 0, BAR_H, LCD_WIDTH, LCD_HEIGHT - BAR_H);
     lcd_clear_viewport();
-    lcd_set_foreground(files.tint);
+    /* White, not the album's colour as in the theme: that is hard to see on
+     * art of the same colour. The theme keeps the art dark enough for it. */
+    lcd_set_foreground(LCD_WHITE);
     lcd_set_drawmode(DRMODE_FG);
     if (round_rect_mask_size(PANEL_RADIUS) <= (int)sizeof(mask))
     {
