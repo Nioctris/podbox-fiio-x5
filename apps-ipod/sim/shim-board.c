@@ -108,6 +108,14 @@ void piezo_button_beep(bool beep, bool force)
     (void)force;
 }
 
+#ifndef HAS_BUTTON_HOLD
+/* The FiiO X5 has no hold switch */
+bool button_hold(void)
+{
+    return false;
+}
+#endif
+
 /* main.c's storage-failure screen. Defined per target under firmware/target/,
  * none of which is built here. */
 bool dbg_ports(void)

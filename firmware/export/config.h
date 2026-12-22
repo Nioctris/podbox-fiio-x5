@@ -161,6 +161,7 @@
 #define HIBY_R3PROII_PAD   79
 #define HIDIZS_AP80MAX_PAD 80
 #define PSP_PAD            81
+#define FIIO_X5_PAD        90
 
 /* CONFIG_REMOTE_KEYPAD */
 #define H100_REMOTE   1
@@ -277,6 +278,7 @@
 #define LCD_SHANLING_Q1   70 /* as used by the Shanling Q1 */
 #define LCD_EROSQ         71 /* as used by the ErosQ (native) */
 #define LCD_ECHO_R1       72 /* ILI9342, as used by the Echo R1 */
+#define LCD_FIIOX5        90 /* R61509-family panel used by the FiiO X5 */
 #define LCD_AGPTEK_ROCKER 73 /* ST7735S, as used by the Agptek Rocker (native) */
 #define LCD_HIBY_R1       74 /* as used by the HiBy R1 (native) */
 
@@ -570,6 +572,8 @@ Lyre prototype 1 */
 #include "config/agptekrocker.h"
 #elif defined(XDUOO_X3)
 #include "config/xduoox3.h"
+#elif defined(FIIO_X5)
+#include "config/fiiox5.h"
 #elif defined(XDUOO_X3II)
 #include "config/xduoox3ii.h"
 #elif defined(XDUOO_X20)

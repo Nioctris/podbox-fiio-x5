@@ -885,6 +885,8 @@ int backlight_get_current_timeout(void)
         && remote_button_hold()
 #elif defined(HAS_BUTTON_HOLD)
         && button_hold()
+#elif defined(FIIO_X5)
+        && false /* no hold switch, and PodBox has no soft lock */
 #else
         && is_keys_locked()
 #endif

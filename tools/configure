@@ -3850,6 +3850,27 @@ fi
     sysfont="08-Rockfont"
     ;;
 
+   302|fiiox5)
+    target_id=125
+    modelname="fiiox5"
+    target="FIIO_X5"
+    memory=64
+    mipselcc
+    tool="cp"
+    bmp2rb_mono="$rootdir/tools/bmp2rb -f 0"
+    bmp2rb_native="$rootdir/tools/bmp2rb -f 4"
+    output="rockbox.x5"
+    appextra=""
+    plugins="no"
+    toolset=$genericbitmaptools
+    boottool="cp"
+    bootoutput="bootloader-x5.bin"
+    t_cpu="mips"
+    t_manufacturer="ingenic_jz47xx"
+    t_model="fiio_x5"
+    sysfont="20-Terminus"
+    ;;
+
    242|xduoox3ii)
     target_id=110
     application=yes

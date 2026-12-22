@@ -1231,8 +1231,15 @@ void sound_settings_apply(void)
     sound_set(SOUND_VOLUME, global_status.volume);
     sound_set(SOUND_CHANNELS, global_settings.channel_config);
     sound_set(SOUND_STEREO_WIDTH, global_settings.stereo_width);
+#ifdef AUDIOHW_HAVE_BASS_CUTOFF
     sound_set(SOUND_BASS_CUTOFF, global_settings.bass_cutoff);
+#endif
+#ifdef AUDIOHW_HAVE_TREBLE_CUTOFF
     sound_set(SOUND_TREBLE_CUTOFF, global_settings.treble_cutoff);
+#endif
+#ifdef AUDIOHW_HAVE_FILTER_ROLL_OFF
+    sound_set_filter_roll_off(global_settings.roll_off);
+#endif
 }
 
 /* Shared bold UI font id (see font_get_ui_bold()); -1 when none is loaded. */

@@ -446,6 +446,13 @@
 #define UI_LCD_POSX                 29
 #define UI_LCD_POSY                 25
 
+#elif defined(FIIO_X5)
+#define UI_TITLE                    "FiiO X5"
+#define UI_WIDTH                    400 /* no skin bitmap: LCD only */
+#define UI_HEIGHT                   360
+#define UI_LCD_POSX                 0
+#define UI_LCD_POSY                 0
+
 #elif defined(XDUOO_X3)
 #define UI_TITLE                    "xDuoo X3"
 #define UI_WIDTH                    192 /* width of GUI window */

@@ -14,6 +14,7 @@ HOST="${2:-native}"
 case "$TARGET" in
     ipod6g|6g)    TARGET=ipod6g ;;
     ipodvideo|5g) TARGET=ipodvideo ;;
+    fiiox5|x5)    TARGET=fiiox5 ;;
     *)
         echo "Usage: $0 [ipod6g|6g|ipodvideo|5g] [native|win]"
         echo "  ipod6g / 6g      iPod Classic 6G/7G (default)"
@@ -104,6 +105,12 @@ make zip
 # wrote under .rockbox -- library/, logs/, config.cfg -- is kept, and so is a
 # file the build no longer ships: delete simdisk/.rockbox by hand to drop one.
 unzip -oq rockbox.zip -d simdisk/
+
+# The shipped theme is drawn for 320x240; the X5 gets its own copy on top.
+if [ "$TARGET" = fiiox5 ]; then
+    python3 ../tools/x5_theme.py ../themes/scrim theme-x5
+    cp -R theme-x5/.rockbox simdisk/
+fi
 
 echo
 if [ "$HOST" = native ]; then

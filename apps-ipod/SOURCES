@@ -378,6 +378,8 @@ input/usb_keymaps.c
 #endif
 #if (CONFIG_KEYPAD == IPOD_4G_PAD)
 input/keymap_ipod.c
+#elif (CONFIG_KEYPAD == FIIO_X5_PAD)
+input/keymap_x5.c
 #else
 #error "Unsupported CONFIG_KEYPAD for this fork (expected IPOD_4G_PAD)"
 #endif

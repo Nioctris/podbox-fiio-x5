@@ -534,6 +534,9 @@ struct user_settings
     int stereo_width; /* 0-255% */
 
     int bass_cutoff;
+#ifdef AUDIOHW_HAVE_FILTER_ROLL_OFF
+    int roll_off;
+#endif
     int treble_cutoff;
 
     /* Crossfade */

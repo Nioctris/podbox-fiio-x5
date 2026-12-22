@@ -58,20 +58,28 @@ struct art_size
  * size from the next larger one. Keep ART_CACHE_MAX_DIM >= the largest 'dim';
  * it sizes the decode work buffer. Changing a dim or fit alters the cached
  * pixels, so bump ART_CACHE_FORMAT_VERSION to force a regenerate. */
+#if LCD_WIDTH >= 400
+#define ART_COVERFLOW_DIM 176
+#define ART_WPS_DIM       400
+#else
+#define ART_COVERFLOW_DIM 128
+#define ART_WPS_DIM       300
+#endif
+
 static const struct art_size art_sizes[] =
 {
     /* Columns because the carousel renders slides column by column for the
      * perspective transform, and it is this size's only reader. */
-    { "coverflow", 128, AA_FIT_COVER, AA_COLUMNS },/* carousel slides (DISPLAY_WIDTH) */
+    { "coverflow", ART_COVERFLOW_DIM, AA_FIT_COVER, AA_COLUMNS },/* carousel slides (DISPLAY_WIDTH) */
     { "list",       44, AA_FIT_COVER, AA_ROWS    },/* database album rows, in a 46px row */
-    { "wps",       300, AA_FIT_COVER, AA_ROWS    },/* now-playing / miniplayer art */
+    { "wps",       ART_WPS_DIM, AA_FIT_COVER, AA_ROWS    },/* now-playing / miniplayer art */
 };
 
 #define ART_CACHE_NUM_SIZES \
     ((int)(sizeof(art_sizes) / sizeof(art_sizes[0])))
 
 /* Must be >= the largest 'dim' in art_sizes[] above. */
-#define ART_CACHE_MAX_DIM 300
+#define ART_CACHE_MAX_DIM ART_WPS_DIM
 
 /* Sizes the decode work buffer (see aa_run_pass()), which stages the largest
  * size at this aspect before cropping it square. Raising it costs memory during
