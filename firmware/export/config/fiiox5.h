@@ -103,8 +103,8 @@
 #define FIIO_X5_LCD_GPIO_BITBANG
 #define FIIO_X5_SYSTEM_METERS
 
-/* The X5's USB classes are not ported to PodBox's USB stack yet */
-/* #define FIIO_X5_PODBOX_USB */
+/* USB runs on the X5's own stack, fiio_x5/usbstack, not on usbstack/ */
+#define FIIO_X5_PODBOX_USB
 
 #ifndef BOOTLOADER
 #define FIIO_X5_FULL_FIRMWARE

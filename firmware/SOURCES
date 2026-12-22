@@ -31,7 +31,9 @@ target/hosted/debug-hosted.c
 
 #endif
 system.c
+#if !defined(FIIO_X5) || !defined(HAVE_USBSTACK)
 usb.c
+#endif
 #if defined(ROCKBOX_HAS_LOGF) || defined(ROCKBOX_HAS_LOGDISKF)
 logf.c
 #endif /* ROCKBOX_HAS_LOGF */
@@ -962,7 +964,17 @@ target/arm/s5l8702/lcd-asm-s5l8702.S
 #endif
 
 /* USB Stack */
-#if defined(HAVE_USBSTACK) && (!defined(BOOTLOADER) || defined(HAVE_BOOTLOADER_USB_MODE))
+#if defined(FIIO_X5) && defined(HAVE_USBSTACK) && !defined(BOOTLOADER)
+/* The X5's own port of the classes, with its USB thread */
+target/mips/ingenic_jz47xx/fiio_x5/usbstack/usb.c
+target/mips/ingenic_jz47xx/fiio_x5/usbstack/usb_core.c
+target/mips/ingenic_jz47xx/fiio_x5/usbstack/usb_storage.c
+target/mips/ingenic_jz47xx/fiio_x5/usbstack/usb_serial.c
+target/mips/ingenic_jz47xx/fiio_x5/usbstack/usb_audio.c
+target/mips/ingenic_jz47xx/fiio_x5/usbstack/usb_charging_only.c
+target/mips/ingenic_jz47xx/fiio_x5/usbstack/usb_hid.c
+usbstack/usb_log.c
+#elif defined(HAVE_USBSTACK) && (!defined(BOOTLOADER) || defined(HAVE_BOOTLOADER_USB_MODE))
 usbstack/usb_core.c
 #ifndef BOOTLOADER
 usbstack/usb_log.c

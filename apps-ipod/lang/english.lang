@@ -28250,3 +28250,496 @@
     *: "Progress Line"
   </voice>
 </phrase>
+<phrase>
+  id: LANG_USB_MODE_FILES
+  desc: FiiO X5 USB mode: SD card access
+  user: core
+  <source>
+    *: none
+    fiiox5: "Files"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "Files"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "Files"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_USB_MODE_DAC
+  desc: FiiO X5 USB mode: audio output
+  user: core
+  <source>
+    *: none
+    fiiox5: "DAC"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "DAC"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "DAC"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_USB_MODE_DEV
+  desc: FiiO X5 USB mode: development monitor
+  user: core
+  <source>
+    *: none
+    fiiox5: "Dev / Debug"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "Dev / Debug"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "Dev Debug"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_USB_CHARGING
+  desc: in the USB menu, FiiO X5
+  user: core
+  <source>
+    *: none
+    fiiox5: "Charge from USB"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "Charge from USB"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "Charge from USB"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_USB_CURRENT
+  desc: in the USB menu, FiiO X5
+  user: core
+  <source>
+    *: none
+    fiiox5: "Current from USB"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "Current from USB"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "Current from USB"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_NOT_DAC
+  desc: in the USB menu, FiiO X5
+  user: core
+  <source>
+    *: none
+    fiiox5: "Except in DAC mode"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "Except in DAC mode"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "Except in DAC mode"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_PURE_DAC
+  desc: in the USB menu, FiiO X5; bypass EQ and tone for USB audio
+  user: core
+  <source>
+    *: none
+    fiiox5: "Pure DAC (No Sound Processing)"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "Pure DAC (No Sound Processing)"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "Pure DAC (No Sound Processing)"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_USB_SPEED
+  desc: bus speed of the USB DAC mode
+  user: core
+  <source>
+    *: none
+    fiiox5: "USB DAC Speed"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "USB DAC Speed"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "USB DAC Speed"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_DAC_PLAYING
+  desc: on the USB DAC screen
+  user: core
+  <source>
+    *: none
+    fiiox5: "Playing"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "Playing"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "Playing"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_DAC_SILENT
+  desc: on the USB DAC screen
+  user: core
+  <source>
+    *: none
+    fiiox5: "No sound"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "No sound"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "No sound"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_DAC_WAITING
+  desc: on the USB DAC screen
+  user: core
+  <source>
+    *: none
+    fiiox5: "Waiting for a host"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "Waiting for a host"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "Waiting for a host"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_DAC_NO_ANSWER
+  desc: on the USB DAC screen
+  user: core
+  <source>
+    *: none
+    fiiox5: "No answer from host"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "No answer from host"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "No answer from host"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_DAC_BUFFER
+  desc: on the USB DAC screen
+  user: core
+  <source>
+    *: none
+    fiiox5: "Buffer"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "Buffer"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "Buffer"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_DAC_SOUND
+  desc: on the USB DAC screen
+  user: core
+  <source>
+    *: none
+    fiiox5: "Sound"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "Sound"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "Sound"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_DAC_LOST
+  desc: on the USB DAC screen
+  user: core
+  <source>
+    *: none
+    fiiox5: "Lost"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "Lost"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "Lost"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_DAC_BREAKS
+  desc: on the USB DAC screen
+  user: core
+  <source>
+    *: none
+    fiiox5: "Breaks"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "Breaks"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "Breaks"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_DAC_REC_HINT
+  desc: on the USB DAC screen
+  user: core
+  <source>
+    *: none
+    fiiox5: "Hold Shortcuts to record"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "Hold Shortcuts to record"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "Hold Shortcuts to record"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_DAC_REC_ARMED
+  desc: on the USB DAC screen
+  user: core
+  <source>
+    *: none
+    fiiox5: "Recording starts with the sound"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "Recording starts with the sound"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "Recording starts with the sound"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_DAC_REC_BUSY
+  desc: on the USB DAC screen
+  user: core
+  <source>
+    *: none
+    fiiox5: "Please wait..."
+  </source>
+  <dest>
+    *: none
+    fiiox5: "Please wait..."
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "Please wait..."
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_DAC_REC_SAVED
+  desc: on the USB DAC screen
+  user: core
+  <source>
+    *: none
+    fiiox5: "Saved"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "Saved"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "Saved"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_DAC_REC_ERROR
+  desc: on the USB DAC screen
+  user: core
+  <source>
+    *: none
+    fiiox5: "Recording failed, error"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "Recording failed, error"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "Recording failed, error"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_DAC_REC
+  desc: on the USB DAC screen
+  user: core
+  <source>
+    *: none
+    fiiox5: "Recording"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "Recording"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "Recording"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_DAC_MENU
+  desc: on the USB DAC screen and in its menu
+  user: core
+  <source>
+    *: none
+    fiiox5: "USB DAC"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "USB DAC"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "USB DAC"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_DAC_MENU_HINT
+  desc: on the USB DAC screen and in its menu
+  user: core
+  <source>
+    *: none
+    fiiox5: "Hold the center button for the menu"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "Hold the center button for the menu"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "Hold the center button for the menu"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_DAC_REC_START
+  desc: on the USB DAC screen and in its menu
+  user: core
+  <source>
+    *: none
+    fiiox5: "Start Recording"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "Start Recording"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "Start Recording"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_DAC_REC_STOP
+  desc: on the USB DAC screen and in its menu
+  user: core
+  <source>
+    *: none
+    fiiox5: "Stop Recording"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "Stop Recording"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "Stop Recording"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_METER_SCALE
+  desc: level meters of the USB DAC screen
+  user: core
+  <source>
+    *: none
+    fiiox5: "Level Meter Scale"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "Level Meter Scale"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "Level Meter Scale"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_METER_FULL
+  desc: level meters of the USB DAC screen
+  user: core
+  <source>
+    *: none
+    fiiox5: "Full"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "Full"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "Full"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_FILES_EXIT
+  desc: on the USB screen, FiiO X5; two buttons
+  user: core
+  <source>
+    *: none
+    fiiox5: "Back or center button: leave Files"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "Back or center button: leave Files"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "Back or center button: leave Files"
+  </voice>
+</phrase>

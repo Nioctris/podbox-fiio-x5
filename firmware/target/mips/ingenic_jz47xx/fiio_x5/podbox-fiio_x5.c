@@ -62,16 +62,20 @@ void accessory_supply_set(bool enable)
     (void)enable;
 }
 
+#ifndef HAVE_USBSTACK
 /* The charger follows the AXP192's own settings */
 void usb_charging_enable(int state)
 {
     (void)state;
 }
+#endif
 
+#ifndef HAVE_USBSTACK
 void usb_set_hid(bool enable)
 {
     (void)enable;
 }
+#endif
 
 void piezo_init(void)
 {
@@ -91,6 +95,14 @@ int battery_default_capacity(void)
 {
     return BATTERY_CAPACITY_DEFAULT;
 }
+
+#ifdef HAVE_USBSTACK
+/* The input current is the X5's own setting, not the computer's answer */
+void usb_charging_maxcurrent_change(int maxcurrent)
+{
+    (void)maxcurrent;
+}
+#endif
 
 #ifndef HAVE_USBSTACK
 /* No data over USB yet: the cable only charges */

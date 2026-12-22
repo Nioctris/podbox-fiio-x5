@@ -1111,6 +1111,13 @@ struct user_settings
     int afr_enabled;
 
     int usb_mode;
+#ifdef FIIO_X5
+    int fiiox5_usb_charging; /* FIIOX5_CHARGE_* */
+    int fiiox5_usb_current;  /* FIIOX5_CURRENT_* */
+    bool fiiox5_pure_dac;    /* no DSP on the USB stream */
+    int fiiox5_usb_speed;    /* USB DAC, FIIOX5_USB_SPEED_* */
+    int fiiox5_meter_scale;  /* USB DAC screen: 0 follows the music, 1 full */
+#endif
     int playback_log; /* 0=off, 1=generic (ROCKBOX_DIR/playback.log),
                          2=Audioscrobbler (/.scrobbler.log) */
 };

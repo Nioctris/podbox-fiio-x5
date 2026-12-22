@@ -1445,6 +1445,11 @@ Lyre prototype 1 */
 #define USB_ENABLE_AUDIO
 #endif
 
+#ifdef FIIO_X5_USB_MODE_SELECTOR
+#define USB_ENABLE_SERIAL
+#define USB_ENABLE_CHARGING_ONLY
+#endif
+
 #if defined(USB_HAS_INTERRUPT) && defined(USB_HAS_ISOCHRONOUS) && USB_VENDOR_ID == 0x05ac
 #define USB_ENABLE_IAP
 #endif

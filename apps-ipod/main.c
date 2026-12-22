@@ -84,6 +84,10 @@
 #include "bootdata.h"
 
 #include "screens/shortcuts.h"
+#ifdef FIIO_X5
+#include <stdlib.h>
+#include "screens/system/fiiox5_usb_ui.h"
+#endif
 
 #include "iap.h"
 #include "iap/iap-library.h"
@@ -163,6 +167,13 @@ int main(void)
     /* Keep the order of this 3
      * Must be done before any code uses the multi-screen API */
     /* All threads should be created and public queues registered by now */
+#ifdef FIIO_X5_USB_MODE_SELECTOR
+    /* Files hands the cards to the computer: a choice for the moment, not a
+     * state to start the player in with a cable connected. */
+    if (global_settings.usb_mode == USB_MODE_MASS_STORAGE)
+        global_settings.usb_mode = USB_MODE_CHARGE;
+    usb_set_mode(global_settings.usb_mode);
+#endif
     usb_start_monitoring();
 
 #if !defined(DISABLE_ACTION_REMAP) && defined(CORE_KEYREMAP_FILE)
@@ -180,6 +191,13 @@ int main(void)
 #endif
 
     global_status.last_volume_change = 0;
+#ifdef FIIO_X5_USB_MODE_SELECTOR
+    if (global_settings.usb_mode == USB_MODE_DAC)
+        fiiox5_usb_dac_screen();
+#elif defined(FIIO_X5)
+    if (getenv("X5_USB_DEMO") != NULL)
+        fiiox5_usb_dac_screen();
+#endif
     /* no calls INIT_ATTR functions after this point anymore!
      * see definition of INIT_ATTR in config.h */
     CHART(">root_menu");
@@ -726,6 +744,9 @@ static void init(void)
                 disk_set_sector_multiplier(IF_MD(i,) DEFAULT_VIRT_SECTOR_SIZE/SECTOR_SIZE);
 #endif
 
+#ifdef FIIO_X5_USB_MODE_SELECTOR
+            usb_set_mode(USB_MODE_MASS_STORAGE);
+#endif
             usb_start_monitoring();
             while(button_get(true) != SYS_USB_CONNECTED) {};
             gui_usb_screen_run(true, button_get_data());
@@ -797,8 +818,12 @@ static void init(void)
      * itself -- doing it from the USB thread wedges the player. Skipped
      * entirely when the setting is off, which is what keeps the ~129K off
      * everyone who does not use a USB-DAC. */
+#ifdef FIIO_X5
+    usb_audio_alloc_buffers();
+#else
     if (global_settings.usb_audio != 0)
         usb_audio_alloc_buffers();
+#endif
 #endif
 
     boot_progress(BOOT_AUDIO, 0, 0, str(LANG_WAIT));

@@ -191,6 +191,9 @@ screens/playback/quick_screen.c
 #endif
 #ifndef USB_NONE
 screens/system/usb_screen.c
+#ifdef FIIO_X5
+screens/system/fiiox5_usb_ui.c
+#endif
 #endif
 
 /* Core-linked "Album covers" screen, ported from the pictureflow plugin.

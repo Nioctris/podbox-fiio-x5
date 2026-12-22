@@ -1365,6 +1365,7 @@ static int usb_info_callback(int btn, struct gui_synclist *lists)
     simplelist_addline("Charge only: %s", r->power_only ? "YES" : "no");
     simplelist_addline("Host present: %s", usb_host_is_present() ? "Yes" : "No");
 
+#ifdef HAVE_USB_HOST
     const struct usb_drv_hw_info *hw = usb_drv_get_hw_info();
     simplelist_setline("Controller:");
     if (hw->nregs == 0)
@@ -1377,6 +1378,7 @@ static int usb_info_callback(int btn, struct gui_synclist *lists)
             simplelist_addline("  %s: %08lx", hw->regs[i].name,
                                (unsigned long)hw->regs[i].val);
     }
+#endif
 
     simplelist_setline("Enumeration:");
     simplelist_addline("  bus resets: %d", r->bus_resets);
@@ -1476,6 +1478,7 @@ static bool dbg_usb_log(void)
     return ret;
 }
 
+#ifdef HAVE_USB_HOST
 /* The enumerated device, one line per interface setting with its endpoints
  * on the same line. Endpoints read as address, type and max packet size;
  * "fb" marks an isochronous feedback endpoint. */
@@ -1635,6 +1638,7 @@ static bool dbg_usb_host_probe(void)
     usb_set_host_probe(false);
     return ret;
 }
+#endif /* HAVE_USB_HOST */
 
 #endif /* HAVE_USBSTACK */
 
@@ -2108,7 +2112,9 @@ static const struct {
 #ifdef HAVE_USBSTACK
         { "USB info", dbg_usb_info, false, NULL },
         { "USB log", dbg_usb_log, false, NULL },
+#ifdef HAVE_USB_HOST
         { "USB host probe", dbg_usb_host_probe, false, NULL },
+#endif
 #endif
 #if defined(USB_ENABLE_AUDIO)
         { "USB sound card", dbg_usb_audio, false, NULL },

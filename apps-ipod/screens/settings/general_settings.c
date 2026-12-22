@@ -26,6 +26,10 @@
 #include "screens/browse/browser_db.h"
 #include "screens/music_menu_config.h"
 #include "usb.h"
+#ifdef FIIO_X5
+#include "audio.h"
+#include "screens/system/fiiox5_usb_ui.h"
+#endif
 #ifdef IPOD_ACCESSORY_PROTOCOL
 #include "iap.h"                 /* iap_accessory_present */
 #endif
@@ -405,6 +409,7 @@ MAKE_MENU(file_menu, ID2P(LANG_DIR_BROWSER), NULL,
 MENUITEM_SETTING(battery_capacity, &global_settings.battery_capacity, NULL);
 #endif
 
+#ifndef FIIO_X5
 static int usbcharging_callback(int action,
                                 const struct menu_item_ex *this_item,
                                 struct gui_synclist *this_list)
@@ -420,7 +425,39 @@ static int usbcharging_callback(int action,
     return action;
 }
 MENUITEM_SETTING(usb_charging, &global_settings.usb_charging, usbcharging_callback);
+#endif
+#ifdef FIIO_X5_USB_MODE_SELECTOR
+static int fiiox5_usb_mode_callback(int action,
+                                    const struct menu_item_ex *this_item,
+                                    struct gui_synclist *this_list)
+{
+    (void)this_item;
+    (void)this_list;
+    if (action == ACTION_EXIT_MENUITEM
+        && global_settings.usb_mode != usb_get_mode())
+    {
+        /* Here rather than on the USB thread, which has a computer waiting */
+        if (global_settings.usb_mode == USB_MODE_DAC)
+            audio_stop();
+        usb_set_mode(global_settings.usb_mode);
+        settings_save();
+    }
+    return action;
+}
+MENUITEM_SETTING(usb_mode, &global_settings.usb_mode,
+                 fiiox5_usb_mode_callback);
+
+int fiiox5_usb_mode_menu(void)
+{
+    do_setting_from_menu(&usb_mode, NULL);
+    fiiox5_usb_mode_callback(ACTION_EXIT_MENUITEM, &usb_mode, NULL);
+    if (usb_get_mode() == USB_MODE_DAC)
+        fiiox5_usb_dac_screen();
+    return 0;
+}
+#else
 MENUITEM_SETTING(usb_mode, &global_settings.usb_mode, NULL);
+#endif
 /* Disk */
 MENUITEM_SETTING(disk_spindown, &global_settings.disk_spindown, NULL);
 MENUITEM_SETTING_W_LABEL(storage_mode, &global_settings.storage_mode,
@@ -551,8 +588,10 @@ static int remote_track_skip_callback(int action,
 MENUITEM_SETTING(remote_track_skip, &global_settings.remote_track_skip,
                  remote_track_skip_callback);
 #endif
+#ifndef FIIO_X5
 MENUITEM_SETTING(usb_hid, &global_settings.usb_hid, NULL);
 MENUITEM_SETTING(usb_keypad_mode, &global_settings.usb_keypad_mode, NULL);
+#endif
 #ifdef HAVE_USB_HOST_AUDIO
 MENUITEM_SETTING(usb_dac_output, &global_settings.usb_dac_output, NULL);
 
@@ -613,7 +652,7 @@ MENUITEM_FUNCTION_DYNTEXT(usb_dac_toggle_item, 0, usb_dac_toggle,
 MAKE_MENU(usb_dac_menu, ID2P(LANG_USB_DAC_OUTPUT), 0, Icon_NOICON,
           &usb_dac_output, &usb_dac_toggle_item);
 #endif
-#ifdef USB_ENABLE_AUDIO
+#if defined(USB_ENABLE_AUDIO) && !defined(FIIO_X5)
 /* The receive buffers are claimed at boot, from this setting -- the driver
  * cannot claim them itself, because doing that from the USB thread wedges the
  * player. So switching this on takes effect at the next start. */
@@ -731,6 +770,70 @@ MAKE_MENU(debug_logs_menu, ID2P(LANG_DEBUG_LOG), debug_logs_menu_callback,
             &debug_log_files,
             &debug_log_all_off_func);
 
+#ifdef FIIO_X5
+MENUITEM_SETTING(fiiox5_usb_charging, &global_settings.fiiox5_usb_charging,
+                 NULL);
+MENUITEM_SETTING(fiiox5_usb_current, &global_settings.fiiox5_usb_current,
+                 NULL);
+MENUITEM_SETTING(fiiox5_pure_dac, &global_settings.fiiox5_pure_dac, NULL);
+MENUITEM_SETTING(fiiox5_usb_speed, &global_settings.fiiox5_usb_speed, NULL);
+MENUITEM_SETTING(fiiox5_meter_scale, &global_settings.fiiox5_meter_scale,
+                 NULL);
+
+/* Held center button on the USB DAC screen */
+static char *usb_record_name(int selected_item, void *data,
+                             char *buffer, size_t buffer_len)
+{
+    (void)selected_item; (void)data; (void)buffer; (void)buffer_len;
+    return (char *)str(fiiox5_usb_record_wanted() ? LANG_FIIOX5_DAC_REC_STOP :
+                                                    LANG_FIIOX5_DAC_REC_START);
+}
+MENUITEM_FUNCTION_DYNTEXT(fiiox5_usb_record, 0, fiiox5_usb_record_toggle,
+                          usb_record_name, NULL, NULL, NULL, Icon_Recording);
+
+#ifdef FIIO_X5_USB_MODE_SELECTOR
+/* Another mode ends the DAC screen, so close its menu too. */
+static int dac_change_usb_mode(void)
+{
+    do_setting_from_menu(&usb_mode, NULL);
+    fiiox5_usb_mode_callback(ACTION_EXIT_MENUITEM, &usb_mode, NULL);
+    return usb_get_mode() != USB_MODE_DAC;
+}
+MENUITEM_FUNCTION(dac_usb_mode, MENU_FUNC_CHECK_RETVAL, ID2P(LANG_USB_MODE),
+                  dac_change_usb_mode, NULL, Icon_Menu_setting);
+#endif
+
+MAKE_MENU(fiiox5_dac_menu, ID2P(LANG_FIIOX5_DAC_MENU), NULL, Icon_Audio,
+            &fiiox5_usb_record,
+            &sound_settings,
+            &fiiox5_pure_dac,
+            &fiiox5_meter_scale,
+            &backlight_menu,
+            &fiiox5_usb_speed,
+            &fiiox5_usb_charging,
+            &fiiox5_usb_current
+#ifdef FIIO_X5_USB_MODE_SELECTOR
+            , &dac_usb_mode
+#endif
+         );
+
+int fiiox5_usb_dac_menu(void)
+{
+    int ret = do_menu(&fiiox5_dac_menu, NULL, NULL, false);
+    settings_save();
+    return ret;
+}
+#endif /* FIIO_X5 */
+
+#ifdef FIIO_X5
+MAKE_MENU(usb_menu, ID2P(LANG_USB), 0, Icon_NOICON,
+            &usb_mode,
+            &fiiox5_usb_charging,
+            &fiiox5_usb_current,
+            &fiiox5_pure_dac,
+            &fiiox5_usb_speed,
+            &fiiox5_meter_scale);
+#else
 /* What the player does when something is plugged into it. */
 MAKE_MENU(usb_menu, ID2P(LANG_USB), 0, Icon_NOICON,
             &usb_mode,
@@ -743,6 +846,7 @@ MAKE_MENU(usb_menu, ID2P(LANG_USB), 0, Icon_NOICON,
             &usb_dac_menu,
 #endif
          );
+#endif /* FIIO_X5 */
 
 /* The dock connector's other pins, and the headphone jack's remote. */
 MAKE_MENU(accessories_menu, ID2P(LANG_ACCESSORIES), 0, Icon_NOICON,
@@ -892,7 +996,11 @@ MAKE_MENU(power_menu, ID2P(LANG_BATTERY_POWER), 0, Icon_System_menu,
             &battery_capacity,
 #endif
             &car_adapter_mode_menu,
+#ifdef FIIO_X5
+            &fiiox5_usb_charging);
+#else
             &usb_charging);
+#endif
 
 
 /** Autoresume menu **/

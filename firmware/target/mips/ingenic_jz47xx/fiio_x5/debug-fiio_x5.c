@@ -638,7 +638,7 @@ static void sync_stat(const char *relative)
         return;
     }
 
-    off_t size = filesize(fd);
+    off_t size = ffilesize(fd);
     ssize_t count;
     while ((count = read(fd, sync_transfer.buffer,
                          sizeof(sync_transfer.buffer))) > 0)

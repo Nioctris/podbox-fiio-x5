@@ -46,6 +46,11 @@
 #include "settings.h"
 #include "debug.h"
 #include "usb.h"
+#if defined(FIIO_X5) && !defined(SIMULATOR)
+#include "power-fiio_x5.h"
+#include "usb-fiio_x5.h"
+#include "usbstack/usb_audio.h"
+#endif
 #include "iap.h"
 #include "backlight.h"
 #include "audio.h"
@@ -1559,6 +1564,12 @@ void settings_apply(bool read_disk)
 
 
     usb_set_mode(global_settings.usb_mode);
+#if defined(FIIO_X5) && !defined(SIMULATOR)
+    fiiox5_set_usb_charging(global_settings.fiiox5_usb_charging);
+    fiiox5_set_usb_current(global_settings.fiiox5_usb_current);
+    usb_audio_set_pure(global_settings.fiiox5_pure_dac);
+    fiiox5_set_usb_speed(global_settings.fiiox5_usb_speed);
+#endif
     /* usb.c starts with HID on, and nothing else tells it otherwise until the
      * setting is changed -- while on, HID takes the endpoint a 5G's sound
      * card needs in mass-storage mode. */

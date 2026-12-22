@@ -119,6 +119,10 @@ enum
     USB_NOTIFY_SET_CONFIG,   /* Event */
     USB_NOTIFY_BUS_RESET,    /* Event */
     USB_NOTIFY_CLASS_DRIVER, /* Event - notify_event() of specified class driver */
+#ifdef FIIO_X5_USB_MODE_SELECTOR
+    USB_MODE_CHANGED,        /* Event - detach and enumerate the selected class */
+    USB_MODE_TEARDOWN,       /* Event - retire the old core after soft detach */
+#endif
     USB_HOST_PROBE,          /* Event - data: port to the host probe or back */
 #ifdef HAVE_USB_HOST_AUDIO
     USB_HOST_AUTO,           /* Event - the next step of looking for a DAC */
@@ -148,9 +152,15 @@ enum
     USB_MODE_MASS_STORAGE,
     USB_MODE_CHARGE,
     USB_MODE_ADB
+#ifdef FIIO_X5_USB_MODE_SELECTOR
+    , USB_MODE_DAC
+#endif
 };
+#ifdef FIIO_X5_USB_MODE_SELECTOR
+#define USB_MODE_DEBUG USB_MODE_ADB
+#endif
 
-#ifndef HAVE_USB_ADB
+#if !defined(HAVE_USB_ADB) && !defined(FIIO_X5_USB_MODE_SELECTOR)
 /* Drive Only: mass storage and nothing else -- one configuration, the
  * player's own product ID, no accessory, audio or HID interface. The USB
  * Mode setting stores its place in the list, which is ADB's value; a target
@@ -164,7 +174,9 @@ enum
 #define USBPOWER_BTN_IGNORE 0
 #endif
 
-#if defined(BOOTLOADER)
+#if defined(FIIO_X5_USB_MODE_SELECTOR)
+#define USBMODE_DEFAULT USB_MODE_CHARGE
+#elif defined(BOOTLOADER)
 #define USBMODE_DEFAULT USB_MODE_MASS_STORAGE
 #else
 #define USBMODE_DEFAULT USB_MODE_MASS_STORAGE
@@ -353,6 +365,10 @@ void usb_charging_maxcurrent_change(int maxcurrent);
 int usb_charging_maxcurrent(void);
 #endif /* HAVE_USB_CHARGING_ENABLE */
 void usb_set_mode(int mode);
+#ifdef FIIO_X5_USB_MODE_SELECTOR
+void usb_reconnect(void); /* enumerate again in the same mode */
+int usb_get_mode(void);
+#endif
 #endif /* HAVE_USB_POWER */
 #ifdef HAVE_USBSTACK
 /* USB driver call this function to notify that a transfer has completed */

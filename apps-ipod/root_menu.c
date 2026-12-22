@@ -71,6 +71,8 @@
 #include "sound.h"
 #ifdef USB_ENABLE_AUDIO
 #include "usbstack/usb_audio.h"
+#include "usb.h"
+#include "screens/system/fiiox5_usb_ui.h"
 #endif
 
 struct root_items {
@@ -674,7 +676,11 @@ static int wpsscrn(void* param)
      * before the activity changes: pushing it redraws the screen for a WPS
      * that would then not open. Not while the player streams to a DAC, where
      * its playback carries on. */
+#ifdef FIIO_X5
+    if (usb_audio_get_active())
+#else
     if (usb_audio_get_active() && usb_audio_get_playing())
+#endif
     {
         splash(HZ*2, ID2P(LANG_USB_DAC_ACTIVE));
         return GO_TO_PREVIOUS;
@@ -1189,6 +1195,21 @@ MENUITEM_RETURNVALUE(current_playlist, ID2P(LANG_CURRENT_PLAYLIST),
 MENUITEM_RETURNVALUE(system_menu_, ID2P(LANG_SYSTEM), GO_TO_SYSTEM_SCREEN,
                      NULL, Icon_System_menu);
 
+#ifdef FIIO_X5_USB_MODE_SELECTOR
+static char *usb_mode_row_name(int selected_item, void *data,
+                               char *buffer, size_t buffer_len)
+{
+    (void)selected_item;
+    (void)data;
+    snprintf(buffer, buffer_len, "%s: %s", str(LANG_USB),
+             fiiox5_usb_mode_name(usb_get_mode()));
+    return buffer;
+}
+MENUITEM_FUNCTION_DYNTEXT(usb_mode_row, 0, fiiox5_usb_mode_menu,
+                          usb_mode_row_name, NULL, NULL, NULL,
+                          Icon_Menu_setting);
+#endif
+
 struct menu_item_ex root_menu_;
 static struct menu_callback_with_desc root_menu_desc = {
         item_callback, ID2P(LANG_ROCKBOX_TITLE), Icon_Rockbox };
@@ -1216,6 +1237,9 @@ static struct menu_table menu_table[] = {
     { "currentplaylist", &current_playlist },
     { "shortcuts", &shortcut_menu },
     { "settings", &menu_ },
+#ifdef FIIO_X5_USB_MODE_SELECTOR
+    { "usb_mode", &usb_mode_row },
+#endif
     { "system_menu", &system_menu_ },
     /* Kept last: root_menu_get_options()/root_menu_set_default() trim the
      * *tail* of this array down to however many of these are actually backed
@@ -1264,6 +1288,9 @@ static void root_menu_apply_canonical_order(void)
         &current_playlist, &playlists, &spun_item,
         &file_browser, &books_item, &documents_item, &images_item,
         &arcade_item, &shortcut_menu,
+#ifdef FIIO_X5_USB_MODE_SELECTOR
+        &usb_mode_row,
+#endif
         &menu_, &system_menu_,
     };
     struct menu_item_ex *reordered[MAX_MENU_ITEMS];

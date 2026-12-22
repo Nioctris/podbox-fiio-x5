@@ -3480,7 +3480,11 @@ static void audio_start_playback(const struct audio_resume_info *resume_info,
  * NOTE: if USBAudio ever gets its own DSP channel, this block can go away!
  */
 #ifdef USB_ENABLE_AUDIO
+#ifdef FIIO_X5 /* the connection keeps the DSP, streaming or not */
+    if (usb_audio_get_active())
+#else
     if (usb_audio_get_active() && usb_audio_get_playing())
+#endif
     {
         queue_reply(&audio_queue, 0);
         return;

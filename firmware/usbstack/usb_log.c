@@ -25,6 +25,10 @@
 #include "usb.h"
 #include "usb_log.h"
 
+#ifndef IRQ_FIQ_STATUS
+#define IRQ_FIQ_STATUS HIGHEST_IRQ_LEVEL
+#endif
+
 static struct usb_log_entry ring[USB_LOG_SIZE];
 static unsigned long head;          /* next sequence number to write */
 static volatile unsigned long written;

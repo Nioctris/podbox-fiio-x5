@@ -20,6 +20,7 @@
 #include "lang.h"
 #include "usb.h"
 #include "usb_core.h"
+#include "powermgmt.h"
 #include "input/usb_keymaps.h"
 #include "settings/settings.h"
 #include "led.h"
@@ -40,6 +41,9 @@
 
 int usb_keypad_mode;
 static bool usb_hid;
+#ifdef FIIO_X5_USB_MODE_SELECTOR
+static bool usb_left_by_button;
+#endif
 
 /* The theme's image, loaded with the theme because the disk is the host's
  * for the whole session. Movable: its address is fetched at each draw, never
@@ -101,7 +105,25 @@ static int handle_usb_events(void)
                 break;
             case SYS_TIMEOUT:
                 break;
-#ifdef USB_ENABLE_AUDIO
+#ifdef FIIO_X5_USB_MODE_SELECTOR
+            /* Takes the cards back with the cable still in */
+            case BUTTON_BACK|BUTTON_REL:
+            case BUTTON_SELECT|BUTTON_REL:
+                if (!usb_left_by_button)
+                {
+                    usb_left_by_button = true;
+                    global_settings.usb_mode = USB_MODE_CHARGE;
+                    usb_set_mode(USB_MODE_CHARGE);
+                }
+                break;
+            /* The host owns the cards. Drop the request, or powermgmt cuts the
+             * power by force when its timeout runs out. */
+            case SYS_POWEROFF:
+            case SYS_REBOOT:
+                cancel_shutdown();
+                break;
+#endif
+#if defined(USB_ENABLE_AUDIO) && !defined(FIIO_X5)
             /* The player is the computer's sound card: the wheel sets the
              * codec's volume, as the host's own volume requests do; while
              * the host has it muted, the volume unmuting brings back. */
@@ -175,7 +197,11 @@ static void usb_screen_fix_viewports(struct screen *screen,
 static void usb_image_draw(struct screen *screen)
 {
     static const int lines[] = { LANG_USB_CONNECTED,
-                                 LANG_USB_EJECT_BEFORE_DISCONNECT };
+                                 LANG_USB_EJECT_BEFORE_DISCONNECT,
+#ifdef FIIO_X5_USB_MODE_SELECTOR
+                                 LANG_FIIOX5_FILES_EXIT,
+#endif
+    };
     struct viewport vp, *last;
     int w, h, y;
 
@@ -192,7 +218,8 @@ static void usb_image_draw(struct screen *screen)
     screen->set_foreground(dynamic_colors_resolve(global_settings.fg_color));
     screen->set_drawmode(DRMODE_FG);
 
-    y = MAX(0, (vp.height - usb_image_bm.height - h / 2 - 2 * h) / 2);
+    y = MAX(0, (vp.height - usb_image_bm.height - h / 2
+                - (int)ARRAYLEN(lines) * h) / 2);
     screen->mono_bitmap(core_get_data(usb_image),
                         (vp.width - usb_image_bm.width) / 2, y,
                         usb_image_bm.width, usb_image_bm.height);
@@ -227,8 +254,14 @@ static void usb_screens_draw(void)
             usb_image_draw(&screens[i]);
     }
     else
+#ifdef FIIO_X5_USB_MODE_SELECTOR
+        splashf(0, "%s\n%s\n%s", str(LANG_USB_CONNECTED),
+                str(LANG_USB_EJECT_BEFORE_DISCONNECT),
+                str(LANG_FIIOX5_FILES_EXIT));
+#else
         splashf(0, "%s\n%s", str(LANG_USB_CONNECTED),
                              str(LANG_USB_EJECT_BEFORE_DISCONNECT));
+#endif
 }
 
 void gui_usb_screen_run(bool early_usb, intptr_t seqnum)
@@ -240,7 +273,12 @@ void gui_usb_screen_run(bool early_usb, intptr_t seqnum)
     transition_cancel();
     push_current_activity(ACTIVITY_USBSCREEN);
 
+#ifdef FIIO_X5_USB_MODE_SELECTOR
+    usb_hid = false; /* Files has no HID */
+    usb_left_by_button = false;
+#else
     usb_hid = global_settings.usb_hid;
+#endif
     usb_keypad_mode = global_settings.usb_keypad_mode;
 
     FOR_NB_SCREENS(i)
@@ -322,6 +360,10 @@ void gui_usb_screen_run(bool early_usb, intptr_t seqnum)
         /* Reload playlist */
         playlist_resume();
     }
+#ifdef FIIO_X5_USB_MODE_SELECTOR
+    if (usb_left_by_button && !early_usb)
+        settings_save();
+#endif
 
     FOR_NB_SCREENS(i)
     {

@@ -46,6 +46,11 @@
 #include "rbpaths.h"
 #include "settings_list.h"
 #include "usb.h"
+#if defined(FIIO_X5) && !defined(SIMULATOR)
+#include "power-fiio_x5.h"
+#include "usb-fiio_x5.h"
+#include "usbstack/usb_audio.h"
+#endif
 #include "audio.h"
 #include "power.h"
 #include "powermgmt.h"
@@ -2492,6 +2497,39 @@ const struct settings_list settings[] = {
                   root_menu_load_from_cfg, root_menu_write_to_cfg,
                   root_menu_is_changed, root_menu_set_default),
 
+#ifdef FIIO_X5
+#ifdef SIMULATOR
+#define fiiox5_set_usb_charging NULL
+#define fiiox5_set_usb_current NULL
+#define usb_audio_set_pure NULL
+#define fiiox5_set_usb_speed NULL
+#endif
+    CHOICE_SETTING(0, fiiox5_usb_charging, LANG_FIIOX5_USB_CHARGING, 0,
+                   "usb battery charging", "always,not dac,never",
+                   fiiox5_set_usb_charging, 3, ID2P(LANG_ALWAYS),
+                   ID2P(LANG_FIIOX5_NOT_DAC), ID2P(LANG_NEVER)),
+    CHOICE_SETTING(0, fiiox5_usb_current, LANG_FIIOX5_USB_CURRENT, 0,
+                   "usb input current", "auto,500,100",
+                   fiiox5_set_usb_current, 3, ID2P(LANG_AUTO),
+                   "500 mA", "100 mA"),
+    OFFON_SETTING(0, fiiox5_pure_dac, LANG_FIIOX5_PURE_DAC, false,
+                  "usb pure dac", usb_audio_set_pure),
+    CHOICE_SETTING(0, fiiox5_usb_speed, LANG_FIIOX5_USB_SPEED, 0,
+                   "usb dac speed", "auto,high,full",
+                   fiiox5_set_usb_speed, 3, ID2P(LANG_AUTO),
+                   "480 Mbit/s", "12 Mbit/s"),
+    CHOICE_SETTING(0, fiiox5_meter_scale, LANG_FIIOX5_METER_SCALE, 0,
+                   "usb dac meter scale", "auto,full", NULL, 2,
+                   ID2P(LANG_AUTO), ID2P(LANG_FIIOX5_METER_FULL)),
+#endif
+#ifdef FIIO_X5_USB_MODE_SELECTOR
+    /* No callback: it would run at every line the wheel passes, and each mode
+     * takes the player off the bus. The menu applies the choice. */
+    CHOICE_SETTING(0, usb_mode, LANG_USB_MODE, USBMODE_DEFAULT, "usb mode",
+                   "files,charge,dev,dac", NULL, 4,
+                   ID2P(LANG_USB_MODE_FILES), ID2P(LANG_USB_MODE_CHARGE),
+                   ID2P(LANG_USB_MODE_DEV), ID2P(LANG_USB_MODE_DAC)),
+#else
     CHOICE_SETTING(0,
                    usb_mode,
                    LANG_USB_MODE,
@@ -2505,6 +2543,7 @@ const struct settings_list settings[] = {
                    ID2P(LANG_USB_MODE_CHARGE),
                    ID2P(LANG_USB_MODE_DRIVE_ONLY)
         ),
+#endif
     CHOICE_SETTING(0, playback_log, LANG_LOGGING, 1, "play log",
                    "off,on,last.fm", NULL, 3,
                    ID2P(LANG_OFF), ID2P(LANG_ON), ID2P(LANG_AUDIOSCROBBLER)),
