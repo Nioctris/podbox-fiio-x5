@@ -35,8 +35,10 @@ regs={}; pins={}; log=[]; unknown={}
 tick=0; dma=None; pcm=0; pcmsum=0; stats={'rd':0,'wr':0,'upd':0,'slide':0}
 OSTB=0
 acc={}
+usb=None
 def rd(uc,off,size,base):
     a=base+off
+    if usb and 0x13440000<=a<0x13441000: return usb.rd(a&0xfff,size)
     if 0x10010000<=a<0x10010600 and (a&0xff)==0:
         port=(a-0x10010000)>>8; v=0xffffffff
         for p in pins:
@@ -54,6 +56,7 @@ def rd(uc,off,size,base):
 def wr(uc,off,size,val,base):
     global dma
     a=base+off
+    if usb and 0x13440000<=a<0x13441000: usb.wr(a&0xfff,size,val); return
     if '--audio' in sys.argv and (a<0x10000100 or 0x10020000<=a<0x10021000 or 0x13420300<=a<0x13420400) and tick<3000:
         seq.write('t%d %x=%x %s\n'%(tick,a,val,where(R(PC)).split()[1].split('+')[0]))
     if '--audio' in sys.argv:
@@ -74,6 +77,9 @@ def wr(uc,off,size,val,base):
     if a==0x10003000+0x3c: regs[a]=val|0x80000000; return
     regs[a]=val
 AIC=0
+if '--usb' in sys.argv:
+    sys.path.insert(0,os.path.dirname(os.path.abspath(sys.argv[0]))); import x5usb
+    usb=x5usb.Usb(x5usb.host,lambda m:print('  t%d usb: %s'%(tick,m))); usb.card=open(sys.argv[3],'rb',buffering=0)
 u.mmio_map(0x10000000,0x100000,rd,0x10000000,wr,0x10000000)
 u.mmio_map(0x13000000,0x500000,rd,0x13000000,wr,0x13000000)
 DIE=('panicf','UIE','exception_handler','cache_error','tlb_refill_handler','system_reboot','power_off')
@@ -99,8 +105,9 @@ def rw(write):
     sp=R(SP)
     if WIDE: start,cnt,buf=R(A2)|R(A3)<<32,w32(sp+16),w32(sp+20)
     if (drive!=0 and not (drive==1 and card2)) or start+cnt>secs or cnt<=0: print('BAD card access',drive,start,cnt,where(R(RA))); ret(-1); return
-    f=card2 if drive else card; f.seek(start*512)
-    if write: f.write(bytes(u.mem_read(P(buf),cnt*512))); stats['wr']+=cnt
+    if 'last_disk_activity' in sym: u.mem_write(P(sym['last_disk_activity']),struct.pack('<I',tick))
+    f=card2 if drive else card; f.flush(); f.seek(start*512)
+    if write: f.write(bytes(u.mem_read(P(buf),cnt*512))); f.flush(); stats['wr']+=cnt
     else: u.mem_write(P(buf),f.read(cnt*512)); stats['rd']+=cnt
     ret(0)
 WIDE='--wide' in sys.argv
@@ -111,7 +118,7 @@ seq=open(out+'/seq.txt','w')
 hook('sd_read_sectors',lambda:rw(0)); hook('sd_write_sectors',lambda:rw(1))
 hook('sd_present',lambda:ret(R(A0)==0 or card2 is not None))
 def sdinfo():
-    drive,p=(R(A0),R(A1)); u.mem_write(P(p),struct.pack('<II',512,secs if drive==0 or card2 else 0)); ret()
+    drive,p=(R(A0),R(A1)); u.mem_write(0x3ff0000,b'Rockbox\0Card\0000.00\0'); u.mem_write(P(p),struct.pack('<IIIII',512,secs if drive==0 or card2 else 0,0x83ff0000,0x83ff0008,0x83ff000d)); ret()
 if 'sd_get_info' in sym: hook('sd_get_info',sdinfo)
 # I2C
 axp={0:0x00,1:0x40,0x12:0x4d,0x30:0x60,0x33:0xc8,0x32:0x46,0x78:0xd8,0x79:0x08,0x82:0xff}
@@ -261,7 +268,7 @@ def branch(w):
 T0=time.time(); pc=sym['main']; u.mem_write(P(sym['stackbegin']),struct.pack('<I',0xdeadbeef)*((sym['stackend']-sym['stackbegin'])//4)); Wr(SP,sym['stackend']); Wr(UC_MIPS_REG_CP0_STATUS,0x1000fc00); slices=0; idle=0
 LIMIT=float(next((x[8:] for x in sys.argv if x.startswith('--limit=')),'55'))
 hist={}; D=0x13420000; cur=None; left=size=0; gaps=0; starts=0; sound=open(out+'/pcm.raw','wb')
-credit=0.0; soft=0; skipped=0
+USTEP=int(os.environ.get('USTEP','1')); UDIV=int(os.environ.get('UDIV','4')); uslice=0; credit=0.0; soft=0; skipped=0
 while not dead and time.time()-T0<LIMIT:
     try: u.emu_start(pc,0xffffffff,timeout=3000)
     except UcError as e:
@@ -278,6 +285,12 @@ while not dead and time.time()-T0<LIMIT:
     if waiting[0]: pc=waiting[0]; waiting[0]=0; Wr(PC,pc); idle+=1
     elif not st&1 or st&6: continue
     if 'current_tick' in sym and regs.get(0x10002000+0x34) is None and tick==0 and 0x100020e0 not in regs: continue
+    if usb:
+        for _ in range(USTEP):
+            usb.step()
+            if usb.irq(): call(sym['OTG'])
+        uslice+=1
+        if uslice%UDIV: continue
     regs_tick=call(sym['TCU0']); tick+=1
     cs=regs.get(D+0x10,0)
     if cs&1 and not cs&8 and not w32(sym['play_lock']):

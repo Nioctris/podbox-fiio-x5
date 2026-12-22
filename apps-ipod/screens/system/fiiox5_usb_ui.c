@@ -22,8 +22,9 @@
 #include "kernel.h"
 #include "lang.h"
 #include "lcd.h"
-#ifdef HAVE_LCD_SLIDE
 #include "lcd-slide.h"
+#if defined(SIMULATOR) && !defined(HAVE_LIST_ANIMATION)
+#define lcd_anim_clock() ((unsigned int)(current_tick * 62 / HZ))
 #endif
 #include "audio.h"
 #include "draw/transition.h"
