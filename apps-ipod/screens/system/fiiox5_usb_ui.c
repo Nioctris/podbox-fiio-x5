@@ -28,6 +28,7 @@
 #include "audio.h"
 #include "draw/transition.h"
 #include "draw/viewport.h"
+#include "system/shutdown.h"
 #include "system/volume.h"
 #include "pathfuncs.h"
 #include "powermgmt.h"
@@ -1305,7 +1306,21 @@ int fiiox5_usb_dac_screen(void)
         case ACTION_STD_CANCEL:
             done = true;
             continue;
+        case SYS_POWEROFF:
+        case SYS_REBOOT:
+            /* Close the file before the power goes. */
+#ifdef FIIO_X5_USB_RECORDING
+            rec_armed = false;
+            usb_recorder_stop_and_wait();
+#endif
+            dash_stop_scrolling();
+            default_event_handler(action);
+            /* Back here: the database was busy */
+            draw_dashboard_static();
+            next_status = next_text = current_tick;
+            break;
         default:
+            default_event_handler(action);
             break;
         }
 

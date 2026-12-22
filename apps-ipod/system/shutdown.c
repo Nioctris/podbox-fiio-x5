@@ -315,6 +315,13 @@ static bool restart_firmware(void)
 {
     long until = current_tick + BG_HALT_TIMEOUT;
 
+#ifdef FIIO_X5
+    /* The X5 starts from factory.x5, usually with no image here. Do not stop
+     * the sound and the bus for a load that cannot work. */
+    if (!file_exists(BOOTDIR "/" BOOTFILE))
+        return true;
+#endif
+
     if (!bg_task_halt(BG_HALT_TIMEOUT))
     {
         bg_task_resume();

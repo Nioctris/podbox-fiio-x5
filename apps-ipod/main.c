@@ -592,9 +592,6 @@ static void init_tagcache(void)
 
 #include "errno.h"
 
-#ifdef FIIO_X5
-void fiiox5_sound_log_init(void); /* sound-log-fiio_x5.c */
-#endif
 
 static void init(void) INIT_ATTR;
 static void init(void)
@@ -769,9 +766,6 @@ static void init(void)
     pcm_init();
 #endif
     dsp_init();
-#if defined(FIIO_X5) && !defined(SIMULATOR)
-    fiiox5_sound_log_init();
-#endif
 
     boot_progress(BOOT_SETTINGS, 0, 0, NULL);
     CHART(">settings_load");

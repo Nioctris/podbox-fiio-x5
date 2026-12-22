@@ -5,7 +5,8 @@ Usage: x5_fonts.py FONT_DIR OUT_DIR
 
 Every font grows by SCALE. Glyphs are drawn anew from the system's Noto Sans
 and Noto Sans CJK; what neither has, and the icons, are resampled from the
-font in FONT_DIR. Needs Pillow and NumPy.
+font in FONT_DIR. The icons gain one of our own, the USB trident, after the
+last. Needs Pillow and NumPy.
 """
 import struct, sys
 from pathlib import Path
@@ -65,6 +66,32 @@ def draw(font, ch, width, h, asc):
     return (np.asarray(im).astype(int) * 15 + 127) // 255
 
 
+def usb_icon(h):
+    """The USB sign, h x h, drawn eight times larger and reduced"""
+    k = h * 8 / 24
+    im = Image.new("L", (h * 8, h * 8), 0)
+    d = ImageDraw.Draw(im)
+
+    def line(*pts):
+        pts = [(x * k, y * k) for x, y in pts]
+        d.line(pts, 255, round(1.9 * k), joint="curve")
+        for x, y in pts:
+            d.ellipse((x - .95 * k, y - .95 * k, x + .95 * k, y + .95 * k), 255)
+
+    def dot(x, y, r):
+        d.ellipse(((x - r) * k, (y - r) * k, (x + r) * k, (y + r) * k), 255)
+
+    line((12, 5), (12, 20))
+    d.polygon([(12 * k, 1 * k), (15.2 * k, 6 * k), (8.8 * k, 6 * k)], 255)
+    dot(12, 20.4, 2.6)
+    line((12, 17), (6.5, 13.5), (6.5, 11))
+    dot(6.5, 10, 2.2)
+    line((12, 14.5), (17.5, 11.5), (17.5, 9))
+    d.rectangle((15.5 * k, 6.5 * k, 19.5 * k, 10.5 * k), 255)
+    im = im.resize((h, h), Image.LANCZOS)
+    return (np.asarray(im).astype(int) * 15 + 127) // 255
+
+
 def main():
     src, out = Path(sys.argv[1]), Path(sys.argv[2])
     out.mkdir(parents=True, exist_ok=True)
@@ -99,6 +126,12 @@ def main():
             off.append(len(data))
             wid.append(w)
             data += pack(g)
+        if not weight:
+            assert old.first + old.n == ord("\u0127")  # as x5_theme.py names it
+            off.append(len(data))
+            wid.append(h)
+            data += pack(usb_icon(h))
+            old.n += 1
         d = old.default - old.first
         for i, o in enumerate(off):
             if o is None:

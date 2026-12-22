@@ -49,6 +49,15 @@ volume = [
     ("%dr(0,0,240,6,000000)%pv(0,0,240,6,", "%dr(0,0,320,6,000000)%pv(0,0,320,6,"),
 ]
 
+# The USB mode row of the main menu names its mode, and has an icon of its own
+p = out / "wps" / "scrim.sbs"
+s = p.read_text()
+s, n = re.subn(r"%\?if\(%Lk,=,10\)<\u010b\|(.*)", lambda m:
+               "%?if(%ss(0,4,%LT),=,USB:)<\u0127|" + m[0] + ">", s)
+if n != 1:
+    sys.exit("scrim.sbs: no row icons")
+p.write_text(s)
+
 edit("scrim.sbs", volume + [
     ("%Cl(0,-40,320,320,", "%Cl(0,-20,400,400,"),
     ("%dr(0,0,320,35,", "%dr(0,0,400,35,"),
