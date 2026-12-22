@@ -35,6 +35,7 @@
 #include "powermgmt.h"
 #include "rbpaths.h"
 #include "scroll_engine.h"
+#include "storage.h"
 #include "settings/settings.h"
 #include "timefuncs.h"
 #include "usb.h"
@@ -833,6 +834,14 @@ enum dash_field_id
     FIELD_RECORD,
     FIELD_SCALE_FROM,
     FIELD_SCALE_TO,
+    /* The Files screen, which shares the strip and the title */
+    FIELD_CARD_1,
+    FIELD_CARD_2,
+    FIELD_CARD_STATE_1,
+    FIELD_CARD_STATE_2,
+    FIELD_READ,
+    FIELD_WRITTEN,
+    FIELD_HINT,
     NUM_FIELDS,
 };
 
@@ -844,6 +853,8 @@ enum dash_font { DASH_SMALL, DASH_NORMAL, DASH_LARGE, NUM_DASH_FONTS };
 #define COLUMN_2 (LCD_WIDTH - 14 - COLUMN_W)
 #define ROW_H    26
 #define ROW(n)   (194 + (n) * ROW_H)
+#define CARD_H   50
+#define CARD_Y(n) (120 + (n) * (CARD_H + 8))
 
 struct dash_field
 {
@@ -875,6 +886,17 @@ static const struct dash_field dash_fields[NUM_FIELDS] =
     /* The ends of the meters */
     [FIELD_SCALE_FROM] = { METER_X, 173, 80, 18, DASH_SMALL, false },
     [FIELD_SCALE_TO] = { LCD_WIDTH - 94, 173, 80, 18, DASH_SMALL, true },
+    [FIELD_CARD_1] = { 50, CARD_Y(0) + 13, 60, 24, DASH_NORMAL, false },
+    [FIELD_CARD_2] = { 50, CARD_Y(1) + 13, 60, 24, DASH_NORMAL, false },
+    [FIELD_CARD_STATE_1] = { 120, CARD_Y(0) + 13, LCD_WIDTH - 148, 24,
+                             DASH_NORMAL, true },
+    [FIELD_CARD_STATE_2] = { 120, CARD_Y(1) + 13, LCD_WIDTH - 148, 24,
+                             DASH_NORMAL, true },
+    [FIELD_READ] = { COLUMN_1 + 80, 252, COLUMN_W - 80, 24, DASH_NORMAL,
+                     true },
+    [FIELD_WRITTEN] = { COLUMN_2 + 80, 252, COLUMN_W - 80, 24, DASH_NORMAL,
+                        true },
+    [FIELD_HINT] = { 14, 312, LCD_WIDTH - 28, 24, DASH_NORMAL, false },
 };
 
 static struct viewport dash_vp[NUM_FIELDS];
@@ -925,6 +947,9 @@ static void dash_set(enum dash_field_id id, fb_data colour, const char *text)
     struct viewport *vp = &dash_vp[id];
     int width, height;
 
+    bool panel = field->y < DASH_STRIP_H ||
+                 (id >= FIELD_CARD_1 && id <= FIELD_CARD_STATE_2);
+
     if (dash_colour[id] == colour && strcmp(dash_text[id], text) == 0)
         return;
     strlcpy(dash_text[id], text, sizeof(dash_text[id]));
@@ -933,7 +958,7 @@ static void dash_set(enum dash_field_id id, fb_data colour, const char *text)
     lcd_scroll_stop_viewport(vp);
     dash_viewport(vp, field->x, field->y, field->width, field->height,
                   field->font, colour,
-                  field->y < DASH_STRIP_H ? DASH_STRIP : DASH_BG);
+                  panel ? DASH_STRIP : DASH_BG);
     lcd_set_viewport(vp);
     lcd_clear_viewport();
     lcd_getstringsize((const unsigned char *)dash_text[id], &width, &height);
@@ -1030,18 +1055,23 @@ static void draw_dashboard_static(void)
     dash_dirty(0, 0, LCD_WIDTH, LCD_HEIGHT);
 }
 
-static void draw_strip(const struct usb_audio_debug_snapshot *s)
+static void draw_clock(void)
 {
     struct tm *now = get_time();
 
-    dash_setf(FIELD_FORMAT, DASH_MUTED, "USB DAC  ·  %lu.%lu kHz  ·  16-bit",
-              (unsigned long)s->frequency / 1000,
-              (unsigned long)(s->frequency % 1000) / 100);
     if (valid_time(now))
         dash_setf(FIELD_CLOCK, DASH_MUTED, "%02d:%02d   %d%%",
                   now->tm_hour, now->tm_min, battery_level());
     else
         dash_setf(FIELD_CLOCK, DASH_MUTED, "%d%%", battery_level());
+}
+
+static void draw_strip(const struct usb_audio_debug_snapshot *s)
+{
+    dash_setf(FIELD_FORMAT, DASH_MUTED, "USB DAC  ·  %lu.%lu kHz  ·  16-bit",
+              (unsigned long)s->frequency / 1000,
+              (unsigned long)(s->frequency % 1000) / 100);
+    draw_clock();
 }
 
 /* The track if the host tells it, otherwise the state of the connection. */
@@ -1431,3 +1461,276 @@ int fiiox5_usb_dac_screen(void)
     viewportmanager_theme_undo(SCREEN_MAIN, false);
     return 0;
 }
+
+#ifdef FIIO_X5_USB_MODE_SELECTOR
+/* Files: the computer owns the cards. Everything this screen draws has to be
+ * in the font cache before they are handed over, see files_cache_glyphs(). */
+
+#define FILES_WRITE_PENDING (10 * HZ) /* a computer may still hold data back */
+#define FILES_ASK_TIME      (5 * HZ)
+
+static struct files_view
+{
+    bool present[2];
+    unsigned long tenths[2]; /* of a GB */
+    int dot[2];              /* the lamp drawn, -1: none */
+    uint32_t last_kb;
+    unsigned long speed;     /* KB/s over the last second */
+    long next_speed;
+    long ask_until;
+    bool asking, leaving;
+} files;
+
+static int return_mode = USB_MODE_CHARGE;
+static bool return_wanted;
+
+void fiiox5_usb_files_entered_from(int mode)
+{
+    return_mode = mode == USB_MODE_MASS_STORAGE ? USB_MODE_CHARGE : mode;
+}
+
+static void files_cache_glyphs(void)
+{
+    static const struct { short lang; unsigned char font; } texts[] =
+    {
+        { LANG_FIIOX5_FILES_WAITING, DASH_LARGE },
+        { LANG_FIIOX5_FILES_READY, DASH_LARGE },
+        { LANG_FIIOX5_FILES_READING, DASH_LARGE },
+        { LANG_FIIOX5_FILES_WRITING, DASH_LARGE },
+        { LANG_FIIOX5_FILES_EJECTED, DASH_LARGE },
+        { LANG_FIIOX5_FILES_LEAVING, DASH_LARGE },
+        { LANG_USB_EJECT_BEFORE_DISCONNECT, DASH_NORMAL },
+        { LANG_FIIOX5_FILES_EXIT, DASH_NORMAL },
+        { LANG_FIIOX5_FILES_ASK, DASH_NORMAL },
+        { LANG_FIIOX5_FILES_NO_CARD, DASH_NORMAL },
+        { LANG_FIIOX5_FILES_CARD_EJECTED, DASH_NORMAL },
+    };
+
+    for (unsigned int i = 0; i < ARRAYLEN(texts); ++i)
+    {
+        int font = dash_font[texts[i].font];
+        if (font >= 0)
+            font_getstringsize((const unsigned char *)str(texts[i].lang),
+                               NULL, NULL, font);
+        yield(); /* the USB thread has a computer waiting */
+    }
+    for (int i = 0; i < NUM_DASH_FONTS; ++i)
+        if (dash_font[i] >= 0)
+            font_getstringsize((const unsigned char *)
+                               "0123456789.,:%/ ·KMGBTFbits", NULL, NULL,
+                               dash_font[i]);
+}
+
+static void files_dot(int card, int colour_id, fb_data colour)
+{
+    if (files.dot[card] == colour_id)
+        return;
+    files.dot[card] = colour_id;
+    lcd_set_viewport(NULL);
+    lcd_set_drawmode(DRMODE_SOLID);
+    lcd_set_foreground(colour);
+    lcd_fillrect(28, CARD_Y(card) + 20, 10, 10);
+    dash_dirty(28, CARD_Y(card) + 20, 10, 10);
+}
+
+static void files_amount(enum dash_field_id id, uint32_t kb)
+{
+    if (kb < 1024 * 1024)
+        dash_setf(id, DASH_TEXT, "%lu.%lu MB", (unsigned long)kb / 1024,
+                  (unsigned long)(kb % 1024) * 10 / 1024);
+    else
+        dash_setf(id, DASH_TEXT, "%lu.%02lu GB",
+                  (unsigned long)kb / (1024 * 1024),
+                  (unsigned long)(kb / 1024 % 1024) * 100 / 1024);
+}
+
+static bool files_recent(uint32_t total, long tick, long time)
+{
+    return total != 0 && TIME_BEFORE(current_tick, tick + time);
+}
+
+static bool files_all_ejected(const struct fiiox5_files_activity *a)
+{
+    bool any = false;
+
+    for (int i = 0; i < 2; ++i)
+    {
+        if (files.present[i] && !a->ejected[i])
+            return false;
+        any |= files.present[i];
+    }
+    return any;
+}
+
+void fiiox5_usb_files_update(void)
+{
+    struct fiiox5_files_activity a;
+
+    fiiox5_usb_files_activity(&a);
+    bool writing = files_recent(a.written_kb, a.last_write, HZ);
+    bool reading = files_recent(a.read_kb, a.last_read, HZ);
+    bool ejected = files_all_ejected(&a);
+
+    if (TIME_AFTER(current_tick, files.next_speed - 1))
+    {
+        uint32_t kb = a.read_kb + a.written_kb;
+
+        files.speed = kb >= files.last_kb ? kb - files.last_kb : 0;
+        files.last_kb = kb;
+        files.next_speed = current_tick + HZ;
+    }
+
+    dash_set(FIELD_FORMAT, DASH_MUTED, "USB Files");
+    draw_clock();
+
+    if (files.leaving)
+        dash_set(FIELD_TITLE, DASH_WHITE, str(LANG_FIIOX5_FILES_LEAVING));
+    else if (!a.used)
+        dash_set(FIELD_TITLE, DASH_MUTED, str(LANG_FIIOX5_FILES_WAITING));
+    else if (writing)
+        dash_set(FIELD_TITLE, DASH_AMBER, str(LANG_FIIOX5_FILES_WRITING));
+    else if (ejected)
+        dash_set(FIELD_TITLE, DASH_GREEN, str(LANG_FIIOX5_FILES_EJECTED));
+    else if (reading)
+        dash_set(FIELD_TITLE, DASH_WHITE, str(LANG_FIIOX5_FILES_READING));
+    else
+        dash_set(FIELD_TITLE, DASH_WHITE, str(LANG_FIIOX5_FILES_READY));
+
+    if (files.leaving || !a.used || ejected)
+        dash_set(FIELD_DETAIL, DASH_MUTED, "");
+    else if (writing || reading)
+        dash_setf(FIELD_DETAIL, DASH_MUTED, "%lu.%lu MB/s",
+                  files.speed / 1024, files.speed % 1024 * 10 / 1024);
+    else
+        dash_set(FIELD_DETAIL, DASH_MUTED,
+                 str(LANG_USB_EJECT_BEFORE_DISCONNECT));
+
+    for (int i = 0; i < 2; ++i)
+    {
+        bool busy = (writing || reading) && a.last_card == i;
+
+        dash_setf(FIELD_CARD_1 + i, files.present[i] ? DASH_TEXT : DASH_DIM,
+                  "TF%d", i + 1);
+        if (!files.present[i])
+            dash_set(FIELD_CARD_STATE_1 + i, DASH_DIM,
+                     str(LANG_FIIOX5_FILES_NO_CARD));
+        else if (a.ejected[i])
+            dash_set(FIELD_CARD_STATE_1 + i, DASH_MUTED,
+                     str(LANG_FIIOX5_FILES_CARD_EJECTED));
+        else
+            dash_setf(FIELD_CARD_STATE_1 + i, DASH_TEXT, "%lu.%lu GB",
+                      files.tenths[i] / 10, files.tenths[i] % 10);
+
+        if (!files.present[i] || a.ejected[i])
+            files_dot(i, 0, DASH_PANEL);
+        else if (busy)
+            files_dot(i, 1, DASH_AMBER);
+        else
+            files_dot(i, 2, DASH_GREEN);
+    }
+    files_amount(FIELD_READ, a.read_kb);
+    files_amount(FIELD_WRITTEN, a.written_kb);
+
+    if (files.asking && TIME_AFTER(current_tick, files.ask_until))
+        files.asking = false;
+    if (files.leaving)
+        dash_set(FIELD_HINT, DASH_MUTED, "");
+    else if (files.asking)
+        dash_set(FIELD_HINT, DASH_AMBER, str(LANG_FIIOX5_FILES_ASK));
+    else
+        dash_set(FIELD_HINT, DASH_MUTED, str(LANG_FIIOX5_FILES_EXIT));
+    dash_flush();
+}
+
+/* Before the cards are handed over */
+void fiiox5_usb_files_open(void)
+{
+    memset(&files, 0, sizeof(files));
+    files.next_speed = current_tick + HZ;
+    return_wanted = false;
+    for (int i = 0; i < 2; ++i)
+    {
+        struct storage_info info;
+
+        files.dot[i] = -1;
+        files.present[i] = storage_present(i);
+        if (!files.present[i])
+            continue;
+        storage_get_info(i, &info);
+        files.tenths[i] = (uint64_t)info.num_sectors * info.sector_size * 10 /
+                          (1024 * 1024 * 1024);
+    }
+    dash_load_fonts();
+    files_cache_glyphs();
+
+    lcd_set_viewport(NULL);
+    lcd_scroll_stop();
+    lcd_set_drawmode(DRMODE_SOLID);
+    lcd_set_background(DASH_BG);
+    lcd_clear_display();
+    lcd_set_foreground(DASH_STRIP);
+    lcd_fillrect(0, 0, LCD_WIDTH, DASH_STRIP_H);
+    lcd_fillrect(14, CARD_Y(0), LCD_WIDTH - 28, CARD_H);
+    lcd_fillrect(14, CARD_Y(1), LCD_WIDTH - 28, CARD_H);
+    lcd_set_foreground(DASH_ACCENT);
+    lcd_fillrect(0, DASH_STRIP_H, LCD_WIDTH, 2);
+    lcd_set_foreground(DASH_PANEL);
+    lcd_fillrect(14, 294, LCD_WIDTH - 28, 1);
+    dash_label(COLUMN_1, 252, str(LANG_FIIOX5_FILES_READ));
+    dash_label(COLUMN_2, 252, str(LANG_FIIOX5_FILES_WRITTEN));
+    memset(dash_text, 0, sizeof(dash_text));
+    memset(dash_colour, 0, sizeof(dash_colour));
+    dash_dirty(0, 0, LCD_WIDTH, LCD_HEIGHT);
+    fiiox5_usb_files_update();
+}
+
+/* With the cards back and the fonts enabled again */
+void fiiox5_usb_files_close(void)
+{
+    dash_stop_scrolling();
+    dash_unload_fonts();
+    lcd_set_viewport(NULL);
+    lcd_set_background(global_settings.bg_color);
+    lcd_set_foreground(global_settings.fg_color);
+    lcd_setfont(FONT_UI);
+}
+
+/* Takes the cards back with the cable still in. Asks first if the computer
+ * wrote a moment ago and did not eject them. */
+void fiiox5_usb_files_back(void)
+{
+    struct fiiox5_files_activity a;
+
+    if (files.leaving)
+        return;
+    fiiox5_usb_files_activity(&a);
+    if (!files.asking && !files_all_ejected(&a) &&
+        files_recent(a.written_kb, a.last_write, FILES_WRITE_PENDING))
+    {
+        files.asking = true;
+        files.ask_until = current_tick + FILES_ASK_TIME;
+    }
+    else
+    {
+        files.leaving = return_wanted = true;
+        global_settings.usb_mode = USB_MODE_CHARGE;
+        usb_set_mode(USB_MODE_CHARGE);
+    }
+    fiiox5_usb_files_update();
+}
+
+/* Back to the mode before Files, once nothing needs the cards any more. */
+void fiiox5_usb_files_return(void)
+{
+    if (!return_wanted)
+        return;
+    return_wanted = false;
+    if (return_mode == USB_MODE_DAC)
+        audio_stop();
+    global_settings.usb_mode = return_mode;
+    usb_set_mode(return_mode);
+    settings_save();
+    if (return_mode == USB_MODE_DAC)
+        fiiox5_usb_dac_screen();
+}
+#endif /* FIIO_X5_USB_MODE_SELECTOR */

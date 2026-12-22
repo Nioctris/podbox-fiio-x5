@@ -439,6 +439,8 @@ static int fiiox5_usb_mode_callback(int action,
         /* Here rather than on the USB thread, which has a computer waiting */
         if (global_settings.usb_mode == USB_MODE_DAC)
             audio_stop();
+        if (global_settings.usb_mode == USB_MODE_MASS_STORAGE)
+            fiiox5_usb_files_entered_from(usb_get_mode());
         usb_set_mode(global_settings.usb_mode);
         settings_save();
     }

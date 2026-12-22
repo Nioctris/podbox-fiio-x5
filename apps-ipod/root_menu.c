@@ -2297,6 +2297,18 @@ void root_menu(void)
                 podcasts_row(global_settings.segregate_podcasts, false);
                 if (last_screen != GO_TO_ROOT)
                     selected = get_selection(last_screen);
+#ifdef FIIO_X5_USB_MODE_SELECTOR
+                else if (next_screen == MENU_ATTACHED_USB)
+                {
+                    /* The settings were loaded again and the rows with them:
+                     * the number of the row means another one now. */
+                    unsigned count = MENU_GET_COUNT(root_menu_.flags);
+                    unsigned row = root_menu_find(&usb_mode_row, count);
+
+                    if (row < count)
+                        selected = row;
+                }
+#endif
                 global_status.last_screen = GO_TO_ROOT; /* We've returned to ROOT */
                 /* When we are in the main menu we want the hardware BACK
                  * button to be handled by HOST instead of rockbox */

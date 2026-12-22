@@ -46,6 +46,9 @@
 #include "database/tagcache.h"
 #include "system/bg_task.h"    /* bg_task_halt */
 #include "screens/system/usb_screen.h"
+#ifdef FIIO_X5_USB_MODE_SELECTOR
+#include "screens/system/fiiox5_usb_ui.h"
+#endif
 #include "games/arcade/shell.h"   /* shell_power_off */
 #include "metadata/book_resume.h"
 #include "screens/playback/wps.h"      /* pause_action, unpause_action */
@@ -448,6 +451,9 @@ long default_event_handler_ex(long event, void (*callback)(void *), void *parame
                 bootfile_check_pending = true;
 #endif
             system_restore();
+#ifdef FIIO_X5_USB_MODE_SELECTOR
+            fiiox5_usb_files_return();
+#endif
             return SYS_USB_CONNECTED;
         }
 

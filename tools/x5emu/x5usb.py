@@ -1,3 +1,4 @@
+import os
 """MUSB controller as the X5 driver uses it, with a small host on the other end."""
 import struct, zlib
 class Usb:
@@ -162,6 +163,14 @@ def files(s):
         ok,g=yield from s.scsi(0,struct.pack('>BBIBH',0x2a,0,lba,0,64),0,w); s.card.flush(); s.card.seek(lba*512); s.log('write status %d %s'%(ok,'same' if s.card.read(len(w))==w else 'DIFFERENT'))
         ok,g=yield from s.scsi(0,struct.pack('>BBIBH',0x28,0,lba,0,64),64*512); s.log('read back %s'%(g==w))
     s.log('host: files checked')
+    # X5_FILES=busy: a long copy, then all cards are ejected
+    if os.environ.get('X5_FILES')=='busy':
+        lba=1200000; w=bytes(120*512)
+        for k in range(int(os.environ.get('X5_FILES_N','150'))):
+            yield from s.scsi(0,struct.pack('>BBIBH',0x2a,0,lba+k*120,0,120),0,w)
+        s.log('host: copied')
+        for _ in range(6000): yield
+        yield from s.scsi(0,bytes([0x1b,0,0,0,2,0])); s.log('host: ejected')
     while True:
         for _ in range(100): yield
         yield from s.scsi(0,b'\0')

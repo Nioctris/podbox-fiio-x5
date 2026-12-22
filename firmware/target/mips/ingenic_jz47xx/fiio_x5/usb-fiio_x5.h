@@ -27,4 +27,15 @@ enum
 };
 void fiiox5_set_usb_speed(int speed);
 
+/* What the computer does with the cards, since Files was connected */
+struct fiiox5_files_activity
+{
+    bool used;                  /* it sent a command */
+    bool ejected[2];            /* it ejected this card */
+    uint32_t read_kb, written_kb;
+    long last_read, last_write; /* ticks; valid if the total is not 0 */
+    int last_card;
+};
+void fiiox5_usb_files_activity(struct fiiox5_files_activity *out);
+
 #endif

@@ -42,7 +42,7 @@
 int usb_keypad_mode;
 static bool usb_hid;
 #ifdef FIIO_X5_USB_MODE_SELECTOR
-static bool usb_left_by_button;
+#include "fiiox5_usb_ui.h"
 #endif
 
 /* The theme's image, loaded with the theme because the disk is the host's
@@ -91,9 +91,14 @@ static int handle_usb_events(void)
         }
         else
         {
+#ifdef FIIO_X5_USB_MODE_SELECTOR
+            button = button_get_w_tmo(HZ/10);
+            fiiox5_usb_files_update();
+#else
             button = button_get_w_tmo(HZ/2);
             /* hid emits the event in get_action */
             send_event(GUI_EVENT_ACTIONUPDATE, NULL);
+#endif
         }
 
         switch(button)
@@ -106,15 +111,8 @@ static int handle_usb_events(void)
             case SYS_TIMEOUT:
                 break;
 #ifdef FIIO_X5_USB_MODE_SELECTOR
-            /* Takes the cards back with the cable still in */
             case BUTTON_BACK|BUTTON_REL:
-            case BUTTON_SELECT|BUTTON_REL:
-                if (!usb_left_by_button)
-                {
-                    usb_left_by_button = true;
-                    global_settings.usb_mode = USB_MODE_CHARGE;
-                    usb_set_mode(USB_MODE_CHARGE);
-                }
+                fiiox5_usb_files_back();
                 break;
             /* The host owns the cards. Drop the request, or powermgmt cuts the
              * power by force when its timeout runs out. */
@@ -190,6 +188,7 @@ static void usb_screen_fix_viewports(struct screen *screen,
     }
 }
 
+#ifndef FIIO_X5_USB_MODE_SELECTOR /* which has a screen of its own */
 /* The image centred on a screen filled with the background, the message's two
  * lines under it, and its dark pixels in the foreground: both colours as the
  * dynamic colours give them. The whole screen is sent, where a splash sends
@@ -198,9 +197,6 @@ static void usb_image_draw(struct screen *screen)
 {
     static const int lines[] = { LANG_USB_CONNECTED,
                                  LANG_USB_EJECT_BEFORE_DISCONNECT,
-#ifdef FIIO_X5_USB_MODE_SELECTOR
-                                 LANG_FIIOX5_FILES_EXIT,
-#endif
     };
     struct viewport vp, *last;
     int w, h, y;
@@ -236,6 +232,7 @@ static void usb_image_draw(struct screen *screen)
     screen->update();
     screen->set_viewport(last);
 }
+#endif
 
 /* Without an image, the message in a centred box, the same one every other
  * modal in the UI uses, drawn over whatever was on screen: a device left
@@ -248,17 +245,15 @@ static void usb_screens_draw(void)
     FOR_NB_SCREENS(i)
         screens[i].backlight_on();
 
+#ifdef FIIO_X5_USB_MODE_SELECTOR
+    fiiox5_usb_files_open();
+#else
     if (usb_image > 0)
     {
         FOR_NB_SCREENS(i)
             usb_image_draw(&screens[i]);
     }
     else
-#ifdef FIIO_X5_USB_MODE_SELECTOR
-        splashf(0, "%s\n%s\n%s", str(LANG_USB_CONNECTED),
-                str(LANG_USB_EJECT_BEFORE_DISCONNECT),
-                str(LANG_FIIOX5_FILES_EXIT));
-#else
         splashf(0, "%s\n%s", str(LANG_USB_CONNECTED),
                              str(LANG_USB_EJECT_BEFORE_DISCONNECT));
 #endif
@@ -275,7 +270,6 @@ void gui_usb_screen_run(bool early_usb, intptr_t seqnum)
 
 #ifdef FIIO_X5_USB_MODE_SELECTOR
     usb_hid = false; /* Files has no HID */
-    usb_left_by_button = false;
 #else
     usb_hid = global_settings.usb_hid;
 #endif
@@ -355,15 +349,14 @@ void gui_usb_screen_run(bool early_usb, intptr_t seqnum)
     if(!early_usb)
     {
         font_enable_all();
+#ifdef FIIO_X5_USB_MODE_SELECTOR
+        fiiox5_usb_files_close();
+#endif
         /* Not pretty, reload all settings so fonts are loaded again correctly */
         settings_apply(true);
         /* Reload playlist */
         playlist_resume();
     }
-#ifdef FIIO_X5_USB_MODE_SELECTOR
-    if (usb_left_by_button && !early_usb)
-        settings_save();
-#endif
 
     FOR_NB_SCREENS(i)
     {

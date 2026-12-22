@@ -30,6 +30,9 @@
 /* Needed to get at the audio buffer */
 #include "audio.h"
 #include "usb_storage.h"
+#ifdef FIIO_X5_USB_MODE_SELECTOR
+#include "usb-fiio_x5.h"
+#endif
 #if CONFIG_RTC
 #include "timefuncs.h"
 #endif
@@ -502,6 +505,35 @@ void usb_storage_alloc_buffers(void)
 #endif
 }
 
+#ifdef FIIO_X5_USB_MODE_SELECTOR
+static struct fiiox5_files_activity activity;
+static uint32_t activity_read, activity_written; /* sectors */
+
+void fiiox5_usb_files_activity(struct fiiox5_files_activity *out)
+{
+    *out = activity;
+    out->read_kb = activity_read / 2;
+    out->written_kb = activity_written / 2;
+}
+
+static void activity_count(int lun, bool write, unsigned int bytes)
+{
+    activity.last_card = lun;
+    if (write)
+    {
+        activity.last_write = current_tick;
+        activity_written += bytes / 512;
+    }
+    else
+    {
+        activity.last_read = current_tick;
+        activity_read += bytes / 512;
+    }
+}
+#else
+#define activity_count(lun, write, bytes) do { } while (0)
+#endif
+
 /* Whether the computer wrote to a card since Files was last connected */
 static bool host_wrote;
 
@@ -513,6 +545,10 @@ bool usb_core_host_wrote_storage(void)
 void usb_storage_session_start(void)
 {
     host_wrote = false;
+#ifdef FIIO_X5_USB_MODE_SELECTOR
+    memset(&activity, 0, sizeof(activity));
+    activity_read = activity_written = 0;
+#endif
 }
 
 static int usb_storage_init_connection(void)
@@ -908,6 +944,9 @@ static void handle_scsi(struct command_block_wrapper* cbw)
     cur_cmd.lun = lun;
     cur_cmd.cur_cmd = cbw->command_block[0];
 
+#ifdef FIIO_X5_USB_MODE_SELECTOR
+    activity.used = true;
+#endif
     switch (cbw->command_block[0]) {
         case SCSI_TEST_UNIT_READY:
 #ifdef FIIO_X5_USB_MODE_SELECTOR
@@ -1109,6 +1148,9 @@ static void handle_scsi(struct command_block_wrapper* cbw)
                     {
                         logf("scsi eject");
                         ejected[lun]=true;
+#ifdef FIIO_X5_USB_MODE_SELECTOR
+                        activity.ejected[lun]=true;
+#endif
                     }
                 }
             }
@@ -1284,6 +1326,7 @@ static void handle_scsi(struct command_block_wrapper* cbw)
                         MIN(READ_BUFFER_SIZE/cur_cmd.block_size, cur_cmd.count),
                         cur_cmd.data[cur_cmd.data_select]);
 #endif
+                activity_count(lun, false, cur_cmd.count*cur_cmd.block_size);
                 send_and_read_next();
             }
             break;
@@ -1335,6 +1378,7 @@ static void handle_scsi(struct command_block_wrapper* cbw)
                         MIN(READ_BUFFER_SIZE/cur_cmd.block_size, cur_cmd.count),
                         cur_cmd.data[cur_cmd.data_select]);
 #endif
+                activity_count(lun, false, cur_cmd.count*cur_cmd.block_size);
                 send_and_read_next();
             }
             break;
@@ -1370,6 +1414,7 @@ static void handle_scsi(struct command_block_wrapper* cbw)
             }
             else {
                 host_wrote = true;
+                activity_count(lun, true, cur_cmd.count*cur_cmd.block_size);
                 receive_block_data(cur_cmd.data[0],
                         MIN(WRITE_BUFFER_SIZE, cur_cmd.count*cur_cmd.block_size));
             }
@@ -1412,6 +1457,7 @@ static void handle_scsi(struct command_block_wrapper* cbw)
             }
             else {
                 host_wrote = true;
+                activity_count(lun, true, cur_cmd.count*cur_cmd.block_size);
                 receive_block_data(cur_cmd.data[0],
                         MIN(WRITE_BUFFER_SIZE, cur_cmd.count*cur_cmd.block_size));
             }

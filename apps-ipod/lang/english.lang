@@ -28728,18 +28728,205 @@
 </phrase>
 <phrase>
   id: LANG_FIIOX5_FILES_EXIT
-  desc: on the USB screen, FiiO X5; two buttons
+  desc: on the Files screen, FiiO X5; the Back button
   user: core
   <source>
     *: none
-    fiiox5: "Back or center button: leave Files"
+    fiiox5: "Back: return the cards to the player"
   </source>
   <dest>
     *: none
-    fiiox5: "Back or center button: leave Files"
+    fiiox5: "Back: return the cards to the player"
   </dest>
   <voice>
     *: none
-    fiiox5: "Back or center button: leave Files"
+    fiiox5: "Back: return the cards to the player"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_FILES_WAITING
+  desc: on the Files screen, FiiO X5; title: no computer yet
+  user: core
+  <source>
+    *: none
+    fiiox5: "Waiting for the computer"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "Waiting for the computer"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "Waiting for the computer"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_FILES_READY
+  desc: on the Files screen, FiiO X5; title
+  user: core
+  <source>
+    *: none
+    fiiox5: "Connected"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "Connected"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "Connected"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_FILES_READING
+  desc: on the Files screen, FiiO X5; title
+  user: core
+  <source>
+    *: none
+    fiiox5: "Reading"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "Reading"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "Reading"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_FILES_WRITING
+  desc: on the Files screen, FiiO X5; title
+  user: core
+  <source>
+    *: none
+    fiiox5: "Writing"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "Writing"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "Writing"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_FILES_EJECTED
+  desc: on the Files screen, FiiO X5; title: the computer ejected the cards
+  user: core
+  <source>
+    *: none
+    fiiox5: "Ejected, you can go back"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "Ejected, you can go back"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "Ejected, you can go back"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_FILES_LEAVING
+  desc: on the Files screen, FiiO X5; title: after the Back button
+  user: core
+  <source>
+    *: none
+    fiiox5: "Returning the cards"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "Returning the cards"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "Returning the cards"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_FILES_ASK
+  desc: on the Files screen, FiiO X5; hint after the Back button soon after a write
+  user: core
+  <source>
+    *: none
+    fiiox5: "Not ejected yet! Back again to leave"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "Not ejected yet! Back again to leave"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "Not ejected yet! Back again to leave"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_FILES_NO_CARD
+  desc: on the Files screen, FiiO X5; in place of the size of a card
+  user: core
+  <source>
+    *: none
+    fiiox5: "No card"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "No card"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "No card"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_FILES_CARD_EJECTED
+  desc: on the Files screen, FiiO X5; in place of the size of a card
+  user: core
+  <source>
+    *: none
+    fiiox5: "Ejected"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "Ejected"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "Ejected"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_FILES_READ
+  desc: on the Files screen, FiiO X5; label of the amount
+  user: core
+  <source>
+    *: none
+    fiiox5: "Read"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "Read"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "Read"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FIIOX5_FILES_WRITTEN
+  desc: on the Files screen, FiiO X5; label of the amount
+  user: core
+  <source>
+    *: none
+    fiiox5: "Written"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "Written"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "Written"
   </voice>
 </phrase>

@@ -4,6 +4,15 @@
 const char *fiiox5_usb_mode_name(int mode);
 int fiiox5_usb_dac_screen(void);
 
+/* The Files screen, for usb_screen.c */
+void fiiox5_usb_files_open(void);
+void fiiox5_usb_files_update(void);
+void fiiox5_usb_files_back(void);
+void fiiox5_usb_files_close(void);
+/* The mode to go back to afterwards, and going there */
+void fiiox5_usb_files_entered_from(int mode);
+void fiiox5_usb_files_return(void);
+
 /* Asks for the mode, takes it and opens its screen; in general_settings.c */
 int fiiox5_usb_mode_menu(void);
 

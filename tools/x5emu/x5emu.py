@@ -221,7 +221,8 @@ def call(addr,*args):
     Wr(SP,ISR); Wr(RA,STOP)
     for r,v in zip((A0,A1,A2,A3),args): Wr(r,v)
     Wr(UC_MIPS_REG_CP0_STATUS,R(UC_MIPS_REG_CP0_STATUS)&~1)
-    u.emu_start(addr,STOP); v=R(V0)
+    u.emu_start(addr,STOP,timeout=3000000); v=R(V0)
+    if R(PC)!=STOP: print('!! interrupt handler',where(addr),'does not return: pc',where(R(PC)),'ra',where(R(RA)),'interrupted at',where(pc),[hex(R(2+i)) for i in range(30)]); dead.append('isr')
     u.context_restore(ctx); return v
 ISR=sym['_irqstackend']-64
 
@@ -246,6 +247,7 @@ def step_script():
     elif c[0]=='k': pressed=KEYS[c[1]]; pins[pressed]=1; until=tick+(int(c[2]) if len(c)>2 else 8)
     elif c[0] in 'ud':
         a=P(sym['wheel_steps']); u.mem_write(a,struct.pack('<i',1 if c[0]=='u' else -1)); until=tick+5
+    elif c[0]=='r': print('words',c[1],[hex(w32(sym[c[1]]+4*i)) for i in range(int(c[2]))])
     elif c[0]=='s': shot(c[1]); print('shot %s tick %d real %.1fs'%(c[1],tick,time.time()-T0),dict(stats),'pcm',pcm,'bytes sum',pcmsum)
     return True
 waiting=[0]
@@ -269,6 +271,17 @@ T0=time.time(); pc=sym['main']; u.mem_write(P(sym['stackbegin']),struct.pack('<I
 LIMIT=float(next((x[8:] for x in sys.argv if x.startswith('--limit=')),'55'))
 hist={}; D=0x13420000; cur=None; left=size=0; gaps=0; starts=0; sound=open(out+'/pcm.raw','wb')
 USTEP=int(os.environ.get('USTEP','1')); UDIV=int(os.environ.get('UDIV','4')); uslice=0; credit=0.0; soft=0; skipped=0
+# Unicorn sometimes misses the end of a slice and runs on without the tick
+import threading
+kicks=0
+def watchdog():
+    global kicks
+    last=-1
+    while True:
+        time.sleep(.4)
+        if slices==last and time.time()-T0>2: kicks+=1; u.emu_stop()
+        last=slices
+threading.Thread(target=watchdog,daemon=True).start()
 while not dead and time.time()-T0<LIMIT:
     try: u.emu_start(pc,0xffffffff,timeout=3000)
     except UcError as e:
@@ -303,7 +316,7 @@ while not dead and time.time()-T0<LIMIT:
             size=regs[D+8]*{0:4,1:1,2:2,3:16,4:32}[(regs[D+0x14]>>8)&7]; left+=size; cur=(regs[D],starts)
         if cur is None: gaps+=1
     if not step_script(): break
-print('end tick',tick,'real %.1f'%(time.time()-T0),'slices',slices,'idle',idle,stats,'pcm',pcm,'stops',gaps,'skipped',skipped,'dead',dead,'pc',where(pc))
+print('end tick',tick,'real %.1f'%(time.time()-T0),'slices',slices,'idle',idle,stats,'pcm',pcm,'stops',gaps,'skipped',skipped,'kicks',kicks,'dead',dead,'pc',where(pc))
 print('busy in',sorted(hist.items(),key=lambda x:-x[1])[:8])
 print('unknown regs',{hex(a):c for a,c in sorted(unknown.items(),key=lambda x:-x[1])[:12]})
 shot('last')
