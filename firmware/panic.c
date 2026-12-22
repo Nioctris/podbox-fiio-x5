@@ -23,6 +23,10 @@
 #include <stdarg.h>
 #include <string.h>
 #include "panic.h"
+#ifdef FIIO_X5_FULL_FIRMWARE
+#include "backlight-target.h"
+#endif
+#include "lcd-slide.h"
 #include "lcd.h"
 #include "font.h"
 #include "debug.h"
@@ -92,9 +96,27 @@ void panicf( const char *fmt, ...)
 #endif
 #endif /* SIMULATOR */
 
+    lcd_end_hold();
     va_start( ap, fmt );
     vsnprintf( panic_buf, sizeof(panic_buf), fmt, ap );
     va_end( ap );
+
+#ifdef FIIO_X5_USB_TRACE_RETURN
+    {
+        volatile unsigned int *trace = (volatile unsigned int *)0xa3f00000;
+        unsigned int index = trace[1];
+
+        if (trace[0] == 0x58355542 && index < 120) {
+            trace[2 + index * 4] = 0xee000000;
+            trace[3 + index * 4] = (unsigned int)__builtin_return_address(0);
+            trace[4 + index * 4] = 0;
+            trace[5 + index * 4] = 0;
+            trace[1] = index + 1;
+            asm volatile("sync" ::: "memory");
+        }
+        ((void (*)(void))0x82000000)();
+    }
+#endif
 
     lcd_set_viewport(NULL);
 
@@ -126,6 +148,9 @@ void panicf( const char *fmt, ...)
     logf_panic_dump(&y);
 #endif
 
+#ifdef FIIO_X5_FULL_FIRMWARE
+    backlight_hw_emergency(); /* it may be dark */
+#endif
     lcd_update();
     DEBUGF("%s", panic_buf);
 
@@ -139,6 +164,13 @@ void panicf( const char *fmt, ...)
 
 #ifdef HAVE_ATA_POWER_OFF
     ide_power_enable(false);
+#endif
+
+#ifdef FIIO_X5_HOLD_DIAGNOSTIC_SCREEN
+    /* The USB-boot chord can leave Power asserted as panicf() runs. Keep the
+     * first useful fault visible instead of immediately feeding the watchdog. */
+    while (1)
+        asm volatile("ssnop");
 #endif
 
     system_exception_wait(); /* if this returns, try to reboot */

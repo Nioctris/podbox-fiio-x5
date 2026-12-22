@@ -36,4 +36,10 @@ extern void i2c_stop(void);
 extern void i2c_ack(int bit);
 extern int i2c_getack(void);
 
+#if CONFIG_I2C == I2C_JZ47XX
+/* interrupt-free, only for the last step of a shutdown (JZ4760) */
+extern int i2c_polled_readreg(int device, int reg, unsigned char *value);
+extern int i2c_polled_writereg(int device, int reg, unsigned char value);
+#endif
+
 #endif

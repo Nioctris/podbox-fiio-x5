@@ -17,6 +17,14 @@ INPUT(target/mips/system-mips.o)
 /* End of the audio buffer, where the codec buffer starts */
 #define ENDAUDIOADDR  (DRAMORIG + DRAMSIZE - PLUGIN_BUFFER_SIZE - CODEC_SIZE)
 
+/* The X5 recovery hwstub is parked at 0x82000000. Keep the single-region
+ * buflib allocator below a guard page so playback cannot overwrite it. */
+#ifdef FIIO_X5
+#define AUDIOBUFEND    0x81fff000
+#else
+#define AUDIOBUFEND    ENDAUDIOADDR
+#endif
+
 /* Where the codec buffer ends, and the plugin buffer starts */
 #define ENDCODECADDR  (ENDAUDIOADDR + CODEC_SIZE)
 
@@ -100,9 +108,11 @@ SECTIONS
     .stack (NOLOAD):
     {
          *(.stack);
+#ifndef FIIO_X5
          stackbegin = .;
          . += 0x1d00;
          stackend = .;
+#endif
          _irqstackbegin = .;
          . += 0x400;
          _irqstackend = .;
@@ -119,15 +129,31 @@ SECTIONS
          _end = .;
     } > DRAM
 
+#ifdef FIIO_X5
+    /* PodBox's main thread needs more than what is left of the IRAM */
+    .mainstack (NOLOAD):
+    {
+         . = ALIGN(16);
+         stackbegin = .;
+         . += 0x4000;
+         stackend = .;
+    } > DRAM
+#endif
+
     .audiobuf :
     {
         . = ALIGN(4);
         audiobuffer = .;
     } > DRAM
 
-    audiobufend = ENDAUDIOADDR;
+    audiobufend = AUDIOBUFEND;
     codecbuf = ENDAUDIOADDR;
     pluginbuf = ENDCODECADDR;
+
+#ifdef FIIO_X5
+    ASSERT(_end <= AUDIOBUFEND,
+           "FiiO X5 image overlaps protected recovery memory")
+#endif
 
     /DISCARD/ :
     {

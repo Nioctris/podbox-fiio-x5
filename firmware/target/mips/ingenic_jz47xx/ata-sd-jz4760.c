@@ -31,8 +31,16 @@
 #include "panic.h"
 
 #define SD_INTERRUPT 0   // COMPLETELY BROKEN!
+#ifdef FIIO_X5
+/* Keep initial X5 bring-up on the bounded PIO path. The inherited JZ4760
+ * DMA interrupt path is explicitly known to hang and is not needed to
+ * validate card power, enumeration, or the first sector read. */
+#define SD_DMA_ENABLE 0
+#define SD_DMA_INTERRUPT 0
+#else
 #define SD_DMA_ENABLE 1
 #define SD_DMA_INTERRUPT 1  // HANGS RANDOMLY!
+#endif
 #define SD_AUTO_CLOCK 1
 
 #if NUM_DRIVES > 2
@@ -57,6 +65,39 @@ static struct semaphore   sd_wakeup[NUM_DRIVES];
 static int                use_4bit[NUM_DRIVES];
 static int                use_sbc[NUM_DRIVES];
 
+#ifdef FIIO_X5
+static volatile int       sd_debug_last_cmd[NUM_DRIVES];
+static volatile int       sd_debug_last_result[NUM_DRIVES];
+static volatile int       sd_debug_init_result[NUM_DRIVES];
+static volatile int       sd_debug_last_unpack[NUM_DRIVES];
+static volatile uint32_t  sd_debug_last_status[NUM_DRIVES];
+static unsigned char      sd_debug_last_response[NUM_DRIVES][5];
+static volatile uint32_t  sd_debug_bb_attempt;
+static volatile uint32_t  sd_debug_bb_stage;
+static volatile uint64_t  sd_debug_bb_cmd55;
+static volatile uint64_t  sd_debug_bb_cmd41;
+static volatile uint32_t  sd_debug_bb_ocr;
+static volatile uint32_t  sd_debug_res_words[3];
+static volatile uint32_t  sd_debug_cmd_stat[NUM_DRIVES];
+static volatile uint32_t  sd_debug_cmd_ireg_before[NUM_DRIVES];
+static volatile uint32_t  sd_debug_cmd_ireg_after[NUM_DRIVES];
+struct fiiox5_sd_wire_trace
+{
+    uint32_t cmd;
+    uint32_t cmdat;
+    uint32_t samples;
+    uint32_t clk_edges;
+    uint32_t cmd_edges;
+    uint32_t wire_hi;
+    uint32_t wire_lo;
+    uint32_t stat;
+    uint32_t ireg;
+    uint32_t response_hi;
+    uint32_t response_lo;
+};
+static struct fiiox5_sd_wire_trace sd_debug_wire[3];
+#endif
+
 //#define DEBUG(x...)         logf(x)
 #define DEBUG(x, ...)
 
@@ -64,13 +105,61 @@ static int                use_sbc[NUM_DRIVES];
 #define SD_SLOT_1  0       /* SD card 1 */
 #define SD_SLOT_2  1       /* SD card 2 */
 
+#ifdef FIIO_X5
+#define MSC_CHN(n) (1-(n))
+#else
 #define MSC_CHN(n) (2-n)
+#endif
+
+static inline void sd_start_msc_clock(const int drive)
+{
+    switch (MSC_CHN(drive))
+    {
+    case 0: __cpm_start_msc0(); break;
+    case 1: __cpm_start_msc1(); break;
+    default: __cpm_start_msc2(); break;
+    }
+}
+
+static inline void sd_stop_msc_clock(const int drive)
+{
+    switch (MSC_CHN(drive))
+    {
+    case 0: __cpm_stop_msc0(); break;
+    case 1: __cpm_stop_msc1(); break;
+    default: __cpm_stop_msc2(); break;
+    }
+}
+
+static inline unsigned int sd_dma_rx_request(const int drive)
+{
+    switch (MSC_CHN(drive))
+    {
+    case 0: return DMAC_DRSR_RS_MSC0IN;
+    case 1: return DMAC_DRSR_RS_MSC1IN;
+    default: return DMAC_DRSR_RS_MSC2IN;
+    }
+}
+
+static inline unsigned int sd_dma_tx_request(const int drive)
+{
+    switch (MSC_CHN(drive))
+    {
+    case 0: return DMAC_DRSR_RS_MSC0OUT;
+    case 1: return DMAC_DRSR_RS_MSC1OUT;
+    default: return DMAC_DRSR_RS_MSC2OUT;
+    }
+}
 
 #define SD_IRQ_MASK(n)                \
 do {                                  \
           REG_MSC_IMASK(n) = 0xffff;  \
           REG_MSC_IREG(n) = 0xffff;   \
 } while (0)
+
+/* JZ4760B IREG is write-one-to-clear, matching the stock X5 driver. */
+#define SD_IRQ_CLEAR(n, bits) \
+    (REG_MSC_IREG(n) = (bits))
 
 /* Error codes */
 enum sd_result_t
@@ -102,7 +191,7 @@ enum sd_result_t
 };
 
 /* Standard MMC/SD clock speeds */
-#define MMC_CLOCK_SLOW    400000      /* 400 kHz for initial setup */
+#define MMC_CLOCK_SLOW    200000      /* stock X5 initializes near 187.5 kHz */
 #define SD_CLOCK_FAST   24000000      /* 24 MHz for SD Cards */
 #define SD_CLOCK_HIGH   48000000      /* 48 MHz for SD Cards */
 
@@ -254,12 +343,8 @@ static inline int jz_sd_stop_clock(const int drive)
 
     //DEBUG("stop MMC clock");
 #if SD_AUTO_CLOCK
-    REG_MSC_LPM(drive) = 0; /* disable auto clock stop */
+    REG_MSC_LPM(MSC_CHN(drive)) = 0; /* disable auto clock stop */
 #endif
-
-    /* only stop if necessary */
-    if (!(REG_MSC_STAT(MSC_CHN(drive)) & MSC_STAT_CLK_EN))
-       return SD_NO_ERROR;
 
     REG_MSC_STRPCL(MSC_CHN(drive)) = MSC_STRPCL_CLOCK_CONTROL_STOP;
 
@@ -281,11 +366,10 @@ static inline int jz_sd_stop_clock(const int drive)
 /* Start the MMC clock and operation */
 static inline int jz_sd_start_clock(const int drive)
 {
-    int reg = MSC_STRPCL_START_OP;
-#if !SD_AUTO_CLOCK
-    reg |= (REG_MSC_STAT(MSC_CHN(drive)) & MSC_STAT_CLK_EN) ? 0 : MSC_STRPCL_CLOCK_CONTROL_START;
-#endif
-    REG_MSC_STRPCL(MSC_CHN(drive)) = reg;
+    /* Auto-stop leaves the clock disabled after every command. The stock X5
+     * driver restarts it together with each operation (STRPCL = 6). */
+    REG_MSC_STRPCL(MSC_CHN(drive)) = MSC_STRPCL_CLOCK_CONTROL_START |
+                                     MSC_STRPCL_START_OP;
     return SD_NO_ERROR;
 }
 
@@ -326,7 +410,7 @@ static void jz_sd_get_response(const int drive, struct sd_request *request)
 {
     int i;
     unsigned char *buf;
-    unsigned short data;
+    unsigned short data, next;
 
     if (request->result != SD_NO_RESPONSE)
         return;
@@ -345,12 +429,21 @@ static void jz_sd_get_response(const int drive, struct sd_request *request)
         case RESPONSE_R6:
         case RESPONSE_R7:
             data = REG_MSC_RES(MSC_CHN(drive));
+#ifdef FIIO_X5
+            sd_debug_res_words[0] = data;
+#endif
             buf[0] = (data >> 8) & 0xff;
             buf[1] = data & 0xff;
             data = REG_MSC_RES(MSC_CHN(drive));
+#ifdef FIIO_X5
+            sd_debug_res_words[1] = data;
+#endif
             buf[2] = (data >> 8) & 0xff;
             buf[3] = data & 0xff;
             data = REG_MSC_RES(MSC_CHN(drive));
+#ifdef FIIO_X5
+            sd_debug_res_words[2] = data;
+#endif
             buf[4] = data & 0xff;
 
             DEBUG("%d request %d, response [%02x %02x %02x %02x %02x]", drive,
@@ -358,11 +451,18 @@ static void jz_sd_get_response(const int drive, struct sd_request *request)
                   buf[3], buf[4]);
             break;
         case RESPONSE_R2:
-            for (i = 0; i < 16; i += 2)
+            /* The MSC response FIFO exposes a 136-bit R2 response as nine
+             * overlapping 16-bit reads. Byte 0 is the response framing byte;
+             * CID/CSD payload parsing starts at byte 1. */
+            data = REG_MSC_RES(MSC_CHN(drive));
+            for (i = 0; i < 4; ++i)
             {
+                buf[1 + i * 4] = data & 0xff;
+                next = REG_MSC_RES(MSC_CHN(drive));
+                buf[2 + i * 4] = (next >> 8) & 0xff;
+                buf[3 + i * 4] = next & 0xff;
                 data = REG_MSC_RES(MSC_CHN(drive));
-                buf[i] = (data >> 8) & 0xff;
-                buf[i + 1] = data & 0xff;
+                buf[4 + i * 4] = (data >> 8) & 0xff;
             }
             DEBUG("request %d, response []", request->rtype);
             break;
@@ -518,7 +618,7 @@ static int jz_sd_receive_data_dma(const int drive, struct sd_request *req)
     REG_DMAC_DSAR(DMA_SD_RX_CHANNEL(drive)) = PHYSADDR(MSC_RXFIFO(MSC_CHN(drive))); /* DMA source addr */
     REG_DMAC_DTAR(DMA_SD_RX_CHANNEL(drive)) = PHYSADDR((unsigned long)req->buffer); /* DMA dest addr */
     REG_DMAC_DTCR(DMA_SD_RX_CHANNEL(drive)) = (req->cnt + 3) >> 2;                  /* DMA transfer count */
-    REG_DMAC_DRSR(DMA_SD_RX_CHANNEL(drive)) = (drive == SD_SLOT_1) ? DMAC_DRSR_RS_MSC2IN : DMAC_DRSR_RS_MSC1IN;    /* DMA request type */
+    REG_DMAC_DRSR(DMA_SD_RX_CHANNEL(drive)) = sd_dma_rx_request(drive);
 
     REG_DMAC_DCMD(DMA_SD_RX_CHANNEL(drive)) =
 #if SD_DMA_INTERRUPT
@@ -555,7 +655,7 @@ static int jz_sd_transmit_data_dma(const int drive, struct sd_request *req)
     REG_DMAC_DSAR(DMA_SD_TX_CHANNEL(drive)) = PHYSADDR((unsigned long) req->buffer); /* DMA source addr */
     REG_DMAC_DTAR(DMA_SD_TX_CHANNEL(drive)) = PHYSADDR(MSC_TXFIFO(MSC_CHN(drive)));  /* DMA dest addr */
     REG_DMAC_DTCR(DMA_SD_TX_CHANNEL(drive)) = (req->cnt + 3) >> 2;                       /* DMA transfer count */
-    REG_DMAC_DRSR(DMA_SD_TX_CHANNEL(drive)) = (drive == SD_SLOT_1) ? DMAC_DRSR_RS_MSC2OUT : DMAC_DRSR_RS_MSC1OUT;    /* DMA request type */
+    REG_DMAC_DRSR(DMA_SD_TX_CHANNEL(drive)) = sd_dma_tx_request(drive);
 
     REG_DMAC_DCMD(DMA_SD_TX_CHANNEL(drive)) =
 #if SD_DMA_INTERRUPT
@@ -670,14 +770,10 @@ void DMA_CALLBACK(DMA_SD_TX_CHANNEL1)(void)
 #endif                /* SD_DMA_INTERRUPT */
 #endif                /* SD_DMA_ENABLE */
 
-#ifndef HAVE_ADJUSTABLE_CPU_FREQ
-#define cpu_frequency __cpm_get_pllout2()
-#endif
-
 static inline unsigned int jz_sd_calc_clkrt(const int drive, unsigned int rate)
 {
     unsigned int clkrt = 0;
-    unsigned int clk_src = cpu_frequency / __cpm_get_mscdiv(); /* MSC_CLK */
+    unsigned int clk_src = __cpm_get_mscclk();
 
     if (!card[drive].sd2plus && rate > SD_CLOCK_FAST)
         rate = SD_CLOCK_FAST;
@@ -707,14 +803,21 @@ static void jz_sd_set_clock(const int drive, unsigned int rate)
 ** Input:     struct sd_request *req: SD request
 ** Output:    0:  right        >0:  error code
 ********************************************************************************************************************/
-static int jz_sd_exec_cmd(const int drive, struct sd_request *request)
+static int ICODE_ATTR jz_sd_exec_cmd(const int drive,
+                                    struct sd_request *request)
 {
     unsigned int cmdat = 0;
     int retval;
 #if !SD_INTERRUPT
     long deadline = current_tick + (HZ * 5);
+    unsigned int poll_limit = 100000000;
 #endif
     bool has_data = (request->buffer != NULL);
+#if defined(FIIO_X5) && defined(FIIO_X5_SD_WIRE_TRACE)
+    struct fiiox5_sd_wire_trace *wire = NULL;
+    unsigned int previous_clk = 0;
+    unsigned int previous_cmd = 0;
+#endif
 
     /* Indicate we have no result yet */
     request->result = SD_NO_RESPONSE;
@@ -735,8 +838,12 @@ static int jz_sd_exec_cmd(const int drive, struct sd_request *request)
 #endif
     }
 
-    /* mask all interrupts and clear status */
-    SD_IRQ_MASK(MSC_CHN(drive));
+    /* Retire every stale completion/error latch before the next command. */
+    REG_MSC_IMASK(MSC_CHN(drive)) = 0xffff;
+    REG_MSC_IREG(MSC_CHN(drive)) = 0xffff;
+#ifdef FIIO_X5
+    REG_MSC_IMASK(MSC_CHN(drive)) &= ~MSC_IMASK_END_CMD_RES;
+#endif
 
 #if SD_INTERRUPT
     /* unmask interrupts we care about */
@@ -841,6 +948,25 @@ static int jz_sd_exec_cmd(const int drive, struct sd_request *request)
     /* Set command */
     REG_MSC_CMDAT(MSC_CHN(drive)) = cmdat;
 
+#if defined(FIIO_X5) && defined(FIIO_X5_SD_WIRE_TRACE)
+    if (drive == 0)
+    {
+        int slot = request->cmd == SD_GO_IDLE_STATE ? 0 :
+                   request->cmd == SD_SEND_IF_COND ? 1 :
+                   request->cmd == SD_APP_CMD ? 2 : -1;
+        if (slot >= 0)
+        {
+            uint32_t pin = REG_GPIO_PXPIN(3);
+            wire = &sd_debug_wire[slot];
+            memset(wire, 0, sizeof(*wire));
+            wire->cmd = request->cmd;
+            wire->cmdat = cmdat;
+            previous_clk = (pin >> 24) & 1;
+            previous_cmd = (pin >> 25) & 1;
+        }
+    }
+#endif
+
     DEBUG("%d Send cmd %d cmdat: %x arg: %x resp %d", drive, request->cmd,
           cmdat, request->arg, request->rtype);
 
@@ -853,26 +979,90 @@ static int jz_sd_exec_cmd(const int drive, struct sd_request *request)
 #else
     while (!(REG_MSC_IREG(MSC_CHN(drive)) & MSC_IREG_END_CMD_RES))
     {
-        if (TIME_AFTER(current_tick, deadline))
+#if defined(FIIO_X5) && defined(FIIO_X5_SD_WIRE_TRACE)
+        if (wire != NULL)
+        {
+            uint32_t pin = REG_GPIO_PXPIN(3);
+            unsigned int clk = (pin >> 24) & 1;
+            unsigned int command = (pin >> 25) & 1;
+
+            ++wire->samples;
+            if (clk != previous_clk)
+                ++wire->clk_edges;
+            if (command != previous_cmd)
+                ++wire->cmd_edges;
+            if (clk && !previous_clk &&
+                ((cmdat & MSC_CMDAT_INIT) ? wire->clk_edges > 160 :
+                                            wire->clk_edges <= 128))
+            {
+                wire->wire_hi = (wire->wire_hi << 1) |
+                                (wire->wire_lo >> 31);
+                wire->wire_lo = (wire->wire_lo << 1) | command;
+            }
+            previous_clk = clk;
+            previous_cmd = command;
+        }
+#endif
+        if ((poll_limit & 0x3fff) == 0)
+            yield();
+        if (--poll_limit == 0 || TIME_AFTER(current_tick, deadline))
             return SD_ERROR_TIMEOUT;
-        yield();
     }
+
+#if defined(FIIO_X5) && defined(FIIO_X5_SD_WIRE_TRACE)
+    if (wire != NULL)
+    {
+        wire->stat = REG_MSC_STAT(MSC_CHN(drive));
+        wire->ireg = REG_MSC_IREG(MSC_CHN(drive));
+    }
+#endif
+#endif
+
+    /* Snapshot completion before any W1C changes response state. */
+#ifdef FIIO_X5
+    sd_debug_cmd_stat[drive] = REG_MSC_STAT(MSC_CHN(drive));
+    sd_debug_cmd_ireg_before[drive] = REG_MSC_IREG(MSC_CHN(drive));
 #endif
 
     /* Check for status */
     retval = jz_sd_check_status(drive, request);
-#if SD_INTERRUPT
-    REG_MSC_IREG(MSC_CHN(drive)) = MSC_IREG_END_CMD_RES;    /* clear flag */
-#endif
     if (retval)
+    {
+        SD_IRQ_CLEAR(MSC_CHN(drive), MSC_IREG_END_CMD_RES);
+#ifdef FIIO_X5
+        sd_debug_cmd_ireg_after[drive] = REG_MSC_IREG(MSC_CHN(drive));
+#endif
         return retval;
+    }
 
     /* Complete command with no response */
     if (request->rtype == RESPONSE_NONE)
+    {
+        SD_IRQ_CLEAR(MSC_CHN(drive), MSC_IREG_END_CMD_RES);
+#ifdef FIIO_X5
+        sd_debug_cmd_ireg_after[drive] = REG_MSC_IREG(MSC_CHN(drive));
+#endif
         return SD_NO_ERROR;
+    }
 
-    /* Get response */
+    /* Reading MSC_RES consumes the response FIFO. Keep END_CMD_RES asserted
+     * until after the read, matching the newer Ingenic driver and the X5
+     * standalone probe that returned a valid CMD8 response. */
     jz_sd_get_response(drive, request);
+    SD_IRQ_CLEAR(MSC_CHN(drive), MSC_IREG_END_CMD_RES);
+#ifdef FIIO_X5
+    sd_debug_cmd_ireg_after[drive] = REG_MSC_IREG(MSC_CHN(drive));
+#endif
+#if defined(FIIO_X5) && defined(FIIO_X5_SD_WIRE_TRACE)
+    if (wire != NULL)
+    {
+        wire->response_hi = ((uint32_t)request->response[0] << 24) |
+                            ((uint32_t)request->response[1] << 16) |
+                            ((uint32_t)request->response[2] << 8) |
+                            request->response[3];
+        wire->response_lo = request->response[4];
+    }
+#endif
 
     /* Start data operation */
     if (has_data) {
@@ -890,7 +1080,7 @@ static int jz_sd_exec_cmd(const int drive, struct sd_request *request)
         /* Wait for Data Done */
         while (!(REG_MSC_IREG(MSC_CHN(drive)) & MSC_IREG_DATA_TRAN_DONE))
             yield();
-        REG_MSC_IREG(MSC_CHN(drive)) = MSC_IREG_DATA_TRAN_DONE;    /* clear status */
+        SD_IRQ_CLEAR(MSC_CHN(drive), MSC_IREG_DATA_TRAN_DONE);
 #endif
     }
 
@@ -902,7 +1092,7 @@ static int jz_sd_exec_cmd(const int drive, struct sd_request *request)
 #else
         while (!(REG_MSC_IREG(MSC_CHN(drive)) & MSC_IREG_PRG_DONE))
             yield();
-        REG_MSC_IREG(MSC_CHN(drive)) = MSC_IREG_PRG_DONE;    /* clear status */
+        SD_IRQ_CLEAR(MSC_CHN(drive), MSC_IREG_PRG_DONE);
 #endif
     }
 
@@ -932,15 +1122,15 @@ void MSC2(void)  /* SD_SLOT_1 */
     DEBUG("MSC2 interrupt");
 
     if (REG_MSC_IREG(MSC_CHN(SD_SLOT_1)) & MSC_IREG_END_CMD_RES) {
-        REG_MSC_IREG(MSC_CHN(SD_SLOT_1)) = MSC_IREG_END_CMD_RES;    /* clear flag */
+        SD_IRQ_CLEAR(MSC_CHN(SD_SLOT_1), MSC_IREG_END_CMD_RES);
         semaphore_release(&sd_wakeup[SD_SLOT_1]);
     }
     if (REG_MSC_IREG(MSC_CHN(SD_SLOT_1)) & MSC_IREG_PRG_DONE) {
-        REG_MSC_IREG(MSC_CHN(SD_SLOT_1)) = MSC_IREG_PRG_DONE;    /* clear flag */
+        SD_IRQ_CLEAR(MSC_CHN(SD_SLOT_1), MSC_IREG_PRG_DONE);
         semaphore_release(&sd_wakeup[SD_SLOT_1]);
     }
     if (REG_MSC_IREG(MSC_CHN(SD_SLOT_1)) & MSC_IREG_DATA_TRAN_DONE) {
-        REG_MSC_IREG(MSC_CHN(SD_SLOT_1)) = MSC_IREG_DATA_TRAN_DONE;    /* clear flag */
+        SD_IRQ_CLEAR(MSC_CHN(SD_SLOT_1), MSC_IREG_DATA_TRAN_DONE);
         semaphore_release(&sd_wakeup[SD_SLOT_1]);
     }
 }
@@ -950,15 +1140,15 @@ void MSC1(void) /* SD_SLOT_2 */
 {
     DEBUG("MSC1 interrupt");
     if (REG_MSC_IREG(MSC_CHN(SD_SLOT_2)) & MSC_IREG_END_CMD_RES) {
-        REG_MSC_IREG(MSC_CHN(SD_SLOT_2)) = MSC_IREG_END_CMD_RES;    /* clear flag */
+        SD_IRQ_CLEAR(MSC_CHN(SD_SLOT_2), MSC_IREG_END_CMD_RES);
         semaphore_release(&sd_wakeup[SD_SLOT_2]);
     }
     if (REG_MSC_IREG(MSC_CHN(SD_SLOT_2)) & MSC_IREG_PRG_DONE) {
-        REG_MSC_IREG(MSC_CHN(SD_SLOT_2)) = MSC_IREG_PRG_DONE;    /* clear flag */
+        SD_IRQ_CLEAR(MSC_CHN(SD_SLOT_2), MSC_IREG_PRG_DONE);
         semaphore_release(&sd_wakeup[SD_SLOT_2]);
     }
     if (REG_MSC_IREG(MSC_CHN(SD_SLOT_2)) & MSC_IREG_DATA_TRAN_DONE) {
-        REG_MSC_IREG(MSC_CHN(SD_SLOT_2)) = MSC_IREG_DATA_TRAN_DONE;    /* clear flag */
+        SD_IRQ_CLEAR(MSC_CHN(SD_SLOT_2), MSC_IREG_DATA_TRAN_DONE);
         semaphore_release(&sd_wakeup[SD_SLOT_2]);
     }
 }
@@ -985,19 +1175,18 @@ static void sd_gpio_setup_irq(const int drive, bool inserted)
 ********************************************************************************************************************/
 static void jz_sd_hardware_init(const int drive)
 {
-    if (drive == SD_SLOT_1)
-        __cpm_start_msc2();   /* enable mmc2 clock */
-    else
-        __cpm_start_msc1();   /* enable mmc1 clock */
+    sd_start_msc_clock(drive);
 #ifdef HAVE_HOTSWAP
     sd_gpio_setup_irq(drive, jz_sd_chkcard(drive));
 #endif
     __msc_reset(MSC_CHN(drive));  /* reset mmc/sd controller */
     SD_IRQ_MASK(MSC_CHN(drive));  /* mask all IRQs */
+    REG_MSC_RESTO(MSC_CHN(drive)) = 0xffff; /* stock response window */
 #if SD_AUTO_CLOCK
+    REG_MSC_LPM(MSC_CHN(drive)) = MSC_SET_LPM; /* enable auto clock stop */
     REG_MSC_STRPCL(MSC_CHN(drive)) = MSC_STRPCL_CLOCK_CONTROL_START; /* Enable clocks */
-    REG_MSC_LPM(drive) = MSC_SET_LPM; /* enable auto clock stop */
 #else
+    REG_MSC_LPM(MSC_CHN(drive)) = MSC_SET_LPM;
     jz_sd_stop_clock(drive); /* stop SD clock */
 #endif
     jz_sd_set_clock(drive, MMC_CLOCK_SLOW); /* Drop to lowest speed */
@@ -1019,7 +1208,14 @@ static void sd_send_cmd(const int drive, struct sd_request *request, int cmd, un
     memset(&request->response, 0xa5, sizeof(request->response));
     request->result = SD_NO_RESPONSE;
 
+ #ifdef FIIO_X5
+    sd_debug_last_cmd[drive] = cmd;
+ #endif
     retval = jz_sd_exec_cmd(drive, request);
+#ifdef FIIO_X5
+    sd_debug_last_result[drive] = retval;
+    memcpy(sd_debug_last_response[drive], request->response, 5);
+#endif
     if (retval)
         request->result = retval;
 }
@@ -1051,22 +1247,24 @@ static int sd_exec_acmd(const int drive, struct sd_request *request, int cmd, un
 
 static int sd_exec_acmd_buf(const int drive, struct sd_request *request, int cmd, unsigned int arg, enum sd_rsp_t rtype, unsigned short nob, unsigned short block_len, unsigned char *buffer)
 {
-    struct sd_response_r1 r1;
+    struct sd_response_r1 r1 = { 0 };
     int retval;
 
     sd_simple_cmd(drive, request, SD_APP_CMD, card[drive].rca, RESPONSE_R1);
     retval = sd_unpack_r1(request, &r1);
+#ifdef FIIO_X5
+    sd_debug_last_unpack[drive] = retval;
+    sd_debug_last_status[drive] = r1.status;
+#endif
     if (retval)
         return retval;
 
-    if (!(r1.status & SD_R1_APP_CMD)) {
-        logf("ACMD not accepted\n");
+    if (!(r1.status & SD_R1_APP_CMD))
         return SD_ERROR_ACMD_REJECT;
-    }
 
     sd_send_cmd(drive, request, cmd, arg,
                 nob, block_len, rtype, buffer);
-    return SD_NO_ERROR;
+    return request->result;
 }
 
 #define SD_INIT_DOING   0
@@ -1076,7 +1274,7 @@ static int sd_init_card_state(const int drive, struct sd_request *request)
 {
     struct sd_response_r1 r1;
     struct sd_response_r3 r3;
-    int retval, i, ocr = 0x40300000; /* SDXC, 3.2-3.4v */
+    int retval, i, ocr = 0x40ff8000; /* Stock X5: SDHC plus 2.7-3.6v */
 
 #ifdef HAVE_SDUC
     ocr |= 0x08000000; /* Add on SDUC */
@@ -1085,7 +1283,7 @@ static int sd_init_card_state(const int drive, struct sd_request *request)
     switch (request->cmd)
     {
         case SD_GO_IDLE_STATE: /* No response to parse */
-            sd_simple_cmd(drive, request, SD_SEND_IF_COND, 0x1AA, RESPONSE_R1);
+            sd_simple_cmd(drive, request, SD_SEND_IF_COND, 0x1AA, RESPONSE_R7);
             break;
 
         case SD_SEND_IF_COND:
@@ -1093,6 +1291,7 @@ static int sd_init_card_state(const int drive, struct sd_request *request)
 //            if (retval)
 //                return SD_INIT_FAILED;
 
+            udelay(10000);
             retval = sd_exec_acmd_buf(drive, request, SD_APP_OP_COND, ocr,
                                       RESPONSE_R3, 0, 0, NULL);
             if (retval)
@@ -1104,13 +1303,20 @@ static int sd_init_card_state(const int drive, struct sd_request *request)
                 return SD_INIT_FAILED;
 
             DEBUG("%d: read ocr value = 0x%08x", drive, r3.ocr);
-            card[drive].ocr = r3.ocr;
+            /* A floating response line is read as 0xffffffff. It has BUSY
+             * set, but is not a possible OCR and must never advance to CMD2. */
+            bool ocr_valid = (r3.ocr & 0x1e000000) == 0 &&
+                             (r3.ocr & ocr & 0x00ff8000) != 0;
+            if (ocr_valid)
+                r3.ocr &= ~0x00007fff;
+            if (ocr_valid)
+                card[drive].ocr = r3.ocr;
 
             // XXX for SDUC, check that B27+B30 of OCR are set.
-            if(!(r3.ocr & SD_CARD_BUSY || ocr == 0))
+            if (!ocr_valid || !(r3.ocr & SD_CARD_BUSY || ocr == 0))
             {
                 /* Re-issue AP_OP_COND */
-                sleep(HZ / 100);
+                sleep(HZ / 50);
                 retval = sd_exec_acmd_buf(drive, request, SD_APP_OP_COND, ocr,
                                           RESPONSE_R3, 0, 0, NULL);
                 if (retval)
@@ -1262,6 +1468,7 @@ static int sd_select_card(const int drive)
         retval = sd_exec_acmd(drive, &request, SD_SET_BUS_WIDTH, 2);
         if (retval)
             return retval;
+        sd_enable_4bit_gpio(drive);
         use_4bit[drive] = 2;
         DEBUG("Use 4-bit bus width");
     }
@@ -1282,11 +1489,16 @@ static inline bool card_detect_target(const int drive)
 static int __sd_init_device(const int drive)
 {
     int retval = 0;
+    bool detected;
     long deadline;
     struct sd_request init_req;
 
     /* Initialise card data as blank */
     memset(&card[drive], 0, sizeof(tCardInfo));
+
+#ifdef FIIO_X5
+    sd_debug_init_result[drive] = -99;
+#endif
 
     use_4bit[drive] = 0;
     use_sbc[drive] = 0;
@@ -1296,32 +1508,235 @@ static int __sd_init_device(const int drive)
     jz_sd_hardware_init(drive);
 
     /* Don't bother if card isn't present */
-    if (!card_detect_target(drive))
+    detected = card_detect_target(drive);
+    logf("x5 sd=%d msc=%d detect=%d cd_pin=%d msccdr=%08lx",
+         drive, MSC_CHN(drive), detected,
+         __gpio_get_pin((drive == SD_SLOT_1) ? PIN_SD1_CD : PIN_SD2_CD),
+         REG_CPM_MSCCDR);
+    if (!detected)
+    {
+#ifdef FIIO_X5
+        sd_debug_init_result[drive] = -2;
+#endif
         return 0;
+    }
 
-    sd_simple_cmd(drive, &init_req, SD_GO_IDLE_STATE, 0,     RESPONSE_NONE);
+    sd_simple_cmd(drive, &init_req, SD_GO_IDLE_STATE, 0, RESPONSE_NONE);
+    udelay(1000);
 
-    sleep(HZ/2); /* Give the card/controller some rest */
-
-    deadline = current_tick + HZ;
+    deadline = current_tick + HZ * 5;
     do {
        retval = sd_init_card_state(drive, &init_req);
     } while (TIME_BEFORE(current_tick, deadline) && (retval == SD_INIT_DOING));
 
     retval = (retval == SD_INIT_PASSED ? sd_select_card(drive) : -1);
 
-    if (drive == SD_SLOT_1)
-        __cpm_stop_msc2(); /* disable SD1 clock */
-    else
-        __cpm_stop_msc1(); /* disable SD2 clock */
+#ifdef FIIO_X5
+    sd_debug_init_result[drive] = retval;
+#endif
+
+    logf("x5 sd=%d result=%d initialized=%d blocks=%llu block_size=%lu",
+         drive, retval, card[drive].initialized,
+         (unsigned long long)card[drive].numblocks,
+         (unsigned long)card[drive].blocksize);
+
+    sd_stop_msc_clock(drive);
 
     return retval;
 }
+
+#ifdef FIIO_X5
+void fiiox5_sd_debug_state(int drive, uint32_t *state)
+{
+    int channel = MSC_CHN(drive);
+
+    state[0] = channel;
+    state[1] = card_detect_target(drive);
+    state[2] = card[drive].initialized;
+    state[3] = sd_debug_init_result[drive];
+    state[4] = sd_debug_last_cmd[drive];
+    state[5] = sd_debug_last_result[drive];
+    state[6] = (uint32_t)card[drive].numblocks;
+    state[7] = REG_MSC_STAT(channel);
+    state[8] = REG_MSC_IREG(channel);
+    state[9] = REG_MSC_CMDAT(channel);
+    state[10] = REG_MSC_CLKRT(channel);
+    state[11] = REG_MSC_ARG(channel);
+    state[12] = REG_CPM_MSCCDR;
+    state[13] = REG_GPIO_PXFUN(drive == 0 ? 3 : 4);
+    state[14] = REG_GPIO_PXSEL(drive == 0 ? 3 : 4);
+    state[15] = REG_GPIO_PXDIR(drive == 0 ? 3 : 4);
+    state[16] = sd_debug_last_response[drive][0];
+    state[17] = sd_debug_last_response[drive][1];
+    state[18] = sd_debug_last_response[drive][2];
+    state[19] = sd_debug_last_response[drive][3];
+    state[20] = sd_debug_last_response[drive][4];
+    state[21] = sd_debug_last_unpack[drive];
+    state[22] = sd_debug_last_status[drive];
+    state[23] = sd_debug_bb_attempt;
+    state[24] = sd_debug_bb_stage;
+    state[25] = sd_debug_bb_cmd55 >> 32;
+    state[26] = sd_debug_bb_cmd55;
+    state[27] = sd_debug_bb_cmd41 >> 32;
+    state[28] = sd_debug_bb_cmd41;
+    state[29] = sd_debug_bb_ocr;
+    state[30] = sd_debug_res_words[0];
+    state[31] = sd_debug_res_words[1];
+    state[32] = sd_debug_res_words[2];
+    state[33] = REG_MSC_LPM(channel);
+    state[34] = sd_debug_cmd_stat[drive];
+    state[35] = sd_debug_cmd_ireg_before[drive];
+    state[36] = sd_debug_cmd_ireg_after[drive];
+}
+
+void fiiox5_sd_debug_trace(uint32_t *state)
+{
+    memcpy(state, sd_debug_wire, sizeof(sd_debug_wire));
+}
+
+#define X5_MSC1_D0  (32 * 3 + 20)
+#define X5_MSC1_CLK (32 * 3 + 24)
+#define X5_MSC1_CMD (32 * 3 + 25)
+#define X5_MSC0_D0  (32 * 4 + 20)
+#define X5_MSC0_CLK (32 * 4 + 28)
+#define X5_MSC0_CMD (32 * 4 + 29)
+
+struct fiiox5_sd_bb_bus
+{
+    int port;
+    int d0;
+    int clk;
+    int cmd;
+    uint32_t mask;
+};
+
+static void fiiox5_sd_bb_clock(int clk)
+{
+    udelay(5);
+    __gpio_set_pin(clk);
+    udelay(5);
+    __gpio_clear_pin(clk);
+}
+
+static void fiiox5_sd_bb_send(const struct fiiox5_sd_bb_bus *bus,
+                              const unsigned char *packet)
+{
+    __gpio_as_output(bus->cmd);
+    for (int byte = 0; byte < 6; ++byte)
+    {
+        for (unsigned int mask = 0x80; mask != 0; mask >>= 1)
+        {
+            if (packet[byte] & mask)
+                __gpio_set_pin(bus->cmd);
+            else
+                __gpio_clear_pin(bus->cmd);
+            fiiox5_sd_bb_clock(bus->clk);
+        }
+    }
+    __gpio_set_pin(bus->cmd);
+}
+
+static void fiiox5_sd_bb_probe_bus(const struct fiiox5_sd_bb_bus *bus,
+                                   uint32_t *state)
+{
+    static const unsigned char cmd0[6] =
+        { 0x40, 0x00, 0x00, 0x00, 0x00, 0x95 };
+    static const unsigned char cmd8[6] =
+        { 0x48, 0x00, 0x00, 0x01, 0xaa, 0x87 };
+    uint64_t response = 0;
+    int response_bits = 0;
+    int waited = 0;
+
+    state[0] = REG_GPIO_PXPIN(bus->port) & bus->mask;
+    __gpio_as_output(bus->clk);
+    __gpio_as_output(bus->cmd);
+    __gpio_as_input(bus->d0);
+    __gpio_clear_pin(bus->clk);
+    __gpio_set_pin(bus->cmd);
+    __gpio_enable_pull(bus->cmd);
+    __gpio_enable_pull(bus->d0);
+
+    for (int clock = 0; clock < 80; ++clock)
+        fiiox5_sd_bb_clock(bus->clk);
+    fiiox5_sd_bb_send(bus, cmd0);
+    for (int clock = 0; clock < 16; ++clock)
+        fiiox5_sd_bb_clock(bus->clk);
+    fiiox5_sd_bb_send(bus, cmd8);
+
+    __gpio_as_input(bus->cmd);
+    state[1] = __gpio_get_pin(bus->cmd);
+    state[2] = __gpio_get_pin(bus->d0);
+    for (waited = 0; waited < 128 && response_bits < 48; ++waited)
+    {
+        int bit;
+        udelay(5);
+        __gpio_set_pin(bus->clk);
+        udelay(5);
+        bit = __gpio_get_pin(bus->cmd);
+        __gpio_clear_pin(bus->clk);
+
+        if (response_bits == 0 && bit != 0)
+            continue;
+        response = (response << 1) | bit;
+        ++response_bits;
+    }
+    for (int clock = 0; clock < 16; ++clock)
+        fiiox5_sd_bb_clock(bus->clk);
+
+    state[3] = response_bits;
+    state[4] = waited;
+    state[5] = (uint32_t)(response >> 32);
+    state[6] = (uint32_t)response;
+    state[7] = REG_GPIO_PXPIN(bus->port) & bus->mask;
+}
+
+void fiiox5_sd_bitbang_probe(uint32_t *state)
+{
+    static const struct fiiox5_sd_bb_bus msc1_pd =
+        { 3, X5_MSC1_D0, X5_MSC1_CLK, X5_MSC1_CMD, 0x03f00000 };
+    static const struct fiiox5_sd_bb_bus msc0_pe =
+        { 4, X5_MSC0_D0, X5_MSC0_CLK, X5_MSC0_CMD, 0x30f00000 };
+
+    mutex_lock(&sd_mtx[0]);
+    mutex_lock(&sd_mtx[1]);
+    sd_stop_msc_clock(0);
+    sd_stop_msc_clock(1);
+
+    fiiox5_sd_bb_probe_bus(&msc1_pd, state);
+    sd_debug_bb_attempt = state[3];
+    sd_debug_bb_stage = state[4];
+    sd_debug_bb_cmd55 = ((uint64_t)state[5] << 32) | state[6];
+    sd_debug_bb_cmd41 = 0;
+    sd_debug_bb_ocr = (state[1] << 1) | state[2];
+    fiiox5_sd_bb_probe_bus(&msc0_pe, state + 8);
+
+    sd_init_gpio();
+    __sd_init_device(0);
+    mutex_unlock(&sd_mtx[1]);
+    mutex_unlock(&sd_mtx[0]);
+}
+#endif
 
 int sd_init(void)
 {
     static bool inited = false;
 
+#ifdef FIIO_X5
+    if (!inited)
+    {
+        /* Stock firmware enables the common card supply/load switch on PF7
+         * before either MSC service touches its controller. */
+        fiiox5_sd_power_on();
+        udelay(10000);
+    }
+#endif
+
+    /* The RAM-only X5 image inherits a 576 MHz PLL with MSCCDR reset to
+     * divide-by-one. Select the SoC's 24 MHz SD parent before CLKRT is used;
+     * otherwise its three-bit divider wraps and card init runs far too fast.
+     * The preserved controller probe returned valid CMD8/CMD55 responses at
+     * this computed parent (MSCCDR=0x80000017 with the stock 576 MHz PLL). */
+    __cpm_select_msc_clk(1);
     sd_init_gpio();     /* init GPIO */
 
 #if SD_DMA_ENABLE
@@ -1333,7 +1748,11 @@ int sd_init(void)
 
     if(!inited)
     {
-        __cpm_stop_msc0();   /* We don't use MSC0 */
+#ifdef FIIO_X5
+        __cpm_stop_msc2();   /* X5 PB24/PB26 slots use MSC1/MSC0. */
+#else
+        __cpm_stop_msc0();   /* xDuoo slots use MSC2 and MSC1. */
+#endif
 
 #if SD_DMA_INTERRUPT || SD_INTERRUPT
         semaphore_init(&sd_wakeup[SD_SLOT_1], 1, 0);
@@ -1374,10 +1793,7 @@ tCardInfo* card_get_info_target(const int drive)
 static inline void sd_start_transfer(const int drive)
 {
     mutex_lock(&sd_mtx[drive]);
-    if (drive == SD_SLOT_1)
-        __cpm_start_msc2();
-    else
-        __cpm_start_msc1();
+    sd_start_msc_clock(drive);
 
     active[drive] = 1;
     led(active[SD_SLOT_1] || active[SD_SLOT_2]);
@@ -1388,10 +1804,7 @@ static inline void sd_stop_transfer(const int drive)
     active[drive] = 0;
     led(active[SD_SLOT_1] || active[SD_SLOT_2]);
 
-    if (drive == SD_SLOT_1)
-        __cpm_stop_msc2();
-    else
-        __cpm_stop_msc1();
+    sd_stop_msc_clock(drive);
     mutex_unlock(&sd_mtx[drive]);
 }
 
@@ -1406,10 +1819,13 @@ int sd_transfer_sectors(IF_MD(const int drive,) sector_t start, int count, void*
 
     sd_start_transfer(drive);
 
-    if (!card_detect_target(drive) || count < 1 || (start + count) > card[drive].numblocks)
+    if (!card_detect_target(drive) || count < 1)
         goto err;
 
-    if(card[drive].initialized == 0 && !__sd_init_device(drive))
+    if (card[drive].initialized == 0 && __sd_init_device(drive) != 0)
+        goto err;
+
+    if ((start + count) > card[drive].numblocks)
         goto err;
 
     sd_simple_cmd(drive, &request, SD_SEND_STATUS, card[drive].rca, RESPONSE_R1);

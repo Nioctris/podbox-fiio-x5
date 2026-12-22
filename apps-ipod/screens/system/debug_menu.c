@@ -769,7 +769,7 @@ static bool view_battery(void)
 /* The disk screens, from here to dbg_disk_info(): every one of them reads the
  * ATA driver, the partition table or S.M.A.R.T. directly. A simulator's
  * storage is the host filesystem and has none of that. */
-#if (CONFIG_PLATFORM & PLATFORM_NATIVE)
+#if (CONFIG_PLATFORM & PLATFORM_NATIVE) && !defined(FIIO_X5)
 
 static int disk_callback(int btn, struct gui_synclist *lists)
 {
@@ -2120,7 +2120,7 @@ static const struct {
 #if (CONFIG_BATTERY_MEASURE != 0) && !defined(SIMULATOR)
         { "Battery", view_battery, true, NULL },
 #endif
-#ifndef SIMULATOR   /* reads the wheel driver */
+#if !defined(SIMULATOR) && !defined(FIIO_X5)  /* reads the wheel driver */
         { "Click wheel", dbg_scrollwheel, false, NULL },
 #endif
 #if defined(HAVE_MIKEY_REMOTE) && !defined(SIMULATOR)
@@ -2129,7 +2129,7 @@ static const struct {
 /* Every one of these reads the ATA driver or the partition table. Guarding
  * the entries is enough -- the screens themselves are static and the compiler
  * drops them once nothing names them. */
-#if (CONFIG_PLATFORM & PLATFORM_NATIVE)
+#if (CONFIG_PLATFORM & PLATFORM_NATIVE) && !defined(FIIO_X5)
         { "Disk info", dbg_disk_info, false, NULL },
         { "Partitions", dbg_partitions, false, NULL },
 #if (CONFIG_STORAGE & STORAGE_ATA)

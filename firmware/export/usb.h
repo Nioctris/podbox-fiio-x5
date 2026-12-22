@@ -396,7 +396,7 @@ bool firewire_detect(void);
 void usb_firewire_connect_event(void);
 #endif
 
-#ifdef USB_ENABLE_HID
+#if defined(USB_ENABLE_HID) || defined(FIIO_X5_PODBOX_STUBS)
 /* enable or disable the HID driver */
 void usb_set_hid(bool enable);
 #endif

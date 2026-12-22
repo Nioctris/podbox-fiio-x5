@@ -400,6 +400,9 @@ drivers/lcd-slide.c
 #elif (LCD_DEPTH == 24) || (LCD_PIXELFORMAT == XRGB8888)
 drivers/lcd-24bit.c
 #endif /* LCD_DEPTH */
+#ifdef HAVE_LCD_TRANSITIONS
+drivers/lcd-transition.c
+#endif
 common/diacritic.c
 
 #ifdef HAVE_REMOTE_LCD
@@ -1804,8 +1807,12 @@ target/mips/ingenic_jz47xx/lcd-jz4760.c
 target/mips/ingenic_jz47xx/system-jz4760.c
 target/mips/ingenic_jz47xx/timer-jz4760.c
 #ifndef BOOTLOADER
+#if !defined(FIIO_X5) || defined(HAVE_USBSTACK)
 target/mips/ingenic_jz47xx/usb-jz4760.c
+#endif
+#if !defined(FIIO_X5)
 target/mips/ingenic_jz47xx/codec-jz4760.c
+#endif
 target/mips/ingenic_jz47xx/pcm-jz4760.c
 #endif /* BOOTLOADER */
 drivers/nand_id.c
@@ -1902,6 +1909,19 @@ target/mips/ingenic_jz47xx/xduoo_x3/lcd-xduoo_x3.c
 target/mips/ingenic_jz47xx/xduoo_x3/power-xduoo_x3.c
 target/mips/ingenic_jz47xx/xduoo_x3/sadc-xduoo_x3.c
 #endif /* XDUOO_X3 */
+
+#if defined(FIIO_X5)
+target/mips/ingenic_jz47xx/fiio_x5/audiohw-fiio_x5.c
+target/mips/ingenic_jz47xx/fiio_x5/backlight-fiio_x5.c
+target/mips/ingenic_jz47xx/fiio_x5/button-fiio_x5.c
+target/mips/ingenic_jz47xx/fiio_x5/debug-fiio_x5.c
+target/mips/ingenic_jz47xx/fiio_x5/lcd-fiio-x5.c
+target/mips/ingenic_jz47xx/fiio_x5/podbox-fiio_x5.c
+target/mips/ingenic_jz47xx/fiio_x5/power-fiio_x5.c
+#ifdef FIIO_X5_PLL172_DIAGNOSTIC
+target/mips/ingenic_jz47xx/fiio_x5/pll172-diag-fiio-x5.c
+#endif
+#endif /* FIIO_X5 */
 
 #if defined(FIIO_M3K)
 target/mips/ingenic_x1000/fiiom3k/audiohw-fiiom3k.c

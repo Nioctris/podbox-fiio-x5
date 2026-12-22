@@ -42,6 +42,9 @@
 #endif
 #include "usb_log.h"
 #endif
+#ifndef HAVE_USBSTACK
+#define usb_log(...) do {} while (0)
+#endif
 #ifdef HAVE_USB_HOST_AUDIO
 #include "usb_drv.h"
 #include "usb_host_audio.h"

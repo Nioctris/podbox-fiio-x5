@@ -9,10 +9,6 @@
 #define HAVE_QUICKSCREEN
 #define HAVE_TAGCACHE
 #define HAVE_VOLUME_IN_LIST
-/* Frames are fast enough to scroll lists smoothly */
-#define HAVE_LIST_ANIMATION
-/* ... and to slide from one screen to the next */
-#define HAVE_LCD_TRANSITIONS
 #define HAVE_ALBUMART
 #define HAVE_BMP_SCALING
 #define HAVE_JPEG
@@ -106,7 +102,17 @@
 #define FIIO_X5_LCD_GPIO_BITBANG
 #define FIIO_X5_SYSTEM_METERS
 
+/* The X5's USB classes are not ported to PodBox's USB stack yet */
+/* #define FIIO_X5_PODBOX_USB */
+
 #ifndef BOOTLOADER
+#define FIIO_X5_FULL_FIRMWARE
+#define FIIO_X5_HWSTUB_RECOVERY
+#define FIIO_X5_ALLOW_NO_STORAGE
+#define FIIO_X5_NO_INIT_RELOCATION
+#endif
+
+#if !defined(BOOTLOADER) && defined(FIIO_X5_PODBOX_USB)
 #define CONFIG_USBOTG USBOTG_JZ4760
 #define HAVE_USBSTACK
 #define USB_STATUS_BY_EVENT
@@ -126,8 +132,6 @@
 #define FIIO_X5_USB_RECORDING
 /* Keep a log of how a host enumerates the DAC */
 #define FIIO_X5_USB_LOG
-#define FIIO_X5_FULL_FIRMWARE
-#define FIIO_X5_HWSTUB_RECOVERY
 #if !defined(FIIO_X5_USB_DAC_PROFILE) && \
     !defined(FIIO_X5_USB_COMBO_PROFILE) && \
     !defined(FIIO_X5_USB_COMBO_TRACE_PROFILE) && \
@@ -140,8 +144,6 @@
 #define FIIO_X5_USB_SERIAL_DIAGNOSTICS
 #define FIIO_X5_USB_SERIAL_MONITOR
 #endif
-#define FIIO_X5_ALLOW_NO_STORAGE
-#define FIIO_X5_NO_INIT_RELOCATION
 #define HAVE_USB_DEVICE_VENDOR_REQUEST
 
 /* The JZ4760 MUSB core has independent IN/OUT directions. DAC uses isochronous
@@ -190,24 +192,22 @@
 
 #define CONFIG_SDRAM_START 0x80004000
 
-#ifdef SIMULATOR
-/* PodBox takes these iPod features for granted. The player does not have
- * them all: this list is what a port to the hardware has to go through. */
-/* Only the debug screens read it */
-#define CPU_FREQ 480000000
+/* PodBox takes these iPod features for granted. What the player does not
+ * have is a stub in podbox-fiio_x5.c, and hidden from the menus. */
 #define HAVE_LCD_ENABLE
-#define HAVE_LCD_SHUTDOWN
-#define HAVE_LCD_SLEEP
-#define HAVE_LCD_SLEEP_SETTING
 #define HAVE_SCROLLWHEEL
 #define HAVE_WHEEL_ACCELERATION
 #define WHEEL_ACCEL_START 270
 #define WHEEL_ACCELERATION 3
 #define HAVE_HEADPHONE_DETECTION
-#undef HAVE_FLASH_STORAGE
-#define HAVE_DISK_STORAGE
 #define HAVE_USB_CHARGING_ENABLE
 #define HAVE_ACCESSORY_SUPPLY
 #define HAVE_LINEOUT_POWEROFF
 #define HAVE_HARDWARE_CLICK
+#define FIIO_X5_PODBOX_STUBS
+#ifdef SIMULATOR
+#define HAVE_LCD_SHUTDOWN
+#define HAVE_LCD_SLEEP
+#define HAVE_LCD_SLEEP_SETTING
+#define CPU_FREQ 480000000 /* only the debug screens read it */
 #endif

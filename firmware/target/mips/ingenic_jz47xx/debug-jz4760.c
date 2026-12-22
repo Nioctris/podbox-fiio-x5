@@ -32,7 +32,7 @@
 
 #ifndef BOOTLOADER
 #include "action.h"
-#include "list.h"
+#include "widgets/list.h"
 
 static bool is_done = false;
 static int line = 0;
@@ -87,6 +87,7 @@ static bool dbg_btn(bool *done, int *x)
     return cont;
 }
 
+#if CONFIG_CPU != JZ4760B || !defined(FIIO_X5)
 static bool dbg_btn_update(bool *done, int *x)
 {
     bool cont = !*done;
@@ -98,6 +99,7 @@ static bool dbg_btn_update(bool *done, int *x)
     lcd_clear_display();
     return cont;
 }
+#endif
 
 static inline unsigned int read_cp0_15 (void)
 {
@@ -314,8 +316,413 @@ static bool display_enabled_clocks(void)
     return true;
 }
 
+#if CONFIG_CPU == JZ4760B && defined(FIIO_X5)
+#define GPIO_MON_PORTS 6
+#define GPIO_MON_PAGE_PINS 16
+
+/* JZ4760B pull direction is fixed in silicon for each physical pin; PXPE only
+ * enables or disables that fixed resistor (0 = enabled).  These masks match
+ * the JZ4760 tables in Linux drivers/pinctrl/pinctrl-ingenic.c. */
+static const uint32_t gpio_pull_ups[GPIO_MON_PORTS] = {
+    0xffffffff, 0xfffcf3ff, 0xffffffff,
+    0xffffcfff, 0xfffffb7c, 0x0000000f,
+};
+
+static const uint32_t gpio_pull_downs[GPIO_MON_PORTS] = {
+    0x00000000, 0x00030c00, 0x00000000,
+    0x00003000, 0x00000483, 0x00000ff0,
+};
+
+/* Physical package pins.  In particular PA31, PB18/PB19, PD14..PD16 and
+ * PF12..PF31 are not bonded out. */
+static const uint32_t gpio_valid_pins[GPIO_MON_PORTS] = {
+    0x7fffffff, 0xfff3ffff, 0xffffffff,
+    0xfffe3fff, 0xffffffff, 0x00000fff,
+};
+
+static int gpio_monitor_pin_count(int port)
+{
+    uint32_t pins = gpio_valid_pins[port];
+    int count = 0;
+
+    while (pins != 0)
+    {
+        count += pins & 1u;
+        pins >>= 1;
+    }
+    return count;
+}
+
+static int gpio_monitor_pin_at(int port, int ordinal)
+{
+    for (int pin = 0; pin < 32; ++pin)
+    {
+        if ((gpio_valid_pins[port] & (1u << pin)) == 0)
+            continue;
+        if (ordinal-- == 0)
+            return pin;
+    }
+    return 0;
+}
+
+struct gpio_monitor_snapshot {
+    uint32_t pin;
+    uint32_t data;
+    uint32_t mask;
+    uint32_t pull_disable;
+    uint32_t function;
+    uint32_t select;
+    uint32_t direction;
+    uint32_t trigger;
+    uint32_t flag;
+};
+
+static void gpio_monitor_snapshot(int port, struct gpio_monitor_snapshot *s)
+{
+    s->pin = REG_GPIO_PXPIN(port);
+    s->data = REG_GPIO_PXDAT(port);
+    s->mask = REG_GPIO_PXIM(port);
+    s->pull_disable = REG_GPIO_PXPE(port);
+    s->function = REG_GPIO_PXFUN(port);
+    s->select = REG_GPIO_PXSEL(port);
+    s->direction = REG_GPIO_PXDIR(port);
+    s->trigger = REG_GPIO_PXTRG(port);
+    s->flag = REG_GPIO_PXFLG(port);
+}
+
+static const char *gpio_monitor_mode(const struct gpio_monitor_snapshot *s,
+                                     int pin, char *buffer, size_t size)
+{
+    uint32_t bit = 1u << pin;
+
+    if (s->function & bit)
+    {
+        int function = ((s->trigger & bit) ? 2 : 0) |
+                       ((s->select & bit) ? 1 : 0);
+        snprintf(buffer, size, "ALT%d", function);
+    }
+    else if (s->select & bit)
+    {
+        if (s->trigger & bit)
+            snprintf(buffer, size, (s->direction & bit) ? "IRQ+" : "IRQ-");
+        else
+            snprintf(buffer, size, (s->direction & bit) ? "IRQ-H" : "IRQ-L");
+    }
+    else
+        snprintf(buffer, size, (s->direction & bit) ? "OUT" : "IN");
+
+    return buffer;
+}
+
+static const char *gpio_monitor_mode_long(
+        const struct gpio_monitor_snapshot *s, int pin,
+        char *buffer, size_t size)
+{
+    uint32_t bit = 1u << pin;
+
+    if (s->function & bit)
+    {
+        int function = ((s->trigger & bit) ? 2 : 0) |
+                       ((s->select & bit) ? 1 : 0);
+        snprintf(buffer, size, "Peripheral function %d", function);
+    }
+    else if (s->select & bit)
+    {
+        if (s->trigger & bit)
+            snprintf(buffer, size, (s->direction & bit) ?
+                     "IRQ rising edge" : "IRQ falling edge");
+        else
+            snprintf(buffer, size, (s->direction & bit) ?
+                     "IRQ high level" : "IRQ low level");
+    }
+    else
+        snprintf(buffer, size, (s->direction & bit) ?
+                 "GPIO output" : "GPIO input");
+
+    return buffer;
+}
+
+static const char *gpio_monitor_pull(int port,
+                                     const struct gpio_monitor_snapshot *s,
+                                     int pin, bool long_name)
+{
+    uint32_t bit = 1u << pin;
+
+    if ((gpio_pull_ups[port] & bit) == 0 &&
+        (gpio_pull_downs[port] & bit) == 0)
+        return long_name ? "Not available" : "NA";
+    if (s->pull_disable & bit)
+        return long_name ? "Disabled" : "--";
+    if (gpio_pull_ups[port] & bit)
+        return long_name ? "Pull-up enabled" : "UP";
+    return long_name ? "Pull-down enabled" : "DN";
+}
+
+#ifdef HAVE_LCD_COLOR
+#define GPIO_COL_BG        LCD_RGBPACK(7, 12, 18)
+#define GPIO_COL_PANEL     LCD_RGBPACK(17, 27, 38)
+#define GPIO_COL_PANEL_ALT LCD_RGBPACK(21, 34, 47)
+#define GPIO_COL_GRID      LCD_RGBPACK(53, 70, 84)
+#define GPIO_COL_TEXT      LCD_RGBPACK(224, 232, 238)
+#define GPIO_COL_MUTED     LCD_RGBPACK(137, 154, 166)
+#define GPIO_COL_ACCENT    LCD_RGBPACK(250, 184, 36)
+#define GPIO_COL_HIGH      LCD_RGBPACK(65, 214, 139)
+#define GPIO_COL_LOW       LCD_RGBPACK(100, 116, 130)
+#define GPIO_COL_IRQ       LCD_RGBPACK(255, 112, 105)
+#define GPIO_COL_ALT       LCD_RGBPACK(88, 166, 255)
+#endif
+
+static void gpio_monitor_header(int port, bool detail,
+                                int page, int page_count)
+{
+    const int tab_w = 28;
+    const int gap = 5;
+    const int tabs_w = GPIO_MON_PORTS * tab_w + (GPIO_MON_PORTS - 1) * gap;
+    const int tabs_x = LCD_WIDTH - tabs_w - 10;
+
+    lcd_set_background(GPIO_COL_BG);
+    lcd_set_foreground(GPIO_COL_TEXT);
+    lcd_clear_display();
+
+    lcd_set_foreground(GPIO_COL_ACCENT);
+    lcd_fillrect(0, 0, LCD_WIDTH, 4);
+    lcd_putsxy(10, 8, (const unsigned char *)"GPIO MONITOR");
+
+    for (int i = 0; i < GPIO_MON_PORTS; ++i)
+    {
+        int x = tabs_x + i * (tab_w + gap);
+        lcd_set_foreground(i == port ? GPIO_COL_ACCENT : GPIO_COL_PANEL_ALT);
+        lcd_fillrect(x, 8, tab_w, 24);
+        lcd_set_foreground(i == port ? GPIO_COL_BG : GPIO_COL_MUTED);
+        lcd_putsxyf(x + 9, 10, "%c", 'A' + i);
+    }
+
+    lcd_set_foreground(GPIO_COL_MUTED);
+    lcd_putsxy(10, 35, (const unsigned char *)"JZ4760B / READ ONLY / LIVE");
+    lcd_set_foreground(GPIO_COL_GRID);
+    lcd_hline(10, LCD_WIDTH - 11, 58);
+    lcd_set_foreground(GPIO_COL_TEXT);
+    if (detail)
+        lcd_putsxyf(10, 64, "PORT %c / %d PINS / PIN DETAIL",
+                    'A' + port, gpio_monitor_pin_count(port));
+    else
+        lcd_putsxyf(10, 64, "PORT %c / %d PINS / PAGE %d OF %d",
+                    'A' + port, gpio_monitor_pin_count(port),
+                    page + 1, page_count);
+}
+
+static unsigned gpio_monitor_mode_color(
+        const struct gpio_monitor_snapshot *s, int pin)
+{
+    uint32_t bit = 1u << pin;
+
+    if (s->function & bit)
+        return GPIO_COL_ALT;
+    if (s->select & bit)
+        return GPIO_COL_IRQ;
+    return GPIO_COL_TEXT;
+}
+
+static void gpio_monitor_overview(int port, int page)
+{
+    struct gpio_monitor_snapshot s;
+    int font_h;
+    const int margin = 10;
+    const int gap = 8;
+    const int table_y = 110;
+    const int footer_y = LCD_HEIGHT - 30;
+    const int column_w = (LCD_WIDTH - 2 * margin - gap) / 2;
+    const int row_h = (footer_y - table_y) / 8;
+    const int pin_count = gpio_monitor_pin_count(port);
+    const int page_count = (pin_count + GPIO_MON_PAGE_PINS - 1) /
+                           GPIO_MON_PAGE_PINS;
+    const int first = page * GPIO_MON_PAGE_PINS;
+
+    gpio_monitor_snapshot(port, &s);
+    gpio_monitor_header(port, false, page, page_count);
+    lcd_getstringsize((const unsigned char *)"M", NULL, &font_h);
+
+    for (int column = 0; column < 2; ++column)
+    {
+        int x = margin + column * (column_w + gap);
+        lcd_set_foreground(GPIO_COL_MUTED);
+        lcd_putsxy(x + 4, 88, (const unsigned char *)"PIN  L  MODE   PULL");
+
+        for (int row = 0; row < 8; ++row)
+        {
+            int ordinal = first + column * 8 + row;
+            int y = table_y + row * row_h;
+            int text_y = y + (row_h - font_h) / 2;
+            int pin;
+            uint32_t bit;
+            char mode[8];
+
+            if (ordinal >= pin_count)
+                continue;
+            pin = gpio_monitor_pin_at(port, ordinal);
+            bit = 1u << pin;
+
+            lcd_set_foreground((row & 1) ?
+                               GPIO_COL_PANEL_ALT : GPIO_COL_PANEL);
+            lcd_fillrect(x, y, column_w, row_h - 1);
+
+            lcd_set_foreground(GPIO_COL_TEXT);
+            lcd_putsxyf(x + 4, text_y, "P%c%02d", 'A' + port, pin);
+            lcd_set_foreground((s.pin & bit) ? GPIO_COL_HIGH : GPIO_COL_LOW);
+            lcd_putsxyf(x + 56, text_y, "%d", !!(s.pin & bit));
+            lcd_set_foreground(gpio_monitor_mode_color(&s, pin));
+            lcd_putsxy(x + 78, text_y,
+                       (const unsigned char *)gpio_monitor_mode(
+                           &s, pin, mode, sizeof(mode)));
+            lcd_set_foreground(GPIO_COL_ACCENT);
+            lcd_putsxy(x + 146, text_y,
+                       (const unsigned char *)gpio_monitor_pull(
+                           port, &s, pin, false));
+        }
+    }
+
+    lcd_set_foreground(GPIO_COL_GRID);
+    lcd_hline(10, LCD_WIDTH - 11, footer_y - 5);
+    lcd_set_foreground(GPIO_COL_MUTED);
+    lcd_putsxy(10, footer_y + 4,
+               (const unsigned char *)"WHEEL PAGE  OPTION PORT  SELECT DETAIL");
+    lcd_update();
+}
+
+static void gpio_monitor_detail(int port, int pin)
+{
+    struct gpio_monitor_snapshot s;
+    uint32_t bit = 1u << pin;
+    char mode[32];
+    bool level;
+    const int footer_y = LCD_HEIGHT - 30;
+
+    gpio_monitor_snapshot(port, &s);
+    gpio_monitor_header(port, true, 0, 0);
+    level = !!(s.pin & bit);
+
+    lcd_set_foreground(GPIO_COL_PANEL);
+    lcd_fillrect(10, 90, 120, 62);
+    lcd_fillrect(138, 90, LCD_WIDTH - 148, 62);
+
+    lcd_set_foreground(GPIO_COL_MUTED);
+    lcd_putsxy(18, 96, (const unsigned char *)"PIN LEVEL");
+    lcd_putsxy(146, 96, (const unsigned char *)"MODE");
+    lcd_set_foreground(level ? GPIO_COL_HIGH : GPIO_COL_LOW);
+    lcd_putsxyf(18, 124, "P%c%02d %s", 'A' + port, pin,
+                level ? "HIGH" : "LOW");
+    lcd_set_foreground(gpio_monitor_mode_color(&s, pin));
+    lcd_putsxy(146, 124,
+               (const unsigned char *)gpio_monitor_mode_long(
+                   &s, pin, mode, sizeof(mode)));
+
+    lcd_set_foreground(GPIO_COL_ACCENT);
+    lcd_putsxyf(10, 164, "BIAS %s",
+                gpio_monitor_pull(port, &s, pin, true));
+    lcd_set_foreground(GPIO_COL_TEXT);
+    lcd_putsxyf(240, 164, "LATCH %d IRQ %d/%d",
+                !!(s.data & bit), !!(s.mask & bit), !!(s.flag & bit));
+
+    lcd_set_foreground(GPIO_COL_MUTED);
+    lcd_putsxy(10, 194, (const unsigned char *)"RAW PORT REGISTERS");
+    lcd_set_foreground(GPIO_COL_TEXT);
+    lcd_putsxyf(10, 218, "PXPIN %08lx   PXDAT %08lx",
+                (unsigned long)s.pin, (unsigned long)s.data);
+    lcd_putsxyf(10, 242, "PXFUN %08lx   PXSEL %08lx",
+                (unsigned long)s.function, (unsigned long)s.select);
+    lcd_putsxyf(10, 266, "PXDIR %08lx   PXTRG %08lx",
+                (unsigned long)s.direction, (unsigned long)s.trigger);
+    lcd_putsxyf(10, 290, "PXIM  %08lx   PXPE  %08lx",
+                (unsigned long)s.mask, (unsigned long)s.pull_disable);
+
+    lcd_set_foreground(GPIO_COL_GRID);
+    lcd_hline(10, LCD_WIDTH - 11, footer_y - 5);
+    lcd_set_foreground(GPIO_COL_MUTED);
+    lcd_putsxy(10, footer_y + 4,
+               (const unsigned char *)"WHEEL PIN  OPTION PORT  SELECT OVERVIEW");
+    lcd_update();
+}
+#endif /* CONFIG_CPU == JZ4760B && defined(FIIO_X5) */
+
 bool dbg_ports(void)
 {
+#if CONFIG_CPU == JZ4760B && defined(FIIO_X5)
+    int port = 0;
+    int page = 0;
+    int selected_ordinal = 0;
+    bool detail = false;
+    bool done = false;
+    struct viewport *old_viewport = lcd_set_viewport(NULL);
+    int old_font = lcd_getfont();
+    int old_drawmode = lcd_get_drawmode();
+    unsigned old_foreground = lcd_get_foreground();
+    unsigned old_background = lcd_get_background();
+
+    lcd_set_drawmode(DRMODE_SOLID);
+    lcd_setfont(FONT_SYSFIXED);
+
+    while (!done)
+    {
+        int pin_count = gpio_monitor_pin_count(port);
+        int page_count = (pin_count + GPIO_MON_PAGE_PINS - 1) /
+                         GPIO_MON_PAGE_PINS;
+
+        if (detail)
+            gpio_monitor_detail(port,
+                                gpio_monitor_pin_at(port, selected_ordinal));
+        else
+            gpio_monitor_overview(port, page);
+
+        switch (get_action(CONTEXT_STD, HZ / 10))
+        {
+            case ACTION_STD_CANCEL:
+                done = true;
+                break;
+
+            case ACTION_STD_OK:
+                if (detail)
+                    page = selected_ordinal / GPIO_MON_PAGE_PINS;
+                else
+                    selected_ordinal = MIN(page * GPIO_MON_PAGE_PINS,
+                                           pin_count - 1);
+                detail = !detail;
+                break;
+
+            case ACTION_STD_MENU:
+                port = (port + 1) % GPIO_MON_PORTS;
+                page = 0;
+                selected_ordinal = 0;
+                break;
+
+            case ACTION_STD_PREV:
+            case ACTION_STD_PREVREPEAT:
+                if (detail)
+                {
+                    if (--selected_ordinal < 0)
+                        selected_ordinal = pin_count - 1;
+                }
+                else if (--page < 0)
+                    page = page_count - 1;
+                break;
+
+            case ACTION_STD_NEXT:
+            case ACTION_STD_NEXTREPEAT:
+                if (detail)
+                    selected_ordinal = (selected_ordinal + 1) % pin_count;
+                else
+                    page = (page + 1) % page_count;
+                break;
+        }
+    }
+
+    lcd_set_foreground(old_foreground);
+    lcd_set_background(old_background);
+    lcd_set_drawmode(old_drawmode);
+    lcd_setfont(old_font);
+    lcd_clear_display();
+    lcd_update();
+    lcd_set_viewport(old_viewport);
+#elif CONFIG_CPU == JZ4760B
     int line, i, j, cur;
     int x = 0;
     const int last_port = 5;
@@ -333,7 +740,7 @@ bool dbg_ports(void)
         i = 0;
         while(dbg_btn_update(&done, &x))
         {
-            i %= last_port; /*PORT: A B C D E F HEADPHONE/LINEOUT */
+            i %= last_port;
 
             while(dbg_btn_update(&done, &x))
             {
@@ -370,9 +777,9 @@ bool dbg_ports(void)
             }
             i++;
         }
-
     }
     lcd_setfont(FONT_UI);
+#endif /* CONFIG_CPU == JZ4760B */
 
     return false;
 }

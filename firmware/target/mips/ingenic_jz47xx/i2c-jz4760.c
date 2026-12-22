@@ -334,9 +334,63 @@ W_timeout:
     return -1;
 }
 
+/* Register access without interrupts, for the last step of a shutdown. It works
+ * from any context, a tick handler included, and takes the controller over
+ * from an unfinished transfer: do not go back to the functions below after it.
+ */
+static void i2c_polled_start(unsigned char device, unsigned int first,
+                            unsigned int second)
+{
+    int ret;
+
+    i2c_ctrl_rest = I2C_CTRL_REST;
+    i2c_init_as_master(device);
+    __i2c_clear_interrupts(ret, I2C_CHN);
+    (void)ret;
+
+    REG_I2C_DC(I2C_CHN) = first;
+    REG_I2C_DC(I2C_CHN) = second;
+}
+
+static int i2c_polled_wait(unsigned int mask, unsigned int value)
+{
+    int timeout = 2000; /* 20 ms; a transfer takes less than 1 ms */
+
+    while ((REG_I2C_STA(I2C_CHN) & mask) != value)
+    {
+        if (__i2c_abrt(I2C_CHN) || --timeout == 0)
+            return -1;
+        udelay(10);
+    }
+    return 0;
+}
+
+int i2c_polled_readreg(int device, int reg, unsigned char *value)
+{
+    i2c_polled_start(device, (I2C_WRITE << 8) | reg, I2C_READ << 8);
+    if (i2c_polled_wait(I2C_STA_RFNE, I2C_STA_RFNE) < 0)
+        return -1;
+    *value = REG_I2C_DC(I2C_CHN) & 0xff;
+    return i2c_polled_wait(I2C_STA_MSTACT, 0);
+}
+
+int i2c_polled_writereg(int device, int reg, unsigned char value)
+{
+    i2c_polled_start(device, (I2C_WRITE << 8) | reg, (I2C_WRITE << 8) | value);
+    if (i2c_polled_wait(I2C_STA_TFE, I2C_STA_TFE) < 0 ||
+        i2c_polled_wait(I2C_STA_MSTACT, 0) < 0)
+        return -1;
+    return __i2c_abrt(I2C_CHN) ? -1 : 0;
+}
+
 int i2c_read(int device, unsigned char* buf, int count)
 {
     return xfer_read_subaddr(i2c_subaddr, device, &buf[0], count);
+}
+
+int i2c_readmem(int device, int address, unsigned char* buf, int count)
+{
+    return xfer_read_subaddr(address, device, buf, count);
 }
 
 int i2c_write(int device, const unsigned char* buf, int count)

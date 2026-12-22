@@ -37,7 +37,7 @@ crossfade
 dircache
 #endif
 
-#if defined(HAVE_FLASH_STORAGE)
+#if defined(HAVE_FLASH_STORAGE) && !defined(FIIO_X5_PODBOX_STUBS)
 flash_storage
 #endif
 
@@ -67,7 +67,7 @@ lcd_color
 lcd_invert
 #endif
 
-#if defined(HAVE_LCD_SLEEP)
+#if defined(HAVE_LCD_SLEEP) || defined(FIIO_X5_PODBOX_STUBS)
 lcd_sleep
 #endif
 
@@ -96,7 +96,7 @@ rtc
 #endif
 
 /* SIMULATOR as well -- see the note on usb_hid below. */
-#if defined(IPOD_ACCESSORY_PROTOCOL) || defined(SIMULATOR)
+#if defined(IPOD_ACCESSORY_PROTOCOL) || defined(SIMULATOR) || defined(FIIO_X5_PODBOX_STUBS)
 serial_port
 #endif
 
@@ -184,7 +184,7 @@ albumart
 backlight_fade_int
 #endif
 
-#if defined(HAVE_DISK_STORAGE)
+#if defined(HAVE_DISK_STORAGE) || defined(FIIO_X5_PODBOX_STUBS)
 disk_storage
 #endif
 
@@ -219,7 +219,7 @@ usbstack
  * otherwise leave ungenerated in a sim, and the build fails on the phrase
  * rather than on the feature. Both hardware targets satisfy all three
  * conditions already, so none of their lang output changes. */
-#if defined(USB_ENABLE_HID) || defined(SIMULATOR) || defined(__PCTOOL__)
+#if defined(USB_ENABLE_HID) || defined(FIIO_X5_PODBOX_STUBS) || defined(SIMULATOR) || defined(__PCTOOL__)
 usb_hid
 #if defined(HAVE_USB_HID_MOUSE)
 usb_hid_mouse

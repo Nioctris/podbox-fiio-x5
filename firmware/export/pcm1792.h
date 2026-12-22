@@ -22,7 +22,11 @@
 #ifndef _PCM1792_H
 #define _PCM1792_H
 
+#ifdef FIIO_X5
+#define PCM1792_VOLUME_MIN -1205
+#else
 #define PCM1792_VOLUME_MIN -1270
+#endif
 #define PCM1792_VOLUME_MAX 0
 
 #define AUDIOHW_CAPS (FILTER_ROLL_OFF_CAP)
@@ -133,9 +137,14 @@ AUDIOHW_SETTING(FILTER_ROLL_OFF, "", 0, 1, 0, 1, 0)
 #define PCM1792_PCMZ_ON      (1<<0)
 
 void audiohw_mute(void);
+void audiohw_unmute(void);
 void pcm1792_set_ml(const int);
 void pcm1792_set_mc(const int);
 void pcm1792_set_md(const int);
 void pcm1792_set_ml_dir(const int);
+#ifdef FIIO_X5
+void pcm1792_target_init(void);
+void pcm1792_target_set_frequency(int fsel);
+#endif
 
 #endif

@@ -205,6 +205,11 @@ static inline void storage_sleep(void) {};
     #elif (CONFIG_STORAGE & STORAGE_SD)
         #define STORAGE_FUNCTION(NAME) (sd_## NAME)
         #define storage_spindown(sec) sd_spindown(sec)
+        #ifdef FIIO_X5_PODBOX_STUBS
+        /* Cards: always as an SSD */
+        #define storage_set_storage_mode(mode) do { (void)(mode); } while (0)
+        #define storage_get_ssd_mode() (true)
+        #endif
         #define storage_spin() sd_spin()
 
         #define storage_enable(on) sd_enable(on)

@@ -323,13 +323,25 @@ static void button_tick(void)
                         {
                             /* Tell the main thread that it's time to
                                power off */
+#ifdef POWEROFF_REBOOT_BUTTON
+                            if (btn & POWEROFF_REBOOT_BUTTON)
+                                sys_reboot();
+                            else
+#endif
                             sys_poweroff();
 
                             /* Safety net for players without hardware
                                poweroff */
 #if (CONFIG_PLATFORM & PLATFORM_NATIVE)
                             if(repeat_count > POWEROFF_COUNT * 10)
+                            {
+#ifdef POWEROFF_REBOOT_BUTTON
+                                if (btn & POWEROFF_REBOOT_BUTTON)
+                                    system_reboot();
+                                else
+#endif
                                 power_off();
+                            }
 #endif
                         }
 #endif

@@ -24,7 +24,14 @@
 #include "audio.h"
 #include "audiohw.h"
 
-/* pcm1792 registers initial values */
+/* PCM1792 register initial values. */
+#ifdef FIIO_X5
+/* The stock X5 firmware configures the DAC for 24-bit I2S (reg 18 = 0xd0). */
+#define REG18_INIT_VALUE (PCM1792_ATLD_ON | PCM1792_FMT_24_I2S)
+#define REG19_INIT_VALUE 0
+#define REG20_INIT_VALUE 0
+#define REG21_INIT_VALUE 0
+#else
 #define REG18_INIT_VALUE (PCM1792_ATLD_OFF|PCM1792_FMT_16_I2S| \
                           PCM1792_DMF_DISABLE|PCM1792_DME_OFF)
 
@@ -37,6 +44,7 @@
                           PCM1792_OS_64)
 
 #define REG21_INIT_VALUE (PCM1792_DZ_DISABLE|PCM1792_PCMZ_ON)
+#endif
 
 
 static void pcm1792_write_reg(const int reg, const unsigned int value)
@@ -44,29 +52,26 @@ static void pcm1792_write_reg(const int reg, const unsigned int value)
     int i;
 
     pcm1792_set_ml_dir(0);
-    pcm1792_set_md(1);
-    pcm1792_set_mc(0);
     pcm1792_set_ml(0);
+    udelay(10);
 
     for (i = (1<<15); i; i >>= 1) {
-        udelay(40);
-        pcm1792_set_mc(0);
-
         if ((reg|value) & i) {
             pcm1792_set_md(1);
         } else {
             pcm1792_set_md(0);
         }
 
-        udelay(40);
+        udelay(10);
+        pcm1792_set_mc(0);
+        udelay(10);
         pcm1792_set_mc(1);
     }
 
-    udelay(40);
+    /* Match the stock X5 control-port idle state and inter-word timing. */
+    udelay(30);
     pcm1792_set_ml(1);
-    pcm1792_set_mc(0);
-    udelay(130);
-    pcm1792_set_md(1);
+    udelay(80);
 }
 
 static int vol_tenthdb2hw(const int tdb)
@@ -83,14 +88,23 @@ static int vol_tenthdb2hw(const int tdb)
 
 void audiohw_init(void)
 {
+#ifdef FIIO_X5
+    pcm1792_target_init();
+
+    /* Preserve the stock X5 register order. */
+    pcm1792_write_reg(PCM1792_REG(16), 0xff);
+    pcm1792_write_reg(PCM1792_REG(17), 0xff);
+#endif
     pcm1792_write_reg(PCM1792_REG(18), REG18_INIT_VALUE);
     pcm1792_write_reg(PCM1792_REG(19), REG19_INIT_VALUE);
     pcm1792_write_reg(PCM1792_REG(20), REG20_INIT_VALUE);
     pcm1792_write_reg(PCM1792_REG(21), REG21_INIT_VALUE);
 
+#ifndef FIIO_X5
     /* Left & Right volumes */
     pcm1792_write_reg(PCM1792_REG(16), 0xff);
     pcm1792_write_reg(PCM1792_REG(17), 0xff);
+#endif
 }
 
 void audiohw_mute(void)
@@ -109,7 +123,11 @@ void audiohw_preinit(void)
 
 void audiohw_set_frequency(int fsel)
 {
+#ifdef FIIO_X5
+    pcm1792_target_set_frequency(fsel);
+#else
     (void)fsel;
+#endif
 }
 
 void audiohw_set_volume(int vol_l, int vol_r)

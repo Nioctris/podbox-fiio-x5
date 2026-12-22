@@ -1260,6 +1260,16 @@ Lyre prototype 1 */
 #define INITDATA_ATTR
 #endif
 
+/* Keep X5 bring-up code at its linked load address. The generic JZ4760 init
+ * relocation is not needed with 64 MiB RAM and complicates cache diagnosis. */
+#ifdef FIIO_X5_NO_INIT_RELOCATION
+#undef HAVE_INIT_ATTR
+#undef INIT_ATTR
+#undef INITDATA_ATTR
+#define INIT_ATTR
+#define INITDATA_ATTR
+#endif
+
 /* We need to call storage_init more than once only if USB storage mode is
  * handled in hardware:
  * Deinit storage -> let hardware handle USB mode -> storage_init() again

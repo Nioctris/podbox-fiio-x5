@@ -202,6 +202,7 @@ void button_clear_pressed(void)
 
 long button_get_w_tmo(int ticks)
 {
+
     struct queue_event ev;
     button_queue_wait(&ev, ticks);
 

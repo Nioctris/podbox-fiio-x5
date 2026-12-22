@@ -1,0 +1,277 @@
+"""Runs a whole X5 Rockbox image: memory, tick, card, buttons, sound DMA,
+screen. Drivers for the card, the I2C bus and the panel are replaced; the rest
+is the real code. x5emu.py ELF NM CARD OUTDIR SCRIPT
+SCRIPT: comma separated, w:TICKS | k:PIN[:TICKS] | u | d | s:NAME"""
+import struct, sys, time
+from unicorn import *
+from unicorn.mips_const import *
+elf=open(sys.argv[1],'rb').read(); names=[]
+sym={}; every={}
+for l in open(sys.argv[2]):
+    p=l.split()
+    if len(p)==3:
+        a=int(p[0],16)&0xffffffff; sym.setdefault(p[2],a); every.setdefault(p[2],[]).append(a)
+        if p[1] in 'tTwW': names.append((a,p[2]))
+names.sort()
+import bisect
+def where(a):
+    i=bisect.bisect(names,(a,'~'))-1
+    return '%08x %s+%x'%(a,names[i][1],a-names[i][0]) if i>=0 else hex(a)
+P=lambda a:a&0x1fffffff
+STOP=0x82000000   # the recovery area, which nothing uses
+u=Uc(UC_ARCH_MIPS,UC_MODE_MIPS32|UC_MODE_LITTLE_ENDIAN)
+u.mem_map(0,0x4000000)
+ph,=struct.unpack_from('<I',elf,28); n,=struct.unpack_from('<H',elf,44)
+for i in range(n):
+    t,off,va,pa,fs,ms,fl,al=struct.unpack_from('<8I',elf,ph+i*32)
+    if t==1 and fs: u.mem_write(P(va),elf[off:off+fs])
+card=open(sys.argv[3],'r+b'); import os
+card2=open(os.environ['CARD2'],'r+b') if os.environ.get('CARD2') else None; out=sys.argv[4]
+R=u.reg_read; Wr=u.reg_write
+A0,A1,A2,A3,V0,SP,RA,PC=UC_MIPS_REG_A0,UC_MIPS_REG_A1,UC_MIPS_REG_A2,UC_MIPS_REG_A3,UC_MIPS_REG_V0,UC_MIPS_REG_SP,UC_MIPS_REG_RA,UC_MIPS_REG_PC
+def ret(v=0): Wr(V0,v&0xffffffff)   # the function itself is just a return
+w32=lambda a:struct.unpack('<I',u.mem_read(P(a),4))[0]
+regs={}; pins={}; log=[]; unknown={}
+tick=0; dma=None; pcm=0; pcmsum=0; stats={'rd':0,'wr':0,'upd':0,'slide':0}
+OSTB=0
+def rd(uc,off,size,base):
+    a=base+off
+    if 0x10010000<=a<0x10010600 and (a&0xff)==0:
+        port=(a-0x10010000)>>8; v=0xffffffff
+        for p in pins:
+            if p>>5==port: v&=~(1<<(p&31))
+        return v
+    if a==0x10002000+0xe4: return int((time.time()*3e6)%30000)      # OST counter
+    if a==0x10002000+0x10: return 0
+    if a==0x10002000+0x40+0x28 or a==0x10002000+0x68: return int(time.time()*187500)&0xffff
+    if a==0x13420000+0x10+0x20*AIC: return regs.get(a,0)
+    if a==0x10003000: return regs.get(a,0)|0x80   # RTC: write ready
+    v=regs.get(a)
+    if v is None: unknown[a]=unknown.get(a,0)+1; return 0
+    return v
+def wr(uc,off,size,val,base):
+    global dma
+    a=base+off
+    if a==0x10003000+0x3c: regs[a]=val|0x80000000; return
+    regs[a]=val
+AIC=0
+u.mmio_map(0x10000000,0x100000,rd,0x10000000,wr,0x10000000)
+u.mmio_map(0x13000000,0x500000,rd,0x13000000,wr,0x13000000)
+DIE=('panicf','UIE','exception_handler','cache_error','tlb_refill_handler','system_reboot','power_off')
+def hook(name,fn):
+    if name not in sym: print('no symbol',name); return
+    for a in every[name]:
+        if name not in DIE: u.mem_write(P(a),struct.pack('<II',0x03e00008,0))
+        u.hook_add(UC_HOOK_CODE,lambda uc,a,s,d:fn(),None,a,a)
+# clocks: 576 MHz as on the player
+regs[0x10000010]=0x48000520; regs[0x10000000]=0x42222220
+for f,v in (('__cpm_get_pllout',480000000),('__cpm_get_cclk',480000000),('__cpm_get_pllout2',240000000),('__cpm_get_hclk',160000000),('__cpm_get_mclk',160000000),('__cpm_get_pclk',80000000),('__cpm_get_pll1out',240000000)): hook(f,lambda v=v:ret(v))
+hook('udelay',lambda:ret())
+hook('mdelay',lambda:ret())
+# card
+CI=sym['card']
+def sdinit():
+    ret(0)
+import re
+secs=600*2048
+def info(drive): pass
+def rw(write):
+    drive,start,cnt,buf=R(A0),R(A1),R(A2),R(A3)
+    sp=R(SP)
+    if WIDE: start,cnt,buf=R(A2)|R(A3)<<32,w32(sp+16),w32(sp+20)
+    if (drive!=0 and not (drive==1 and card2)) or start+cnt>secs or cnt<=0: print('BAD card access',drive,start,cnt,where(R(RA))); ret(-1); return
+    f=card2 if drive else card; f.seek(start*512)
+    if write: f.write(bytes(u.mem_read(P(buf),cnt*512))); stats['wr']+=cnt
+    else: u.mem_write(P(buf),f.read(cnt*512)); stats['rd']+=cnt
+    ret(0)
+WIDE='--wide' in sys.argv
+hook('sd_init',sdinit)
+hook('sd_read_sectors',lambda:rw(0)); hook('sd_write_sectors',lambda:rw(1))
+hook('sd_present',lambda:ret(R(A0)==0 or card2 is not None))
+def sdinfo():
+    drive,p=(R(A0),R(A1)); u.mem_write(P(p),struct.pack('<II',512,secs if drive==0 or card2 else 0)); ret()
+if 'sd_get_info' in sym: hook('sd_get_info',sdinfo)
+# I2C
+axp={0:0x00,1:0x40,0x12:0x4d,0x30:0x60,0x33:0xc8,0x32:0x46,0x78:0xd8,0x79:0x08,0x82:0xff}
+def i2cr():
+    dev,reg,buf,c=R(A0),R(A1),R(A2),R(A3)
+    u.mem_write(P(buf),bytes(axp.get(reg+i,0) for i in range(c))); ret(0)
+def i2cw():
+    dev,reg,buf,c=R(A0),R(A1),R(A2),R(A3)
+    for i,b in enumerate(u.mem_read(P(buf),c)): axp[reg+i]=b
+    ret(0)
+I2COK=True
+for f in ('i2c_readmem',): hook(f,i2cr)
+def i2cw2():
+    b=u.mem_read(P(R(A1)),R(A2))
+    for i,v in enumerate(b[1:]): axp[b[0]+i]=v
+    ret(0)
+hook('i2c_write',i2cw2)
+hook('i2c_init',lambda:ret())
+# screen
+W,H=400,360
+screen=bytearray(W*H*2); lastdraw=[0]
+def upd(full):
+    if full: x,y,w,h=0,0,W,H
+    else: x,y,w,h=R(A0),R(A1),R(A2),R(A3)
+    x,y,w,h=[v-(1<<32) if v>>31 else v for v in (x,y,w,h)]
+    fb=u.mem_read(P(sym['lcd_static_framebuffer']),W*H*2)
+    for r in range(max(y,0),min(y+h,H)):
+        a,b=(r*W+max(x,0))*2,(r*W+min(x+w,W))*2
+        if b>a: screen[a:b]=fb[a:b]
+    stats['upd']+=1; ret()
+def slide():
+    x,y,w,h=R(A0),R(A1),R(A2),R(A3); sp=R(SP); split,l,lx,r,rx=[w32(sp+16+4*i) for i in range(5)]
+    for q in range(y,y+h):
+        a=bytes(u.mem_read(P(l+(q*W+lx)*2),split*2))+bytes(u.mem_read(P(r+(q*W+rx)*2),(w-split)*2))
+        screen[(q*W+x)*2:(q*W+x+w)*2]=a
+    stats['slide']+=1
+    if stats['slide']%6==3 and len(slides)<4: slides.append(1); shot('slide%d'%len(slides))
+    ret(1)
+slides=[]
+hook('lcd_init_device',lambda:ret())
+hook('lcd_update_rect',lambda:upd(0)); hook('lcd_update',lambda:upd(1))
+if 'lcd_slide_rect' in sym: hook('lcd_slide_rect',slide)
+for f in ('backlight_hw_init',): hook(f,lambda:ret(1))
+for f in ('backlight_hw_on','backlight_hw_off','backlight_hw_brightness'): hook(f,lambda:ret())
+def shot(name):
+    import zlib
+    rows=bytearray()
+    for y in range(H):
+        rows.append(0)
+        for x in range(W):
+            v=screen[(y*W+x)*2]|screen[(y*W+x)*2+1]<<8
+            rows+=bytes(((v>>11)*255//31,((v>>5)&63)*255//63,(v&31)*255//31))
+    c=lambda t,d:struct.pack('>I',len(d))+t+d+struct.pack('>I',zlib.crc32(t+d))
+    open('%s/%s.png'%(out,name),'wb').write(b'\x89PNG\r\n\x1a\n'+c(b'IHDR',struct.pack('>IIBBBBB',W,H,8,2,0,0,0))+c(b'IDAT',zlib.compress(bytes(rows)))+c(b'IEND',b''))
+# sound
+def pstart():
+    global dma; dma=[R(A0),R(A1)]; ret()
+def pstop():
+    global dma; dma=None; ret()
+for f,g in (('sink_dma_init',lambda:ret()),('sink_dma_postinit',lambda:ret()),('sink_set_freq',lambda:ret())): hook(f,g)
+# panics
+dead=[]
+def rdstr(a):
+    b=bytearray()
+    while len(b)<200:
+        c=u.mem_read(P(a)+len(b),1)[0]
+        if not c: break
+        b.append(c)
+    return b.decode('latin1')
+def die(k):
+    def f():
+        args=[R(A0),R(A1),R(A2),R(A3)]
+        dead.append(k); print('!!',k,[hex(a) for a in args],'from',where(R(RA)))
+        if k=='panicf': print('   ',rdstr(args[2]) if 0x80000000<=args[2]<0x84000000 else '', rdstr(args[0]), '| a1:', rdstr(args[1]) if 0x80000000<=args[1]<0x84000000 else args[1])
+        sp=R(SP); st=struct.unpack('<200I',u.mem_read(P(sp),800))
+        print('   stack:',[where(v) for v in st if 0x80004000<=v<0x80280000 and v%4==0][:14]); u.emu_stop()
+    return f
+for f in ('panicf','UIE','exception_handler','cache_error','tlb_refill_handler','system_reboot','power_off'):
+    if f in sym: hook(f,die(f))
+if '--logf' in sys.argv and '_logf' in sym: u.hook_add(UC_HOOK_CODE,lambda uc,a,s,d:print('logf',rdstr(R(A0))),None,sym['_logf'],sym['_logf'])
+exc=[]
+def intr(uc,no,d):
+    exc.append(no)
+    if no in (16,17): u.emu_stop(); return   # break etc
+    print('!! exception',no,'at',where(R(PC)),'ra',where(R(RA)),'regs a0-3',[hex(R(x)) for x in (A0,A1,A2,A3)]); dead.append('exc'); u.emu_stop()
+u.hook_add(UC_HOOK_INTR,intr)
+def bad(uc,ty,a,s,v,d):
+    print('!! bad memory',ty,hex(a),'at',where(R(PC)),'ra',where(R(RA))); dead.append('mem'); return False
+u.hook_add(UC_HOOK_MEM_INVALID,bad)
+def call(addr,*args):
+    ctx=u.context_save()
+    Wr(SP,ISR); Wr(RA,STOP)
+    for r,v in zip((A0,A1,A2,A3),args): Wr(r,v)
+    Wr(UC_MIPS_REG_CP0_STATUS,R(UC_MIPS_REG_CP0_STATUS)&~1)
+    u.emu_start(addr,STOP); v=R(V0)
+    u.context_restore(ctx); return v
+ISR=sym['_irqstackend']-64
+
+script=[]
+for c in sys.argv[5].split(','):
+    script.append(c.split(':'))
+until=300; pressed=None; events=[]
+FWD,BACK=None,None
+import random
+rnd=random.Random(int(os.environ.get('SEED','0')))
+def more():
+    if 'SEED' in os.environ:
+        script.extend([['k',rnd.choice(['SELECT','SELECT','SELECT','BACK','PREV','NEXT','SHORTCUT','VOL_UP','VOL_DOWN']),rnd.choice(['6','6','6','60'])],['d'],['u' if rnd.random()<.3 else 'd'],['d'],['w',str(rnd.choice([5,30,120]))]])
+def step_script():
+    global until,pressed
+    if tick<until: return True
+    if pressed is not None: pins.pop(pressed,None); pressed=None; until=tick+8; return True
+    if not script: more()
+    if not script: return False
+    c=script.pop(0)
+    if c[0]=='w': until=tick+int(c[1])
+    elif c[0]=='k': pressed=KEYS[c[1]]; pins[pressed]=1; until=tick+(int(c[2]) if len(c)>2 else 8)
+    elif c[0] in 'ud':
+        a=P(sym['wheel_steps']); u.mem_write(a,struct.pack('<i',1 if c[0]=='u' else -1)); until=tick+5
+    elif c[0]=='s': shot(c[1]); print('shot %s tick %d real %.1fs'%(c[1],tick,time.time()-T0),dict(stats),'pcm',pcm,'bytes sum',pcmsum)
+    return True
+waiting=[0]
+def onwait(uc,a,sz,d): waiting[0]=a+4; uc.emu_stop()
+m=bytes(u.mem_read(0x4000,0x280000)); o=-1
+while (o:=m.find(struct.pack('<I',0x42000020),o+1))>=0:
+    if o%4==0: u.hook_add(UC_HOOK_CODE,onwait,None,0x80004000+o,0x80004000+o)
+KEYS={'POWER': 59, 'SELECT': 171, 'SHORTCUT': 123, 'BACK': 137, 'PREV': 113, 'NEXT': 136, 'VOL_UP': 95, 'VOL_DOWN': 93}
+flush=[0]; trace=os.open(out+'/trace.txt',os.O_CREAT|os.O_WRONLY|os.O_TRUNC); lastcodec=['']
+def oncodec(uc,a,sz,d): lastcodec[0]=(lastcodec[0]+' '+rdstr(R(A0)))[-300:]
+if 'codec_load_file' in sym: u.hook_add(UC_HOOK_CODE,oncodec,None,sym['codec_load_file'],sym['codec_load_file'])
+def onflush(uc,a,sz,d):
+    if flush[0]==2: flush[0]=0
+    else: flush[0]=1; uc.emu_stop()
+for f in ('commit_discard_idcache','discard_icache'):
+    if f in sym: u.hook_add(UC_HOOK_CODE,onflush,None,sym[f],sym[f])
+def branch(w):
+    op=w>>26
+    return op in (1,2,3,4,5,6,7,20,21,22,23) or (op==0 and (w&63) in (8,9)) or op==17 and (w>>21&31)==8
+T0=time.time(); pc=sym['main']; u.mem_write(P(sym['stackbegin']),struct.pack('<I',0xdeadbeef)*((sym['stackend']-sym['stackbegin'])//4)); Wr(SP,sym['stackend']); Wr(UC_MIPS_REG_CP0_STATUS,0x1000fc00); slices=0; idle=0
+LIMIT=float(next((x[8:] for x in sys.argv if x.startswith('--limit=')),'55'))
+hist={}; D=0x13420000; cur=None; left=size=0; gaps=0; starts=0; sound=open(out+'/pcm.raw','wb')
+credit=0.0; soft=0; skipped=0
+while not dead and time.time()-T0<LIMIT:
+    try: u.emu_start(pc,0xffffffff,timeout=3000)
+    except UcError as e:
+        # A slice that ends by its time limit can report this without any access
+        if not dead and e.errno==UC_ERR_READ_UNMAPPED and 0x80000000<=R(PC)<0x84000000 and soft<1e9:
+            soft+=1
+        else: print('!!',e,'at',where(R(PC)),'ra',where(R(RA)),[hex(R(2+i)) for i in range(32)]); dead.append('uc'); break
+    pc=R(PC); slices+=1; k=where(pc).split()[1].split('+')[0]; hist[k]=hist.get(k,0)+1
+    os.pwrite(trace,('%08x ra %08x tick %d %-300s\n'%(pc,R(RA),tick,lastcodec[0])).encode(),0)
+    if dead: break
+    if flush[0]==1: u.ctl_flush_tb(); flush[0]=2; continue
+    if branch(w32(pc-4)): skipped+=1; pc=pc-4 if w32(pc-4)>>26!=3 else pc; continue
+    st=R(UC_MIPS_REG_CP0_STATUS)
+    if waiting[0]: pc=waiting[0]; waiting[0]=0; Wr(PC,pc); idle+=1
+    elif not st&1 or st&6: continue
+    if 'current_tick' in sym and regs.get(0x10002000+0x34) is None and tick==0 and 0x100020e0 not in regs: continue
+    regs_tick=call(sym['TCU0']); tick+=1
+    cs=regs.get(D+0x10,0)
+    if cs&1 and not cs&8 and not w32(sym['play_lock']):
+        if cur!=(regs.get(D),starts): cur=(regs.get(D),starts); left=regs.get(D+8,0)*{0:4,1:1,2:2,3:16,4:32}[(regs.get(D+0x14,0)>>8)&7]; size=left
+        left-=1764
+        while left<=0:
+            b=u.mem_read(regs[D],size); pcm+=size; pcmsum=(pcmsum+sum(b[1::64]))&0xffffffff; sound.write(b)
+            regs[D+0x10]=(regs[D+0x10]|8)&~1; call(sym['DMA0'])
+            if not regs[D+0x10]&1: cur=None; break
+            size=regs[D+8]*{0:4,1:1,2:2,3:16,4:32}[(regs[D+0x14]>>8)&7]; left+=size; cur=(regs[D],starts)
+        if cur is None: gaps+=1
+    if not step_script(): break
+print('end tick',tick,'real %.1f'%(time.time()-T0),'slices',slices,'idle',idle,stats,'pcm',pcm,'stops',gaps,'skipped',skipped,'dead',dead,'pc',where(pc))
+print('busy in',sorted(hist.items(),key=lambda x:-x[1])[:8])
+print('unknown regs',{hex(a):c for a,c in sorted(unknown.items(),key=lambda x:-x[1])[:12]})
+shot('last')
+res={}
+STK=[l.split() for l in open(sys.argv[2]) if '_stack' in l or 'thread_stack' in l]
+allb=sorted({int(l.split()[0],16)&0xffffffff for l in open(sys.argv[2]) if len(l.split())==3})
+for a,t,nm in STK+[('%x'%sym['stackbegin'],'b','main')]:
+    a=int(a,16)&0xffffffff
+    if t not in 'bB' : continue
+    e=sym['stackend'] if nm=='main' else allb[bisect.bisect(allb,a)]
+    d=struct.unpack('<%dI'%((e-a)//4),u.mem_read(P(a),(e-a)//4*4)); f=0
+    while f<len(d) and d[f]==0xdeadbeef: f+=1
+    if f: res[nm]='%d of %d free'%(f*4,e-a)
+print('stacks',res)
