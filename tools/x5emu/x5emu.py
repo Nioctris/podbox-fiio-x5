@@ -293,7 +293,8 @@ while not dead and time.time()-T0<LIMIT:
     os.pwrite(trace,('%08x ra %08x tick %d %-300s\n'%(pc,R(RA),tick,lastcodec[0])).encode(),0)
     if dead: break
     if flush[0]==1: u.ctl_flush_tb(); flush[0]=2; continue
-    if branch(w32(pc-4)): skipped+=1; pc=pc-4 if w32(pc-4)>>26!=3 else pc; continue
+    # Stopped before a delay slot (one on the next page): the CPU still knows the branch
+    if branch(w32(pc-4)): skipped+=1; continue
     st=R(UC_MIPS_REG_CP0_STATUS)
     if waiting[0]: pc=waiting[0]; waiting[0]=0; Wr(PC,pc); idle+=1
     elif not st&1 or st&6: continue

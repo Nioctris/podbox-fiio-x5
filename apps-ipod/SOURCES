@@ -194,6 +194,7 @@ screens/system/usb_screen.c
 #ifdef FIIO_X5
 screens/system/fiiox5_usb_ui.c
 screens/system/fiiox5_usb_files.c
+screens/system/fiiox5_look.c
 #endif
 #endif
 

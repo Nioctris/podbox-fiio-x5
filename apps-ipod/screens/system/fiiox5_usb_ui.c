@@ -23,6 +23,7 @@
 #include "lang.h"
 #include "lcd.h"
 #include "lcd-slide.h"
+#include "fiiox5_look.h"
 #if defined(SIMULATOR) && !defined(HAVE_LIST_ANIMATION)
 #define lcd_anim_clock() ((unsigned int)(current_tick * 62 / HZ))
 #endif
@@ -51,23 +52,14 @@
 #endif
 #endif
 
-/* Colours and strip of the X5 Dark theme */
-#define DASH_BG        LCD_RGBPACK(0x10, 0x13, 0x17)
-#define DASH_STRIP     LCD_RGBPACK(0x1a, 0x1e, 0x24)
-#define DASH_PANEL     LCD_RGBPACK(0x2a, 0x2f, 0x36)
-#define DASH_ACCENT    LCD_RGBPACK(0x2f, 0x7f, 0xd8)
-#define DASH_WHITE     LCD_RGBPACK(0xff, 0xff, 0xff)
-#define DASH_TEXT      LCD_RGBPACK(0xe4, 0xe7, 0xeb)
-#define DASH_MUTED     LCD_RGBPACK(0x9a, 0xa4, 0xb0)
-#define DASH_DIM       LCD_RGBPACK(0x6f, 0x78, 0x83)
+/* What has a meaning keeps its colour, the rest is the theme's */
 #define DASH_GREEN     LCD_RGBPACK(52, 211, 153)
 #define DASH_AMBER     LCD_RGBPACK(251, 191, 36)
 #define DASH_RED       LCD_RGBPACK(248, 80, 73)
-#define DASH_STRIP_H   27
 
 #define METER_X 38
-#define METER_L_Y 118
-#define METER_R_Y 148
+#define METER_L_Y 116
+#define METER_R_Y 146
 #define METER_H 22
 #define METER_SEGMENTS 50 /* 1 dB each */
 #define METER_GAP 2
@@ -584,7 +576,7 @@ struct meter
 
 #define METER_SHADES 8
 static struct meter meters[2];
-static fb_data meter_colours[METER_SEGMENTS][METER_SHADES + 1];
+static fb_data meter_colours[METER_SEGMENTS];
 
 /* What has been drawn since the last frame; all of it goes out at once,
  * because each update takes a frame of its own. */
@@ -617,8 +609,7 @@ static int mix(int from, int to, int part, int whole)
     return from + (to - from) * part / whole;
 }
 
-/* From blue over green and amber to red, each in shades down to the colour of
- * a dark segment, so that the end of the bar can move by less than one. */
+/* From blue over green and amber to red */
 static void meter_make_colours(void)
 {
     static const struct { unsigned char segment, r, g, b; } stops[] =
@@ -636,15 +627,11 @@ static void meter_make_colours(void)
             ++stop;
         int part = i - stops[stop].segment;
         int whole = stops[stop + 1].segment - stops[stop].segment;
-        int red = mix(stops[stop].r, stops[stop + 1].r, part, whole);
-        int green = mix(stops[stop].g, stops[stop + 1].g, part, whole);
-        int blue = mix(stops[stop].b, stops[stop + 1].b, part, whole);
 
-        for (int k = 0; k <= METER_SHADES; ++k)
-            meter_colours[i][k] =
-                LCD_RGBPACK(mix(0x2a, red, k, METER_SHADES),
-                            mix(0x2f, green, k, METER_SHADES),
-                            mix(0x36, blue, k, METER_SHADES));
+        meter_colours[i] =
+            LCD_RGBPACK(mix(stops[stop].r, stops[stop + 1].r, part, whole),
+                        mix(stops[stop].g, stops[stop + 1].g, part, whole),
+                        mix(stops[stop].b, stops[stop + 1].b, part, whole));
     }
 }
 
@@ -805,11 +792,23 @@ static void meter_draw(struct meter *m, bool all)
             continue;
         m->drawn[i] = drawn;
 
-        int x = METER_X + i * (METER_SEGMENT_W + METER_GAP);
-        lcd_set_foreground(meter_colours[colour][lit]);
-        lcd_fillrect(x, m->y, METER_SEGMENT_W, METER_H);
-        dash_dirty(x, m->y, METER_SEGMENT_W, METER_H);
+        /* Shades between a dark segment and a lit one, so that the end of
+         * the bar can move by less than one */
+        struct viewport vp;
+        look_viewport(&vp, METER_X + i * (METER_SEGMENT_W + METER_GAP), m->y,
+                      METER_SEGMENT_W, METER_H);
+        if (lit < METER_SHADES)
+        {
+            look_behind(&vp);
+            lcd_set_foreground(LCD_WHITE);
+            lcd_blendrect(0, 0, vp.width, vp.height, LOOK_PANEL_BLEND);
+        }
+        lcd_set_foreground(meter_colours[colour]);
+        lcd_blendrect(0, 0, vp.width, vp.height,
+                      lit * LCD_BLEND_OPAQUE / METER_SHADES);
+        dash_dirty(vp.x, vp.y, vp.width, vp.height);
     }
+    lcd_set_viewport(NULL);
 }
 
 static bool meters_moving(void)
@@ -820,8 +819,10 @@ static bool meters_moving(void)
 /* Everything that is text. A field is drawn only when it changes. */
 enum dash_field_id
 {
+    FIELD_BAR,
     FIELD_FORMAT,
     FIELD_CLOCK,
+    FIELD_BATTERY,
     FIELD_TITLE,
     FIELD_DETAIL,
     FIELD_VOLUME,
@@ -836,14 +837,19 @@ enum dash_field_id
     NUM_FIELDS,
 };
 
-enum dash_font { DASH_SMALL, DASH_NORMAL, DASH_LARGE, NUM_DASH_FONTS };
+enum dash_font
+{
+    DASH_SMALL, DASH_NORMAL, DASH_BOLD, DASH_LARGE, DASH_ICONS, NUM_DASH_FONTS
+};
 
-#define COLUMN_W 170
-#define LABEL_W  94
-#define COLUMN_1 14
-#define COLUMN_2 (LCD_WIDTH - 14 - COLUMN_W)
+#define COLUMN_W 164
+#define LABEL_W  70
+#define COLUMN_1 24
+#define COLUMN_2 (LCD_WIDTH - 24 - COLUMN_W)
 #define ROW_H    26
-#define ROW(n)   (194 + (n) * ROW_H)
+#define ROW(n)   (204 + (n) * ROW_H)
+/* Behind the rows */
+static const struct look_rect dash_panel = { 12, 197, LCD_WIDTH - 24, 91 };
 
 struct dash_field
 {
@@ -854,10 +860,12 @@ struct dash_field
 
 static const struct dash_field dash_fields[NUM_FIELDS] =
 {
-    [FIELD_FORMAT] = { 10, 5, 270, 20, DASH_SMALL, false },
-    [FIELD_CLOCK]  = { 280, 5, 110, 20, DASH_SMALL, true },
-    [FIELD_TITLE]  = { 14, 40, LCD_WIDTH - 28, 34, DASH_LARGE, false },
-    [FIELD_DETAIL] = { 14, 78, LCD_WIDTH - 28, 24, DASH_NORMAL, false },
+    [FIELD_BAR]    = { 10, 7, 88, 26, DASH_BOLD, false },
+    [FIELD_FORMAT] = { 100, 10, 146, 20, DASH_SMALL, false },
+    [FIELD_CLOCK]  = { 248, 7, 114, 26, DASH_NORMAL, true },
+    [FIELD_BATTERY] = { 367, 4, 26, 26, DASH_ICONS, true },
+    [FIELD_TITLE]  = { 14, 42, LCD_WIDTH - 28, 36, DASH_LARGE, false },
+    [FIELD_DETAIL] = { 14, 80, LCD_WIDTH - 28, 26, DASH_NORMAL, false },
     /* Values; they share the row with a label */
     [FIELD_VOLUME] = { COLUMN_1 + LABEL_W, ROW(0), COLUMN_W - LABEL_W, 24,
                        DASH_NORMAL, true },
@@ -873,8 +881,8 @@ static const struct dash_field dash_fields[NUM_FIELDS] =
                        DASH_NORMAL, true },
     [FIELD_RECORD] = { 34, 312, LCD_WIDTH - 48, 24, DASH_NORMAL, false },
     /* The ends of the meters */
-    [FIELD_SCALE_FROM] = { METER_X, 173, 80, 18, DASH_SMALL, false },
-    [FIELD_SCALE_TO] = { LCD_WIDTH - 94, 173, 80, 18, DASH_SMALL, true },
+    [FIELD_SCALE_FROM] = { METER_X, 171, 80, 18, DASH_SMALL, false },
+    [FIELD_SCALE_TO] = { LCD_WIDTH - 94, 171, 80, 18, DASH_SMALL, true },
 };
 
 static struct viewport dash_vp[NUM_FIELDS];
@@ -889,6 +897,8 @@ static void dash_load_fonts(void)
     {
         [DASH_SMALL]  = FONT_DIR "/13-noto-sans.fnt",
         [DASH_NORMAL] = FONT_DIR "/19-noto-sans.fnt",
+        [DASH_BOLD]   = FONT_DIR "/19-noto-sans-bold.fnt",
+        [DASH_ICONS]  = FONT_DIR "/26x26-icons.fnt",
         [DASH_LARGE]  = FONT_DIR "/28-noto-sans-medium.fnt",
     };
 
@@ -903,20 +913,21 @@ static void dash_unload_fonts(void)
             font_unload(dash_font[i]);
 }
 
+/* A part of the screen with what is behind it, to write on */
 static void dash_viewport(struct viewport *vp, int x, int y, int width,
-                          int height, enum dash_font font, fb_data colour,
-                          fb_data background)
+                          int height, enum dash_font font, fb_data colour)
 {
-    vp->buffer = NULL; /* the default one */
-    viewport_set_fullscreen(vp, SCREEN_MAIN);
-    vp->x = x;
-    vp->y = y;
-    vp->width = width;
-    vp->height = height;
+    look_viewport(vp, x, y, width, height);
+    look_behind(vp);
+    if (y >= dash_panel.y && y < dash_panel.y + dash_panel.height)
+    {
+        /* White as on the Files screen, to be seen on any album art */
+        lcd_set_foreground(LCD_WHITE);
+        look_panel(vp, &dash_panel, 0, dash_panel.width, LOOK_PANEL_BLEND);
+    }
     vp->font = dash_font[font] >= 0 ? dash_font[font] : FONT_UI;
-    vp->drawmode = DRMODE_SOLID;
+    vp->drawmode = DRMODE_FG;
     vp->fg_pattern = colour;
-    vp->bg_pattern = background;
 }
 
 static void dash_set(enum dash_field_id id, fb_data colour, const char *text)
@@ -932,15 +943,15 @@ static void dash_set(enum dash_field_id id, fb_data colour, const char *text)
 
     lcd_scroll_stop_viewport(vp);
     dash_viewport(vp, field->x, field->y, field->width, field->height,
-                  field->font, colour,
-                  field->y < DASH_STRIP_H ? DASH_STRIP : DASH_BG);
-    lcd_set_viewport(vp);
-    lcd_clear_viewport();
+                  field->font, colour);
     lcd_getstringsize((const unsigned char *)dash_text[id], &width, &height);
-    if (width > field->width)
+    if (width > field->width && !field->right)
+    {
+        vp->drawmode = DRMODE_SOLID; /* it moves over what is behind */
         lcd_puts_scroll(0, 0, (const unsigned char *)dash_text[id]);
+    }
     else
-        lcd_putsxy(field->right ? field->width - width : 0, 0,
+        lcd_putsxy(field->right ? MAX(0, field->width - width) : 0, 0,
                    (const unsigned char *)dash_text[id]);
     lcd_set_viewport(NULL);
     dash_dirty(field->x, field->y, field->width, field->height);
@@ -964,8 +975,7 @@ static void dash_label(int x, int y, const char *text)
 {
     struct viewport vp;
 
-    dash_viewport(&vp, x, y, LABEL_W, 24, DASH_NORMAL, DASH_MUTED, DASH_BG);
-    lcd_set_viewport(&vp);
+    dash_viewport(&vp, x, y, LABEL_W, 24, DASH_NORMAL, look.soft);
     lcd_putsxy(0, 0, (const unsigned char *)text);
     lcd_set_viewport(NULL);
 }
@@ -974,16 +984,13 @@ static void draw_dashboard_static(void)
 {
     static const char * const names[] = { "L", "R" };
 
-    lcd_set_viewport(NULL);
-    lcd_scroll_stop();
-    lcd_set_drawmode(DRMODE_SOLID);
-    lcd_set_background(DASH_BG);
-    lcd_clear_display();
+    struct viewport vp;
 
-    lcd_set_foreground(DASH_STRIP);
-    lcd_fillrect(0, 0, LCD_WIDTH, DASH_STRIP_H);
-    lcd_set_foreground(DASH_ACCENT);
-    lcd_fillrect(0, DASH_STRIP_H, LCD_WIDTH, 2);
+    transition_below(LOOK_BAR_H);
+    look_open();
+    look_viewport(&vp, 0, 0, LCD_WIDTH, LCD_HEIGHT);
+    lcd_set_foreground(LCD_WHITE);
+    look_panel(&vp, &dash_panel, 0, dash_panel.width, LOOK_PANEL_BLEND);
 
     meter_make_colours();
     memset(meters, 0, sizeof(meters));
@@ -991,12 +998,10 @@ static void draw_dashboard_static(void)
     meters[1].y = METER_R_Y;
     for (unsigned int m = 0; m < ARRAYLEN(meters); ++m)
     {
-        struct viewport vp;
         int width, height;
 
         dash_viewport(&vp, 14, meters[m].y, METER_X - 14, METER_H,
-                      DASH_SMALL, DASH_MUTED, DASH_BG);
-        lcd_set_viewport(&vp);
+                      DASH_SMALL, look.soft);
         lcd_getstringsize((const unsigned char *)names[m],
                           &width, &height);
         lcd_putsxy(0, (METER_H - height) / 2,
@@ -1012,13 +1017,7 @@ static void draw_dashboard_static(void)
     dash_label(COLUMN_2, ROW(1), str(LANG_FIIOX5_DAC_BREAKS));
     dash_label(COLUMN_2, ROW(2), str(LANG_TIME));
 
-    lcd_set_foreground(DASH_PANEL);
-    lcd_fillrect(14, 294, LCD_WIDTH - 28, 1);
-
-    struct viewport hint;
-    dash_viewport(&hint, 34, 336, LCD_WIDTH - 48, 20, DASH_SMALL, DASH_DIM,
-                  DASH_BG);
-    lcd_set_viewport(&hint);
+    dash_viewport(&vp, 34, 336, LCD_WIDTH - 48, 20, DASH_SMALL, look.soft);
     lcd_putsxy(0, 0, (const unsigned char *)str(LANG_FIIOX5_DAC_MENU_HINT));
     lcd_set_viewport(NULL);
 #ifdef FIIO_X5_USB_RECORDING
@@ -1030,23 +1029,21 @@ static void draw_dashboard_static(void)
     dash_dirty(0, 0, LCD_WIDTH, LCD_HEIGHT);
 }
 
-static void draw_clock(void)
+static void draw_bar(const struct usb_audio_debug_snapshot *s)
 {
-    struct tm *now = get_time();
+    char clock[24];
 
-    if (valid_time(now))
-        dash_setf(FIELD_CLOCK, DASH_MUTED, "%02d:%02d   %d%%",
-                  now->tm_hour, now->tm_min, battery_level());
+    dash_set(FIELD_BAR, look.bar_text, "USB DAC");
+    if (s->frequency != 0)
+        dash_setf(FIELD_FORMAT, look.bar_text, "%lu.%lu kHz  ·  16-bit",
+                  (unsigned long)s->frequency / 1000,
+                  (unsigned long)(s->frequency % 1000) / 100);
     else
-        dash_setf(FIELD_CLOCK, DASH_MUTED, "%d%%", battery_level());
-}
-
-static void draw_strip(const struct usb_audio_debug_snapshot *s)
-{
-    dash_setf(FIELD_FORMAT, DASH_MUTED, "USB DAC  ·  %lu.%lu kHz  ·  16-bit",
-              (unsigned long)s->frequency / 1000,
-              (unsigned long)(s->frequency % 1000) / 100);
-    draw_clock();
+        dash_set(FIELD_FORMAT, look.bar_text, "");
+    look_clock(clock, sizeof(clock), dash_font[DASH_ICONS] < 0);
+    dash_set(FIELD_CLOCK, look.bar_text, clock);
+    if (dash_font[DASH_ICONS] >= 0)
+        dash_set(FIELD_BATTERY, look.bar_text, look_battery());
 }
 
 /* The track if the host tells it, otherwise the state of the connection. */
@@ -1063,8 +1060,8 @@ static void draw_title(bool streaming, bool async)
                 metadata.filename[0] ? metadata.filename : NULL;
         if (title != NULL)
         {
-            dash_set(FIELD_TITLE, DASH_WHITE, title);
-            dash_set(FIELD_DETAIL, DASH_TEXT,
+            dash_set(FIELD_TITLE, look.bright, title);
+            dash_set(FIELD_DETAIL, look.bright,
                      metadata.artist[0] ? metadata.artist :
                      metadata.album[0] ? metadata.album : metadata.source);
             return;
@@ -1081,18 +1078,18 @@ static void draw_title(bool streaming, bool async)
         title = str(LANG_FIIOX5_DAC_NO_ANSWER);
     else
         title = str(LANG_FIIOX5_DAC_WAITING);
-    dash_set(FIELD_TITLE, streaming ? DASH_WHITE : DASH_MUTED, title);
+    dash_set(FIELD_TITLE, streaming ? look.bright : look.soft, title);
 
     if (setups != 0)
-        dash_setf(FIELD_DETAIL, DASH_MUTED, "%s%s",
+        dash_setf(FIELD_DETAIL, look.soft, "%s%s",
                   usb_drv_port_speed() ? "480 Mbit/s" : "12 Mbit/s",
                   async ? "  ·  ASYNC" : "");
     else if (resets != 0)
         /* The host sees the player but cannot talk to it. */
-        dash_setf(FIELD_DETAIL, DASH_MUTED, "RESETS %lu",
+        dash_setf(FIELD_DETAIL, look.soft, "RESETS %lu",
                   (unsigned long)resets);
     else
-        dash_set(FIELD_DETAIL, DASH_MUTED, "");
+        dash_set(FIELD_DETAIL, look.soft, "");
 }
 
 /* Since the stream started. Lost: packets missing while the buffer still had
@@ -1104,11 +1101,11 @@ static void draw_counters(const struct usb_audio_debug_snapshot *s)
     unsigned long seconds = s->packets_received /
                             (usb_drv_port_speed() ? 8000 : 1000);
 
-    dash_setf(FIELD_LOST, s->frames_dropped ? DASH_RED : DASH_TEXT, "%lu",
+    dash_setf(FIELD_LOST, s->frames_dropped ? DASH_RED : look.bright, "%lu",
               (unsigned long)s->frames_dropped);
-    dash_setf(FIELD_BREAKS, DASH_TEXT, "%lu",
+    dash_setf(FIELD_BREAKS, look.bright, "%lu",
               (unsigned long)s->underflow_events);
-    dash_setf(FIELD_TIME, DASH_TEXT, "%lu:%02lu:%02lu", seconds / 3600,
+    dash_setf(FIELD_TIME, look.bright, "%lu:%02lu:%02lu", seconds / 3600,
               seconds / 60 % 60, seconds % 60);
 }
 
@@ -1155,7 +1152,7 @@ static void draw_recording(bool armed,
                   str(LANG_FIIOX5_DAC_REC_ERROR), status->error);
         break;
     default:
-        colour = DASH_DIM;
+        colour = look.soft;
         dash_set(FIELD_RECORD, colour, str(LANG_FIIOX5_DAC_REC_HINT));
         break;
     }
@@ -1220,6 +1217,7 @@ int fiiox5_usb_dac_screen(void)
     uint32_t last_feedback_packets = 0;
     long next_status = current_tick;
     bool done = false;
+    bool drawn = false;
 #ifdef FIIO_X5_USB_RECORDING
     rec_armed = false;
     rec_restart_after_rate_change = false;
@@ -1231,7 +1229,7 @@ int fiiox5_usb_dac_screen(void)
 #endif
 
     backlight_on();
-    transition_cancel(); /* this screen draws in parts */
+    transition_begin(TRANSITION_FORWARD);
     viewportmanager_theme_enable(SCREEN_MAIN, false, NULL);
     dash_load_fonts();
     draw_dashboard_static();
@@ -1246,8 +1244,11 @@ int fiiox5_usb_dac_screen(void)
                          snapshot.alternate == 1;
         /* While the meters move the panel sets the pace: an update waits
          * until the frame before it has been sent. */
-        int action = get_action(CONTEXT_WPS, streaming || meters_moving() ?
-                                1 : HZ / 20);
+        int action = ACTION_NONE;
+        if (drawn) /* the slide begins here, with everything in place */
+            action = get_action(CONTEXT_WPS, streaming || meters_moving() ?
+                                             1 : HZ / 20);
+        drawn = true;
         if (action != ACTION_NONE)
             next_text = current_tick;
 
@@ -1297,6 +1298,9 @@ int fiiox5_usb_dac_screen(void)
             int speed = global_settings.fiiox5_usb_speed;
 
             dash_stop_scrolling();
+            transition_begin(TRANSITION_FORWARD);
+            transition_below(LOOK_BAR_H);
+            look_close();
             fiiox5_usb_dac_menu();
             if (usb_get_mode() != USB_MODE_DAC)
                 continue;
@@ -1320,6 +1324,7 @@ int fiiox5_usb_dac_screen(void)
             usb_recorder_stop_and_wait();
 #endif
             dash_stop_scrolling();
+            look_close();
             default_event_handler(action);
             /* Back here: the database was busy */
             draw_dashboard_static();
@@ -1360,22 +1365,22 @@ int fiiox5_usb_dac_screen(void)
         if (usb_audio_get_muted())
             dash_set(FIELD_VOLUME, DASH_AMBER, "MUTE");
         else
-            dash_setf(FIELD_VOLUME, DASH_TEXT, "%d dB", (int)snapshot.volume);
-        dash_set(FIELD_SOUND, DASH_TEXT,
+            dash_setf(FIELD_VOLUME, look.bright, "%d dB", (int)snapshot.volume);
+        dash_set(FIELD_SOUND, look.bright,
                  global_settings.fiiox5_pure_dac ? "Pure" : "DSP");
-        dash_setf(FIELD_SCALE_FROM, DASH_DIM, "%d dB",
+        dash_setf(FIELD_SCALE_FROM, look.soft, "%d dB",
                   view.aim_from / METER_ONE - METER_SEGMENTS);
-        dash_setf(FIELD_SCALE_TO, DASH_DIM, "%d dB",
+        dash_setf(FIELD_SCALE_TO, look.soft, "%d dB",
                   (view.aim_to + METER_ONE - 1) / METER_ONE - METER_SEGMENTS);
         draw_counters(&snapshot);
-        draw_strip(&snapshot);
+        draw_bar(&snapshot);
         draw_title(streaming, async);
 
         /* These jump about too much to follow them more often. */
         if (TIME_AFTER(current_tick, next_status - 1))
         {
             next_status = current_tick + HZ;
-            dash_setf(FIELD_BUFFER, DASH_TEXT, "%d / %d",
+            dash_setf(FIELD_BUFFER, look.bright, "%d / %d",
                       streaming ? (int)snapshot.buffer_average : 0,
                       usb_audio_get_buffer_capacity());
             /* Shown while the host really reads the rate feedback */
@@ -1429,7 +1434,9 @@ int fiiox5_usb_dac_screen(void)
 
     dash_stop_scrolling();
     dash_unload_fonts();
-    lcd_set_viewport(NULL);
+    look_close();
+    transition_begin(TRANSITION_BACK);
+    transition_below(LOOK_BAR_H);
     lcd_set_background(global_settings.bg_color);
     lcd_set_foreground(global_settings.fg_color);
     lcd_setfont(FONT_UI);

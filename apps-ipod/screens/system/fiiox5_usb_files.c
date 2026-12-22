@@ -22,28 +22,21 @@
 #include "audio.h"
 #include "backlight.h"
 #include "button.h"
-#include "draw/color.h"
-#include "draw/round_rect.h"
 #include "draw/screen_access.h"
 #include "draw/transition.h"
 #include "draw/viewport.h"
 #include "fat.h"
+#include "fiiox5_look.h"
 #include "fiiox5_usb_ui.h"
 #include "font.h"
 #include "kernel.h"
 #include "mv.h"
 #include "lang.h"
 #include "lcd.h"
-#include "powermgmt.h"
-#include "power.h"
 #include "rbpaths.h"
 #include "settings/settings.h"
-#include "skin/skin_albumart_color.h"
-#include "skin/skin_engine.h"
-#include "skin/statusbar_skinned.h"
 #include "storage.h"
 #include "system/shutdown.h"
-#include "timefuncs.h"
 #include "usb.h"
 #include "usb-fiio_x5.h"
 
@@ -54,14 +47,10 @@
 #define IDLE_TIME     (HZ / 10)
 #define SPEED_SAMPLES 10        /* one each HZ / 10: the speed is of 1 s */
 
-#define BAR_H        35
 #define PANEL_X      12
 #define PANEL_W      (LCD_WIDTH - 2 * PANEL_X)
 #define PANEL_H      50
 #define PANEL_Y(n)   (132 + (n) * (PANEL_H + 8))
-#define PANEL_RADIUS 10
-#define PANEL_BLEND  3  /* of LCD_BLEND_OPAQUE, as the theme's */
-#define BAR_BLEND    12
 #define MARK_X       (PANEL_X + 12)
 #define MARK_H       26
 
@@ -105,8 +94,6 @@ static struct
     int font[NUM_FONTS];
     char text[NUM_FIELDS][64];
     unsigned colour[NUM_FIELDS];
-    unsigned bar_text, bright, soft, dim;
-    bool own_bar;            /* the theme has no background to take it from */
     bool present[2];
     unsigned long size_kb[2];
     unsigned int cluster[2]; /* bytes, 0: not a card the player can read */
@@ -121,7 +108,9 @@ static struct
     long sample_tick, frame_tick, ask_until;
     bool asking, leaving;
     bool waiting;            /* no computer yet: the cards are the player's */
-    int dirty_top, dirty_bottom;
+    struct dirty { int left, top, right, bottom; } dirty[3];
+    int next_dirty;
+    bool redraw;             /* the whole screen at once */
 } files;
 
 /* In KB, on its way to what is in use. Outside, as the screen is opened anew
@@ -138,50 +127,51 @@ void fiiox5_usb_files_entered_from(int mode)
     return_mode = mode == USB_MODE_MASS_STORAGE ? USB_MODE_CHARGE : mode;
 }
 
-static void dirty(int y, int height)
+/* What changed, in three parts of the screen */
+static void dirty(const struct viewport *vp)
 {
-    files.dirty_top = MIN(files.dirty_top, y);
-    files.dirty_bottom = MAX(files.dirty_bottom, y + height);
+    int part = vp->y < PANEL_Y(0) ? 0 : vp->y < PANEL_Y(2) ? 1 : 2;
+    struct dirty *d = &files.dirty[part];
+
+    if (d->right == 0)
+    {
+        d->left = vp->x;
+        d->top = vp->y;
+    }
+    d->left = MIN(d->left, vp->x);
+    d->top = MIN(d->top, vp->y);
+    d->right = MAX(d->right, vp->x + vp->width);
+    d->bottom = MAX(d->bottom, vp->y + vp->height);
 }
 
-/* One update for all that changed: each takes a frame of its own */
+/* Sends one part at a time, by turns: every update costs a transfer to the
+ * panel, and the time for its pixels is time the copying does not get. */
 static void flush(void)
 {
-    if (files.dirty_bottom > files.dirty_top)
-        lcd_update_rect(0, files.dirty_top, LCD_WIDTH,
-                        files.dirty_bottom - files.dirty_top);
-    files.dirty_top = LCD_HEIGHT;
-    files.dirty_bottom = 0;
+    if (files.redraw)
+    {
+        files.redraw = false;
+        memset(files.dirty, 0, sizeof(files.dirty));
+        lcd_update();
+        return;
+    }
+    for (int i = 0; i < 3; ++i)
+    {
+        files.next_dirty = (files.next_dirty + 1) % 3;
+        struct dirty *d = &files.dirty[files.next_dirty];
+
+        if (d->right == 0)
+            continue;
+        lcd_update_rect(d->left, d->top, d->right - d->left,
+                        d->bottom - d->top);
+        d->right = d->bottom = 0;
+        break;
+    }
 }
 
-static void open_viewport(struct viewport *vp, int x, int y, int width,
-                          int height)
+static struct look_rect card_panel(int card)
 {
-    vp->buffer = NULL; /* the default one */
-    viewport_set_fullscreen(vp, SCREEN_MAIN);
-    vp->x = x;
-    vp->y = y;
-    vp->width = width;
-    vp->height = height;
-    vp->bg_pattern = global_settings.bg_color;
-    vp->drawmode = DRMODE_SOLID;
-    lcd_set_viewport(vp);
-}
-
-/* The columns x to end of a card's panel, as far as the viewport has them */
-static void blend_panel(struct viewport *vp, int card, int x, int end,
-                        const unsigned char *mask, int blend)
-{
-    int vp_x = vp->x, vp_width = vp->width;
-
-    vp->x = MAX(vp_x, PANEL_X + x);
-    vp->width = MIN(vp_x + vp_width, PANEL_X + end) - vp->x;
-    if (vp->width > 0)
-        fill_round_rect_aa(&screens[SCREEN_MAIN], PANEL_X - vp->x,
-                           PANEL_Y(card) - vp->y, PANEL_W, PANEL_H,
-                           PANEL_RADIUS, mask, blend);
-    vp->x = vp_x;
-    vp->width = vp_width;
+    return (struct look_rect){ PANEL_X, PANEL_Y(card), PANEL_W, PANEL_H };
 }
 
 /* From green over yellow to red along the panel, all dark enough for white
@@ -203,8 +193,9 @@ static fb_data used_colour(int x, int y)
                           (mixed[2] + step / 2) >> 3);
 }
 
-static void draw_used(struct viewport *vp, int card, const unsigned char *mask)
+static void draw_used(struct viewport *vp, int card)
 {
+    struct look_rect panel = card_panel(card);
     int end = MIN(files.used_width[card], vp->x + vp->width - PANEL_X);
 
     for (int x = MAX(0, vp->x - PANEL_X); x < end; ++x)
@@ -213,10 +204,10 @@ static void draw_used(struct viewport *vp, int card, const unsigned char *mask)
 
         for (int i = 0; i < 4; ++i)
             column[i] = used_colour(x, i);
-        if (x < PANEL_RADIUS || x >= PANEL_W - PANEL_RADIUS)
+        if (x < LOOK_PANEL_RADIUS || x >= PANEL_W - LOOK_PANEL_RADIUS)
         {
             lcd_set_foreground(FB_UNPACK_SCALAR_LCD(column[0]));
-            blend_panel(vp, card, x, x + 1, mask, LCD_BLEND_OPAQUE);
+            look_panel(vp, &panel, x, x + 1, LCD_BLEND_OPAQUE);
             continue;
         }
         for (int y = MAX(vp->y, PANEL_Y(card));
@@ -225,36 +216,23 @@ static void draw_used(struct viewport *vp, int card, const unsigned char *mask)
     }
 }
 
-static void draw_panel(struct viewport *vp, int card)
-{
-    static unsigned char mask[4 * PANEL_RADIUS * PANEL_RADIUS];
-
-    if (round_rect_mask_size(PANEL_RADIUS) > (int)sizeof(mask))
-        return;
-    /* White, not the album's colour as in the theme: that is hard to see on
-     * art of the same colour. The theme keeps the art dark enough for it. */
-    round_rect_build_mask(mask, PANEL_RADIUS, PANEL_BLEND);
-    blend_panel(vp, card, 0, PANEL_W, mask, PANEL_BLEND);
-    round_rect_build_mask(mask, PANEL_RADIUS, LCD_BLEND_OPAQUE);
-    draw_used(vp, card, mask);
-}
-
 /* Puts back what is behind a part of the screen: the theme's background and
  * what is there of a panel. */
 static void draw_behind(struct viewport *vp)
 {
-    lcd_clear_viewport();
-    lcd_set_foreground(LCD_WHITE);
-    lcd_set_drawmode(DRMODE_FG);
-    if (vp->y < BAR_H && files.own_bar)
-        lcd_blendrect(0, 0, vp->width, vp->height, BAR_BLEND);
+    look_behind(vp);
     for (int i = 0; i < 2; ++i)
     {
-        if (vp->y < PANEL_Y(i) || vp->y >= PANEL_Y(i) + PANEL_H)
+        struct look_rect panel = card_panel(i);
+
+        if (vp->y < panel.y || vp->y >= panel.y + panel.height)
             continue;
-        draw_panel(vp, i);
+        /* White, not the album's colour as in the theme: that is hard to see
+         * on art of the same colour. The theme keeps the art dark enough. */
+        lcd_set_foreground(LCD_WHITE);
+        look_panel(vp, &panel, 0, PANEL_W, LOOK_PANEL_BLEND);
+        draw_used(vp, i);
     }
-    lcd_set_drawmode(DRMODE_SOLID);
 }
 
 static void set_text(enum files_field id, unsigned colour, const char *text)
@@ -267,7 +245,7 @@ static void set_text(enum files_field id, unsigned colour, const char *text)
     strmemccpy(files.text[id], text, sizeof(files.text[id]));
     files.colour[id] = colour;
 
-    open_viewport(&vp, fields[id].x, fields[id].y, fields[id].width,
+    look_viewport(&vp, fields[id].x, fields[id].y, fields[id].width,
                   fields[id].height);
     draw_behind(&vp);
     if (files.font[fields[id].font] >= 0)
@@ -278,7 +256,7 @@ static void set_text(enum files_field id, unsigned colour, const char *text)
     lcd_putsxy(fields[id].right ? MAX(0, vp.width - width) : 0, 0,
                (const unsigned char *)files.text[id]);
     lcd_set_viewport(NULL);
-    dirty(vp.y, vp.height);
+    dirty(&vp);
 }
 
 static void set_textf(enum files_field id, unsigned colour,
@@ -306,7 +284,7 @@ static void set_mark(int card)
 
         if (i != card && i != files.marked)
             continue;
-        open_viewport(&vp, MARK_X, PANEL_Y(i) + (PANEL_H - MARK_H) / 2, 3,
+        look_viewport(&vp, MARK_X, PANEL_Y(i) + (PANEL_H - MARK_H) / 2, 3,
                       MARK_H);
         draw_behind(&vp);
         if (i == card)
@@ -315,7 +293,7 @@ static void set_mark(int card)
             lcd_fillrect(0, 0, 3, MARK_H);
         }
         lcd_set_viewport(NULL);
-        dirty(vp.y, vp.height);
+        dirty(&vp);
     }
     files.marked = card;
 }
@@ -346,10 +324,10 @@ static void set_used(int card, bool redraw)
 
     struct viewport vp;
 
-    open_viewport(&vp, PANEL_X, PANEL_Y(card), PANEL_W, PANEL_H);
+    look_viewport(&vp, PANEL_X, PANEL_Y(card), PANEL_W, PANEL_H);
     draw_behind(&vp);
     lcd_set_viewport(NULL);
-    dirty(vp.y, vp.height);
+    dirty(&vp);
     files.text[F_CARD_1 + card][0] = files.text[F_SIZE_1 + card][0] = 0;
     if (files.marked == card)
         files.marked = -1;
@@ -357,43 +335,25 @@ static void set_used(int card, bool redraw)
 
 static void draw_bar(void)
 {
-    /* The icon font's glyphs, as the theme uses them */
-    static const char * const level[] =
-        { "1", "2", "3", "4", "5", "6", "7" };
-    static const char * const charging[] =
-        { "·", "¸", "¸", "¸", "¸", "¹", "º" };
-    struct tm *now = get_time();
-    int battery = MAX(0, MIN(battery_level(), 100));
-    int hour = now->tm_hour;
-    char clock[16] = "";
+    char clock[24];
 
-    if (global_settings.timeformat)
-        hour = hour % 12 ? hour % 12 : 12;
-    if (valid_time(now))
-        snprintf(clock, sizeof(clock), global_settings.timeformat ?
-                 "%d:%02d%s" : "%02d:%02d%s", hour, now->tm_min,
-                 !global_settings.timeformat ? "" :
-                 now->tm_hour < 12 ? " AM" : " PM");
-    if (global_settings.battery_display || files.font[FONT_ICONS] < 0)
-        set_textf(F_BAR_CLOCK, files.bar_text, "%s  %d%%", clock, battery);
-    else
-        set_text(F_BAR_CLOCK, files.bar_text, clock);
+    look_clock(clock, sizeof(clock), files.font[FONT_ICONS] < 0);
+    set_text(F_BAR_CLOCK, look.bar_text, clock);
     if (files.font[FONT_ICONS] >= 0)
-        set_text(F_BAR_BATTERY, files.bar_text,
-                 (charging_state() ? charging : level)[battery * 6 / 100]);
-    set_text(F_BAR_TITLE, files.bar_text, str(LANG_FIIOX5_FILES_TITLE));
+        set_text(F_BAR_BATTERY, look.bar_text, look_battery());
+    set_text(F_BAR_TITLE, look.bar_text, str(LANG_FIIOX5_FILES_TITLE));
 }
 
 static void set_amount(enum files_field id, uint32_t kb)
 {
     if (kb < 100 * 1024)
-        set_textf(id, files.bright, "%lu.%02lu MB", (unsigned long)kb / 1024,
+        set_textf(id, look.bright, "%lu.%02lu MB", (unsigned long)kb / 1024,
                   (unsigned long)(kb % 1024) * 100 / 1024);
     else if (kb < 1024 * 1024)
-        set_textf(id, files.bright, "%lu.%lu MB", (unsigned long)kb / 1024,
+        set_textf(id, look.bright, "%lu.%lu MB", (unsigned long)kb / 1024,
                   (unsigned long)(kb % 1024) * 10 / 1024);
     else
-        set_textf(id, files.bright, "%lu.%02lu GB",
+        set_textf(id, look.bright, "%lu.%02lu GB",
                   (unsigned long)kb / (1024 * 1024),
                   (unsigned long)(kb / 1024 % 1024) * 100 / 1024);
 }
@@ -468,7 +428,11 @@ static void move_numbers(const struct fiiox5_files_activity *a)
 
 int fiiox5_usb_files_pace(void)
 {
-    return files.moving ? FRAME_TIME : IDLE_TIME;
+    bool pending = false;
+
+    for (int i = 0; i < 3; ++i)
+        pending |= files.dirty[i].right != 0;
+    return files.moving || pending ? FRAME_TIME : IDLE_TIME;
 }
 
 void fiiox5_usb_files_update(void)
@@ -493,22 +457,22 @@ void fiiox5_usb_files_update(void)
     move_numbers(&a);
 
     draw_bar();
-    set_text(F_STATE, files.bright, str(state));
+    set_text(F_STATE, look.bright, str(state));
     if (files.leaving || !a.used || (ejected && !writing))
-        set_text(F_DETAIL, files.soft, "");
+        set_text(F_DETAIL, look.soft, "");
     else if (busy)
-        set_textf(F_DETAIL, files.soft, "%lu.%lu MB/s",
+        set_textf(F_DETAIL, look.soft, "%lu.%lu MB/s",
                   (unsigned long)files.shown_speed / 1024,
                   (unsigned long)files.shown_speed % 1024 * 10 / 1024);
     else
-        set_text(F_DETAIL, files.soft, str(LANG_USB_EJECT_BEFORE_DISCONNECT));
+        set_text(F_DETAIL, look.soft, str(LANG_USB_EJECT_BEFORE_DISCONNECT));
 
     for (int i = 0; i < 2; ++i)
     {
         set_used(i, false);
 
         bool here = files.present[i] && !a.ejected[i];
-        unsigned colour = here ? files.bright : files.dim;
+        unsigned colour = here ? look.bright : look.dim;
 
         set_textf(F_CARD_1 + i, colour, "TF%d", i + 1);
         unsigned long size = tenths(files.size_kb[i]);
@@ -526,19 +490,19 @@ void fiiox5_usb_files_update(void)
     }
     set_mark(busy && !files.leaving ? a.last_card : -1);
 
-    set_text(F_READ_LABEL, files.soft, str(LANG_FIIOX5_FILES_READ));
-    set_text(F_WRITTEN_LABEL, files.soft, str(LANG_FIIOX5_FILES_WRITTEN));
+    set_text(F_READ_LABEL, look.soft, str(LANG_FIIOX5_FILES_READ));
+    set_text(F_WRITTEN_LABEL, look.soft, str(LANG_FIIOX5_FILES_WRITTEN));
     set_amount(F_READ, files.shown_read);
     set_amount(F_WRITTEN, files.shown_written);
 
     if (files.asking && TIME_AFTER(current_tick, files.ask_until))
         files.asking = false;
     if (files.leaving)
-        set_text(F_HINT, files.soft, "");
+        set_text(F_HINT, look.soft, "");
     else if (files.asking)
-        set_text(F_HINT, files.bright, str(LANG_FIIOX5_FILES_ASK));
+        set_text(F_HINT, look.bright, str(LANG_FIIOX5_FILES_ASK));
     else
-        set_text(F_HINT, files.soft, str(LANG_FIIOX5_FILES_EXIT));
+        set_text(F_HINT, look.soft, str(LANG_FIIOX5_FILES_EXIT));
     flush();
 }
 
@@ -575,17 +539,6 @@ static void cache_glyphs(void)
     if (files.font[FONT_ICONS] >= 0)
         font_getstringsize((const unsigned char *)"1234567·¸¹º", NULL, NULL,
                            files.font[FONT_ICONS]);
-}
-
-static unsigned theme_colour(const char *text)
-{
-    char word[24];
-    int colour;
-
-    strmemccpy(word, text, sizeof(word));
-    if (!parse_color(SCREEN_MAIN, word, &colour))
-        return LCD_WHITE;
-    return dynamic_colors_resolve(colour);
 }
 
 /* The size of a card and what is free, from its first volume. That goes on
@@ -627,7 +580,6 @@ static void open_screen(bool waiting)
         [FONT_STATE] = FONT_DIR "/28-noto-sans-medium.fnt",
         [FONT_ICONS] = FONT_DIR "/26x26-icons.fnt",
     };
-    struct viewport vp;
 
     memset(&files, 0, sizeof(files));
     files.waiting = waiting;
@@ -643,26 +595,10 @@ static void open_screen(bool waiting)
         files.font[i] = font_load(names[i]);
     cache_glyphs();
 
-    files.bright = LCD_WHITE;
-    files.soft = theme_colour("vivid>85:bdbdbd");
-    files.dim = LCD_RGBPACK(0xb0, 0xb0, 0xb0);
-
-    skin_backdrop_show(sb_get_backdrop(SCREEN_MAIN));
-    files.own_bar = lcd_get_backdrop() == NULL;
-    lcd_scroll_stop();
-    open_viewport(&vp, 0, 0, LCD_WIDTH, BAR_H);
-    draw_behind(&vp);
-    /* Dark text on a light bar, light on a dark one */
-    unsigned bar = *FBADDR(LCD_WIDTH / 2, BAR_H / 2);
-    files.bar_text = RGB_UNPACK_GREEN(bar) >= 0x80 ?
-                     dynamic_colors_resolve(LCD_BLACK) : LCD_WHITE;
-
-    open_viewport(&vp, 0, BAR_H, LCD_WIDTH, LCD_HEIGHT - BAR_H);
-    lcd_clear_viewport();
-    lcd_set_viewport(NULL);
+    look_open();
     for (int i = 0; i < 2; ++i)
         set_used(i, true);
-    dirty(0, LCD_HEIGHT);
+    files.redraw = true;
     fiiox5_usb_files_update();
 }
 
@@ -678,8 +614,7 @@ void fiiox5_usb_files_close(void)
     for (int i = 0; i < NUM_FONTS; ++i)
         if (files.font[i] >= 0)
             font_unload(files.font[i]);
-    lcd_set_viewport(NULL);
-    skin_backdrop_show(-1);
+    look_close();
 }
 
 /* Takes the cards back with the cable still in. Asks first if the computer
@@ -702,6 +637,7 @@ void fiiox5_usb_files_back(void)
         files.leaving = return_wanted = true;
         global_settings.usb_mode = USB_MODE_CHARGE;
         usb_set_mode(USB_MODE_CHARGE);
+        files.redraw = true; /* it may be the last one */
     }
     fiiox5_usb_files_update();
 }
@@ -717,7 +653,7 @@ static bool wait_for_computer(void)
 
     backlight_on();
     transition_begin(TRANSITION_FORWARD);
-    transition_below(BAR_H);
+    transition_below(LOOK_BAR_H);
     viewportmanager_theme_enable(SCREEN_MAIN, false, NULL);
     open_screen(true);
     transition_run();
@@ -752,7 +688,7 @@ static bool wait_for_computer(void)
     }
     fiiox5_usb_files_close();
     transition_begin(TRANSITION_BACK);
-    transition_below(BAR_H);
+    transition_below(LOOK_BAR_H);
     viewportmanager_theme_undo(SCREEN_MAIN, false);
     fiiox5_usb_files_return();
     return false;
