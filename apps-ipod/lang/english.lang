@@ -28930,3 +28930,20 @@
     fiiox5: "Written"
   </voice>
 </phrase>
+<phrase>
+  id: LANG_FIIOX5_FILES_TITLE
+  desc: title of the Files screen, FiiO X5
+  user: core
+  <source>
+    *: none
+    fiiox5: "USB Files"
+  </source>
+  <dest>
+    *: none
+    fiiox5: "USB Files"
+  </dest>
+  <voice>
+    *: none
+    fiiox5: "USB Files"
+  </voice>
+</phrase>
