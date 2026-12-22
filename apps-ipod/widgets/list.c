@@ -53,6 +53,9 @@
 #include "draw/viewport.h"
 #include "system/appevents.h"
 #include "skin/statusbar_skinned.h"
+#ifdef HAVE_LIST_ANIMATION
+#include "list_anim.h"
+#endif
 #include "skin/skin_albumart_color.h"
 #include "database/tagcache.h"
 #include "metadata/art_cache.h"
@@ -927,6 +930,20 @@ bool gui_synclist_do_button(struct gui_synclist * lists, int *actionptr)
 {
     int action = *actionptr;
     static bool pgleft_allow_cancel = false;
+#ifdef HAVE_LIST_ANIMATION
+    const int old_start = lists->start_item[SCREEN_MAIN];
+    const int old_selected = lists->selected_item;
+
+    if (action == ACTION_NONE || action == ACTION_UNKNOWN)
+        list_anim_finish(lists, false);
+    else if (action != ACTION_STD_PREV && action != ACTION_STD_PREVREPEAT &&
+             action != ACTION_STD_NEXT && action != ACTION_STD_NEXTREPEAT &&
+             action != ACTION_LISTTREE_PGUP && action != ACTION_LISTTREE_PGDOWN)
+        list_anim_finish(lists, true);
+#define draw_moved(l) list_anim_draw(l, old_start, old_selected)
+#else
+#define draw_moved(l) gui_synclist_draw(l)
+#endif
 
     /* A step count comes only with a wheel event. A button -- an accessory
      * remote's up and down -- carries none and moves one row. */
@@ -959,7 +976,7 @@ bool gui_synclist_do_button(struct gui_synclist * lists, int *actionptr)
         case ACTION_STD_PREV:
 
             gui_list_select_at_offset(lists, -next_item_modifier, allow_wrap);
-                gui_synclist_draw(lists);
+            draw_moved(lists);
             yield();
             *actionptr = ACTION_STD_PREV;
             return true;
@@ -969,7 +986,7 @@ bool gui_synclist_do_button(struct gui_synclist * lists, int *actionptr)
             /*Fallthrough*/
         case ACTION_STD_NEXT:
             gui_list_select_at_offset(lists, next_item_modifier, allow_wrap);
-                gui_synclist_draw(lists);
+            draw_moved(lists);
             yield();
             *actionptr = ACTION_STD_NEXT;
             return true;
@@ -1014,7 +1031,7 @@ bool gui_synclist_do_button(struct gui_synclist * lists, int *actionptr)
         {
             int screen = SCREEN_MAIN;
             gui_synclist_select_previous_page(lists, screen, false);
-            gui_synclist_draw(lists);
+            draw_moved(lists);
             yield();
             *actionptr = ACTION_STD_NEXT;
         }
@@ -1024,7 +1041,7 @@ bool gui_synclist_do_button(struct gui_synclist * lists, int *actionptr)
         {
             int screen = SCREEN_MAIN;
             gui_synclist_select_next_page(lists, screen, false);
-            gui_synclist_draw(lists);
+            draw_moved(lists);
             yield();
             *actionptr = ACTION_STD_PREV;
         }

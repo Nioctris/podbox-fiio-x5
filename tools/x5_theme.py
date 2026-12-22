@@ -126,3 +126,89 @@ edit("scrim_p.wps", volume + [
     ("%V(238,6,", "%V(318,6,"),
     ("%Vl(Paused,136,56,", "%Vl(Paused,176,110,"),
 ])
+
+# Everything a twelfth larger, with the fonts of x5_fonts.py: rows of 33 (52
+# with art), nine and six of them to a screen
+FONTS = [("24x24-icons", "26x26-icons"), ("18-noto-sans", "19-noto-sans"),
+         ("26-noto-sans-medium", "28-noto-sans-medium"),
+         ("22-noto-sans-medium", "24-noto-sans-medium"),
+         ("12-noto-sans", "13-noto-sans")]
+
+
+def fonts(name):
+    p = out / "wps" / name
+    p.write_text(re.sub(r"%Fl\((\d+),([\w-]+?)(-bold)?\.fnt\)", lambda m:
+                 f"%Fl({m[1]},{dict(FONTS)[m[2]]}{m[3] or ''}.fnt)", p.read_text()))
+
+
+for f in ("scrim.sbs", "scrim.wps", "scrim_p.wps"):
+    fonts(f)
+
+edit("scrim.sbs", [
+    ("%Lb(Rows,380,30,-,48)", "%Lb(Rows,380,33,-,52)"),
+    ("%Vl(ChromeG,10,8,280,20,3)", "%Vl(ChromeG,10,7,274,22,3)"),
+    ("%Vl(ChromeN,10,8,232,20,3)", "%Vl(ChromeN,10,7,226,22,3)"),
+    ("%Vl(Chrome,369,5,24,24,2)", "%Vl(Chrome,367,4,26,26,2)"),
+    ("%Vl(ChromeG,290,8,70,24,1)", "%Vl(ChromeG,286,7,76,24,1)"),
+    ("%Vl(ChromeN,242,8,118,24,1)", "%Vl(ChromeN,238,7,124,24,1)"),
+    ("%Vi(-,10,46,380,304,-)", "%Vi(-,10,49,380,297,-)"),
+    ("%Vi(notes,10,46,380,242,-)", "%Vi(notes,10,41,380,264,-)"),
+    ("%Vi(album,10,114,380,240,-)", "%Vi(album,10,119,380,231,-)"),
+    ("%Vi(shownotes,10,100,380,210,-)", "%Vi(shownotes,10,105,380,198,-)"),
+    ("%Vi(art,10,54,380,288,-)", "%Vi(art,10,42,380,312,-)"),
+    ("%dr(5,312,390,42,", "%dr(5,309,390,46,"),
+    ("%Vl(Notes,13,314,374,38,", "%Vl(Notes,13,311,374,42,"),
+    # rows
+    ("%Vl(Rows,2,3,24,24,2)", "%Vl(Rows,2,3,26,26,2)"),
+    ("%Vl(Rows,0,5,30,20,3)", "%Vl(Rows,0,6,32,22,3)"),
+    ("%Vl(Rows,36,0,3,30,-)", "%Vl(RowsBar,38,0,3,33,-)"),
+    ("%Vl(Rows,2,0,3,30,-)", "%Vl(RowsBar,2,0,3,33,-)"),
+    ("%dr(0,0,3,30,", "%dr(0,0,3,33,"),
+    ("%Vl(Rows,46,5,330,20,-)", "%Vl(Rows,50,6,326,22,-)"),
+    ("%Vl(Rows,46,5,299,20,-)", "%Vl(Rows,50,6,292,22,-)"),
+    ("%Vl(Rows,12,5,364,20,-)", "%Vl(Rows,12,6,364,22,-)"),
+    ("%Vl(Rows,12,5,333,20,-)", "%Vl(Rows,12,6,330,22,-)"),
+    ("%Vl(Rows,352,3,24,24,2)", "%Vl(Rows,350,3,26,26,2)"),
+    # rows with art
+    ("%Vl(Rows,10,12,24,24,2)", "%Vl(Rows,11,13,26,26,2)"),
+    ("%Vl(Rows,0,2,44,44,-)", "%Vl(Rows,0,2,48,48,-)"),
+    ("%Vl(Rows,50,0,3,48,-)", "%Vl(RowsBar,54,0,3,52,-)"),
+    ("%dr(0,0,3,48,", "%dr(0,0,3,52,"),
+    ("%Vl(Rows,60,14,310,20,-)", "%Vl(Rows,65,15,305,22,-)"),
+    ("%Vl(Rows,60,14,286,20,-)", "%Vl(Rows,65,15,280,22,-)"),
+    ("%Vl(Rows,352,12,24,24,2)", "%Vl(Rows,350,13,26,26,2)"),
+    # headers
+    ("%Vl(AlbumHead,74,46,313,20,3)", "%Vl(AlbumHead,74,44,313,21,3)"),
+    ("%Vl(AlbumHead,74,66,313,20,4)", "%Vl(AlbumHead,74,65,313,21,4)"),
+    ("%Vl(AlbumHead,74,86,313,20,4)", "%Vl(AlbumHead,74,86,313,21,4)"),
+    ("%Vl(ShowHead,68,49,319,20,3)", "%Vl(ShowHead,68,48,319,21,3)"),
+    ("%Vl(ShowHead,68,70,319,20,4)", "%Vl(ShowHead,68,70,319,21,4)"),
+    ("%Vl(Volume,8,6,384,24,2)", "%Vl(Volume,8,5,384,26,2)"),
+])
+p = out / "wps" / "scrim.sbs"
+s = p.read_text()
+s = re.sub(r"%Vl\((Quick[LTRB]),(\d+),(\d+),(24|136),(24|20),", lambda m:
+           "%%Vl(%s,%d,%d,%s," % (m[1], int(m[2]) + (0 if m[4] == "24" else 2),
+                                  int(m[3]) - 1,
+                                  "26,26" if m[4] == "24" else "134,22"), s)
+p.write_text(s)
+
+edit("scrim.wps", [
+    ("%dr(0,215,400,145,", "%dr(0,210,400,150,"),
+    ("%dr(0,243,400,117,", "%dr(0,241,400,119,"),
+    ("%Vl(Short,10,251,380,28,", "%Vl(Short,10,248,380,30,"),
+    ("%Vl(Tall,10,223,380,55,", "%Vl(Tall,10,217,380,61,"),
+    ("%Vl(Panel,10,280,380,20,", "%Vl(Panel,10,280,380,22,"),
+    ("%Vl(Panel,10,318,40,14,", "%Vl(Panel,10,318,46,15,"),
+    ("%Vl(Panel,340,318,50,14,", "%Vl(Panel,334,318,56,15,"),
+    ("%Vl(Chrome,2,2,76,24,4)", "%Vl(Chrome,2,2,80,26,4)"),
+    ("%Vl(Volume,8,6,384,24,4)", "%Vl(Volume,8,5,384,26,4)"),
+])
+edit("scrim_p.wps", [
+    ("%V(15,272,370,28,", "%V(15,271,370,28,"),
+    ("%V(15,300,370,20,", "%V(15,301,370,22,"),
+    ("%V(15,331,40,14,", "%V(12,331,46,15,"),
+    ("%V(345,331,40,14,", "%V(342,331,46,15,"),
+    ("%V(318,6,76,24,4)", "%V(316,5,80,26,4)"),
+    ("%Vl(Volume,8,6,384,24,4)", "%Vl(Volume,8,5,384,26,4)"),
+])

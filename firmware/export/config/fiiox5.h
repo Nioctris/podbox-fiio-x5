@@ -79,6 +79,7 @@
 #ifndef SIMULATOR
 /* The LCD driver slides screens itself and tells the time in frames */
 #define HAVE_LCD_SLIDE
+#define HAVE_LIST_ANIMATION
 
 #define CONFIG_CPU JZ4760B
 

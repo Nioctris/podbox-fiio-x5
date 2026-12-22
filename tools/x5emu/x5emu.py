@@ -34,6 +34,7 @@ w32=lambda a:struct.unpack('<I',u.mem_read(P(a),4))[0]
 regs={}; pins={}; log=[]; unknown={}
 tick=0; dma=None; pcm=0; pcmsum=0; stats={'rd':0,'wr':0,'upd':0,'slide':0}
 OSTB=0
+acc={}
 def rd(uc,off,size,base):
     a=base+off
     if 0x10010000<=a<0x10010600 and (a&0xff)==0:
@@ -46,12 +47,30 @@ def rd(uc,off,size,base):
     if a==0x10002000+0x40+0x28 or a==0x10002000+0x68: return int(time.time()*187500)&0xffff
     if a==0x13420000+0x10+0x20*AIC: return regs.get(a,0)
     if a==0x10003000: return regs.get(a,0)|0x80   # RTC: write ready
+    if a==0x10000030: return regs.get(a,0)|1<<6
     v=regs.get(a)
     if v is None: unknown[a]=unknown.get(a,0)+1; return 0
     return v
 def wr(uc,off,size,val,base):
     global dma
     a=base+off
+    if '--audio' in sys.argv and (a<0x10000100 or 0x10020000<=a<0x10021000 or 0x13420300<=a<0x13420400) and tick<3000:
+        seq.write('t%d %x=%x %s\n'%(tick,a,val,where(R(PC)).split()[1].split('+')[0]))
+    if '--audio' in sys.argv:
+        if 0x10010000<=a<0x10010600 and a&0xff in (0x14,0x18):
+            for (p,b),nm in PN.items():
+                if (a-0x10010000)>>8==p and val>>b&1: print('  t%d %s -> %d'%(tick,nm,a&0xff==0x14),where(R(PC)).split()[1])
+        if a in (0x10000030,0x10000060,0x10020030,0x10020000,0x10020004): print('  t%d reg %x = %x'%(tick,a,val))
+    if 0x10010000<=a<0x10010600 or 0x10001000<=a<0x10001040:
+        g=a&~15 if a>=0x10010000 else (4 if a&0x3f in (8,12) else a&0x3f)
+        ini=0xffffffff if a<0x10010000 else 0
+        if a>=0x10010000:
+            old=acc.get(g,(0,0)); m=val
+            if a&15==4: acc[g]=(old[0]|m,old[1]|m)
+            elif a&15==8: acc[g]=(old[0]&~m,old[1]|m)
+        else:
+            o=a&0x3f
+            if o in(8,12): old=acc.get(4,(0,0)); acc[4]=(old[0]|val if o==8 else old[0]&~val,old[1]|val)
     if a==0x10003000+0x3c: regs[a]=val|0x80000000; return
     regs[a]=val
 AIC=0
@@ -85,7 +104,10 @@ def rw(write):
     else: u.mem_write(P(buf),f.read(cnt*512)); stats['rd']+=cnt
     ret(0)
 WIDE='--wide' in sys.argv
-hook('sd_init',sdinit)
+if '--audio' in sys.argv:
+    hook('__sd_init_device' if '__sd_init_device' in sym else '__sd_init_device.isra.0',lambda:ret(0))
+else: hook('sd_init',sdinit)
+seq=open(out+'/seq.txt','w')
 hook('sd_read_sectors',lambda:rw(0)); hook('sd_write_sectors',lambda:rw(1))
 hook('sd_present',lambda:ret(R(A0)==0 or card2 is not None))
 def sdinfo():
@@ -149,7 +171,15 @@ def pstart():
     global dma; dma=[R(A0),R(A1)]; ret()
 def pstop():
     global dma; dma=None; ret()
-for f,g in (('sink_dma_init',lambda:ret()),('sink_dma_postinit',lambda:ret()),('sink_set_freq',lambda:ret())): hook(f,g)
+real='--audio' in sys.argv
+if not real:
+    for f in ('sink_dma_init','sink_dma_postinit','sink_set_freq'): hook(f,lambda:ret())
+else:
+    regs[0x10000030]=0x1000|1<<10; regs[0x10000010]=0x60098520
+    PN={(0,25):'LINE_MUTE',(1,12):'HP_MUTE',(5,5):'HP_POWER',(2,28):'ANALOG',(4,6):'ROUTE0',(5,9):'ROUTE1'}
+    def wreg(uc,a,sz,d): print('  t%d DAC reg %d = %02x'%(tick,R(A0)>>8,R(A1)&0xff),where(R(RA)).split()[1])
+    u.hook_add(UC_HOOK_CODE,wreg,None,sym['pcm1792_write_reg'],sym['pcm1792_write_reg'])
+if 0: pass
 # panics
 dead=[]
 def rdstr(a):
@@ -275,3 +305,6 @@ for a,t,nm in STK+[('%x'%sym['stackbegin'],'b','main')]:
     while f<len(d) and d[f]==0xdeadbeef: f+=1
     if f: res[nm]='%d of %d free'%(f*4,e-a)
 print('stacks',res)
+if real: print('AIC/DMA at the end',{hex(a):hex(regs.get(a,0)) for a in (0x10020000,0x10020004,0x10020010,0x10020030,0x10000030,0x10000060,0x10000020,0x10000028,D,D+4,D+8,D+0xc,D+0x10,D+0x14,0x13420300,0x13420310)})
+import json; json.dump({hex(a):v for a,v in regs.items()},open(out+'/regs.json','w')); json.dump({hex(k):v for k,v in axp.items()},open(out+'/axp.json','w'))
+json.dump({str(k):v for k,v in acc.items()},open(out+'/acc.json','w'))

@@ -52,4 +52,7 @@ bool lcd_slide_rect(int x, int y, int width, int height, int split,
                     const fb_data *left, int left_x,
                     const fb_data *right, int right_x);
 
+/* Counts the scans of the panel, 62 a second. Only with HAVE_LIST_ANIMATION. */
+unsigned int lcd_anim_clock(void);
+
 #endif /* LCD_SLIDE_H */

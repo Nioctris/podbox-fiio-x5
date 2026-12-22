@@ -33,6 +33,9 @@
 #include "skin/skin_display.h"
 #include "skin/skin_albumart_color.h"
 #include "system/appevents.h"
+#ifdef HAVE_LIST_ANIMATION
+#include "list_anim.h"
+#endif
 
 static struct listitem_viewport_cfg *listcfg[NB_SCREENS] = {NULL};
 static struct gui_synclist *current_list;
@@ -50,7 +53,7 @@ static struct gui_synclist *current_list;
  * and skinlist_set_cfg() retires the lines when that changes. A layout with
  * more viewports than slots reuses the last one, which is the old behaviour for
  * the overflow only. */
-#define SKINLIST_SEL_VPS 12
+#define SKINLIST_SEL_VPS 24
 static struct skin_viewport selected_vps[NB_SCREENS][SKINLIST_SEL_VPS];
 
 static void skinlist_stop_selected_scroll(enum screen_type screen)
@@ -406,6 +409,138 @@ bool skinlist_get_item(struct screen *display, struct gui_synclist *list, int x,
     return true;
 }
 
+#ifdef HAVE_LIST_ANIMATION
+/* Not a grid, and a row is a step of the list */
+bool skinlist_can_animate(struct gui_synclist *list)
+{
+    return skinlist_is_configured(SCREEN_MAIN, list)
+           && !listcfg[SCREEN_MAIN]->tile
+           && list->parent[SCREEN_MAIN]
+           && list->parent[SCREEN_MAIN]->width <= LCD_WIDTH;
+}
+#endif
+
+/* Render the viewports labelled `label` for the row current_drawing_line. */
+static void draw_row(struct screen *display, struct gui_wps *wps,
+                     const char *label, struct viewport *parent, int cur_line,
+                     int row_top, int *sel_slot)
+{
+    const int screen = display->screen_type;
+    struct skin_element* viewport;
+    struct skin_viewport* skin_viewport = NULL;
+
+    for (viewport = SKINOFFSETTOPTR(get_skin_buffer(wps->data), listcfg[screen]->data->tree);
+         viewport;
+         viewport = SKINOFFSETTOPTR(get_skin_buffer(wps->data), viewport->next))
+    {
+        int original_x, original_y, original_w, original_h;
+        skin_viewport = SKINOFFSETTOPTR(get_skin_buffer(wps->data), viewport->data);
+        char *viewport_label = NULL;
+        if (skin_viewport)
+            viewport_label = SKINOFFSETTOPTR(get_skin_buffer(wps->data), skin_viewport->label);
+        if (viewport->children == 0 || !viewport_label ||
+            (skin_viewport->label && strcmp(label, viewport_label))
+            )
+            continue;
+        if (is_selected)
+        {
+            struct skin_viewport *sel = &selected_vps[screen][*sel_slot];
+            if (*sel_slot < SKINLIST_SEL_VPS - 1)
+                (*sel_slot)++;
+            /* Retire last draw's line before reusing this slot, so it
+             * cannot animate against the geometry we are about to write. */
+            display->scroll_stop_viewport(&sel->vp);
+            memcpy(sel, skin_viewport, sizeof(struct skin_viewport));
+            skin_viewport = sel;
+        }
+        original_x = skin_viewport->vp.x;
+        original_y = skin_viewport->vp.y;
+        original_w = skin_viewport->vp.width;
+        original_h = skin_viewport->vp.height;
+        if (listcfg[screen]->tile)
+        {
+            int cols = (parent->width / listcfg[screen]->width);
+            current_column = (cur_line)%cols;
+            current_row = (cur_line)/cols;
+
+            skin_viewport->vp.x = parent->x + listcfg[screen]->width*current_column + original_x;
+            skin_viewport->vp.y = parent->y + listcfg[screen]->height*current_row + original_y;
+        }
+        else
+        {
+            current_column = 1;
+            current_row = cur_line;
+            skin_viewport->vp.x = parent->x + original_x;
+            skin_viewport->vp.y = parent->y + original_y + row_top;
+            /* row_top is where this row starts; each %Vl keeps its declared
+             * height and positions its elements within the row (e.g. a cover
+             * on the left and the name bar centred beside it), rather than
+             * stretching to fill a taller row. */
+        }
+        /* Clip to the parent: a pitch smaller than the %Vl extent moves
+         * the last row past it, and past the framebuffer when the %Vi
+         * reaches the bottom of the LCD. */
+        int room_w = parent->x + parent->width - skin_viewport->vp.x;
+        int room_h = parent->y + parent->height - skin_viewport->vp.y;
+        if (room_w <= 0 || room_h <= 0)
+        {
+            skin_viewport->vp.x = original_x;
+            skin_viewport->vp.y = original_y;
+            continue;
+        }
+        if (skin_viewport->vp.width > room_w)
+            skin_viewport->vp.width = room_w;
+        if (skin_viewport->vp.height > room_h)
+            skin_viewport->vp.height = room_h;
+        display->set_viewport(&skin_viewport->vp);
+        /* Dynamic colors: resolve from stored originals */
+        skin_viewport->vp.fg_pattern =
+            dynamic_colors_resolve(skin_viewport->dc_orig_fg);
+        skin_viewport->vp.bg_pattern =
+            dynamic_colors_resolve(skin_viewport->dc_orig_bg);
+        display->set_foreground(skin_viewport->vp.fg_pattern);
+        display->set_background(skin_viewport->vp.bg_pattern);
+        /* Set images to not to be displayed */
+        struct skin_token_list *imglist = SKINOFFSETTOPTR(get_skin_buffer(wps->data), wps->data->images);
+        while (imglist)
+        {
+            struct wps_token *token = SKINOFFSETTOPTR(get_skin_buffer(wps->data), imglist->token);
+            struct gui_img *img = NULL;
+            if (token)
+                img = SKINOFFSETTOPTR(get_skin_buffer(wps->data), token->value.data);
+            if (img)
+                img->display = -1;
+            imglist = SKINOFFSETTOPTR(get_skin_buffer(wps->data), imglist->next);
+        }
+        /* The child list holds skinoffset_t, not pointers. Reading it as
+         * struct skin_element** takes a pointer's worth of bytes per entry,
+         * which on a 64-bit host is twice the stride: the offset comes back
+         * with the next entry's bytes stuck on its top half, and rendering
+         * it lands far outside the buffer. Same declaration get_child()
+         * uses in skin_render.c. On the player the two widths coincide, so
+         * the fault only ever showed up in the simulator. */
+        OFFSETTYPE(struct skin_element*) *children =
+            SKINOFFSETTOPTR(get_skin_buffer(wps->data), viewport->children);
+        struct skin_element *first = children ?
+            SKINOFFSETTOPTR(get_skin_buffer(wps->data), children[0]) : NULL;
+        if (first)
+            skin_render_viewport(first, wps, skin_viewport,
+                                 SKIN_REFRESH_ALL);
+        wps_display_images(wps, &skin_viewport->vp);
+        /* force disableing scroll because it breaks later */
+        if (!is_selected)
+        {
+            /* skin_viewport points into the skin buffer here (the selected
+             * row works on a copy), so every field we moved must go back */
+            display->scroll_stop_viewport(&skin_viewport->vp);
+            skin_viewport->vp.x = original_x;
+            skin_viewport->vp.y = original_y;
+            skin_viewport->vp.width = original_w;
+            skin_viewport->vp.height = original_h;
+        }
+    }
+}
+
 bool skinlist_draw(struct screen *display, struct gui_synclist *list)
 {
     int cur_line, display_lines;
@@ -478,135 +613,75 @@ bool skinlist_draw(struct screen *display, struct gui_synclist *list)
     if (row_height > listcfg[screen]->height && list->nb_items > 0)
         row_top = (parent->height % row_height) / 2;
 
+    int selected_line = -1, selected_top = 0;
+    /* Nth matching %Vl takes the Nth slot, so a viewport keeps the same
+     * address from one draw to the next and its scrolling line with it. */
+    int sel_slot = 0;
+#ifdef HAVE_LIST_ANIMATION
+    const int rows_top = row_top;
+    const bool animate = screen == SCREEN_MAIN && skinlist_can_animate(list)
+                         && !gui_synclist_flush_inhibited();
+    if (animate)
+        list_anim_background(parent);
+#endif
+
     for (cur_line = 0; cur_line < display_lines; cur_line++)
     {
-        struct skin_element* viewport;
-        struct skin_viewport* skin_viewport = NULL;
         if (list_start_item+cur_line+1 > list->nb_items)
             break;
         current_drawing_line = list_start_item+cur_line;
         is_selected = list_start_item+cur_line == list->selected_item;
-        /* Nth matching %Vl takes the Nth slot, so a viewport keeps the same
-         * address from one draw to the next and its scrolling line with it. */
-        int sel_slot = 0;
-
-        for (viewport = SKINOFFSETTOPTR(get_skin_buffer(wps.data), listcfg[screen]->data->tree);
-             viewport;
-             viewport = SKINOFFSETTOPTR(get_skin_buffer(wps.data), viewport->next))
+        if (is_selected)
         {
-            int original_x, original_y, original_w, original_h;
-            skin_viewport = SKINOFFSETTOPTR(get_skin_buffer(wps.data), viewport->data);
-            char *viewport_label = NULL;
-            if (skin_viewport)
-                viewport_label = SKINOFFSETTOPTR(get_skin_buffer(wps.data), skin_viewport->label);
-            if (viewport->children == 0 || !viewport_label ||
-                (skin_viewport->label && strcmp(label, viewport_label))
-                )
-                continue;
-            if (is_selected)
-            {
-                struct skin_viewport *sel = &selected_vps[screen][sel_slot];
-                if (sel_slot < SKINLIST_SEL_VPS - 1)
-                    sel_slot++;
-                /* Retire last draw's line before reusing this slot, so it
-                 * cannot animate against the geometry we are about to write. */
-                display->scroll_stop_viewport(&sel->vp);
-                memcpy(sel, skin_viewport, sizeof(struct skin_viewport));
-                skin_viewport = sel;
-            }
-            original_x = skin_viewport->vp.x;
-            original_y = skin_viewport->vp.y;
-            original_w = skin_viewport->vp.width;
-            original_h = skin_viewport->vp.height;
-            if (listcfg[screen]->tile)
-            {
-                int cols = (parent->width / listcfg[screen]->width);
-                current_column = (cur_line)%cols;
-                current_row = (cur_line)/cols;
-
-                skin_viewport->vp.x = parent->x + listcfg[screen]->width*current_column + original_x;
-                skin_viewport->vp.y = parent->y + listcfg[screen]->height*current_row + original_y;
-            }
-            else
-            {
-                current_column = 1;
-                current_row = cur_line;
-                skin_viewport->vp.x = parent->x + original_x;
-                skin_viewport->vp.y = parent->y + original_y + row_top;
-                /* row_top is where this row starts; each %Vl keeps its declared
-                 * height and positions its elements within the row (e.g. a cover
-                 * on the left and the name bar centred beside it), rather than
-                 * stretching to fill a taller row. */
-            }
-            /* Clip to the parent: a pitch smaller than the %Vl extent moves
-             * the last row past it, and past the framebuffer when the %Vi
-             * reaches the bottom of the LCD. */
-            int room_w = parent->x + parent->width - skin_viewport->vp.x;
-            int room_h = parent->y + parent->height - skin_viewport->vp.y;
-            if (room_w <= 0 || room_h <= 0)
-            {
-                skin_viewport->vp.x = original_x;
-                skin_viewport->vp.y = original_y;
-                continue;
-            }
-            if (skin_viewport->vp.width > room_w)
-                skin_viewport->vp.width = room_w;
-            if (skin_viewport->vp.height > room_h)
-                skin_viewport->vp.height = room_h;
-            display->set_viewport(&skin_viewport->vp);
-            /* Dynamic colors: resolve from stored originals */
-            skin_viewport->vp.fg_pattern =
-                dynamic_colors_resolve(skin_viewport->dc_orig_fg);
-            skin_viewport->vp.bg_pattern =
-                dynamic_colors_resolve(skin_viewport->dc_orig_bg);
-            display->set_foreground(skin_viewport->vp.fg_pattern);
-            display->set_background(skin_viewport->vp.bg_pattern);
-            /* Set images to not to be displayed */
-            struct skin_token_list *imglist = SKINOFFSETTOPTR(get_skin_buffer(wps.data), wps.data->images);
-            while (imglist)
-            {
-                struct wps_token *token = SKINOFFSETTOPTR(get_skin_buffer(wps.data), imglist->token);
-                struct gui_img *img = NULL;
-                if (token)
-                    img = SKINOFFSETTOPTR(get_skin_buffer(wps.data), token->value.data);
-                if (img)
-                    img->display = -1;
-                imglist = SKINOFFSETTOPTR(get_skin_buffer(wps.data), imglist->next);
-            }
-            /* The child list holds skinoffset_t, not pointers. Reading it as
-             * struct skin_element** takes a pointer's worth of bytes per entry,
-             * which on a 64-bit host is twice the stride: the offset comes back
-             * with the next entry's bytes stuck on its top half, and rendering
-             * it lands far outside the buffer. Same declaration get_child()
-             * uses in skin_render.c. On the player the two widths coincide, so
-             * the fault only ever showed up in the simulator. */
-            OFFSETTYPE(struct skin_element*) *children =
-                SKINOFFSETTOPTR(get_skin_buffer(wps.data), viewport->children);
-            struct skin_element *first = children ?
-                SKINOFFSETTOPTR(get_skin_buffer(wps.data), children[0]) : NULL;
-            if (first)
-                skin_render_viewport(first, &wps, skin_viewport,
-                                     SKIN_REFRESH_ALL);
-            wps_display_images(&wps, &skin_viewport->vp);
-            /* force disableing scroll because it breaks later */
-            if (!is_selected)
-            {
-                /* skin_viewport points into the skin buffer here (the selected
-                 * row works on a copy), so every field we moved must go back */
-                display->scroll_stop_viewport(&skin_viewport->vp);
-                skin_viewport->vp.x = original_x;
-                skin_viewport->vp.y = original_y;
-                skin_viewport->vp.width = original_w;
-                skin_viewport->vp.height = original_h;
-            }
+            /* Last, see below */
+            selected_line = cur_line;
+            selected_top = row_top;
         }
+        else
+            draw_row(display, &wps, label, parent, cur_line, row_top, NULL);
         row_top += row_height;
+    }
+
+    /* The selected row after the others: the skin's variables are then its own
+     * for the selection bar, which a skin can have apart from the rows, for
+     * them to move without it. */
+    if (selected_line >= 0)
+    {
+        current_drawing_line = list->selected_item;
+        is_selected = true;
+        draw_row(display, &wps, label, parent, selected_line, selected_top,
+                 &sel_slot);
+    }
+#ifdef HAVE_LIST_ANIMATION
+    if (animate)
+        list_anim_rows(list, rows_top, row_height, display_lines);
+#endif
+    if (selected_line >= 0)
+    {
+        char bar_label[32];
+
+        snprintf(bar_label, sizeof(bar_label), "%sBar", label);
+#ifdef HAVE_LIST_ANIMATION
+        if (animate)
+            list_anim_clear_row(selected_top);
+#endif
+        draw_row(display, &wps, bar_label, parent, selected_line, selected_top,
+                 &sel_slot);
+#ifdef HAVE_LIST_ANIMATION
+        if (animate)
+            list_anim_bar(selected_top);
+#endif
     }
     current_column = -1;
     current_row = -1;
     parent->fg_pattern = dc_saved_fg;
     parent->bg_pattern = dc_saved_bg;
     display->set_viewport(parent);
+#ifdef HAVE_LIST_ANIMATION
+    if (animate && list_anim_moving())
+        ; /* list_anim.c sends it */
+    else
+#endif
     if (!gui_synclist_flush_inhibited())
         list_flush(display, parent);
     /* A custom scrollbar is drawn by the skin, and nothing else tells the skin

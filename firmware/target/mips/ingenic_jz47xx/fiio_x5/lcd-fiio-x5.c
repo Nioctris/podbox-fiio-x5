@@ -989,7 +989,7 @@ void LCD_FRAME_MARK_HANDLER(void)
 }
 
 #define LCD_ANIM_HZ 62
-static unsigned int lcd_anim_clock(void)
+unsigned int lcd_anim_clock(void)
 {
     return lcd_sync && lcd_bus == LCD_BUS_DMA ? lcd_sync_marks :
            (unsigned long)current_tick * LCD_ANIM_HZ / HZ;

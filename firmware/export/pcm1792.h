@@ -30,7 +30,12 @@
 #define PCM1792_VOLUME_MAX 0
 
 #define AUDIOHW_CAPS (FILTER_ROLL_OFF_CAP)
+#ifdef FIIO_X5
+/* 0 dB is the full output: too loud to begin with */
+AUDIOHW_SETTING(VOLUME, "dB", 0, 1, PCM1792_VOLUME_MIN/10, PCM1792_VOLUME_MAX/10, -25)
+#else
 AUDIOHW_SETTING(VOLUME, "dB", 0, 1, PCM1792_VOLUME_MIN/10, PCM1792_VOLUME_MAX/10, 0)
+#endif
 AUDIOHW_SETTING(FILTER_ROLL_OFF, "", 0, 1, 0, 1, 0)
 
 #define PCM1792_REG(x) (((x)&0x1f)<<8)
