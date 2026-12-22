@@ -2014,6 +2014,13 @@ const struct settings_list settings[] = {
                    "dynamic colors background", "auto,light,dark", NULL, 3,
                    ID2P(LANG_AUTO), ID2P(LANG_DYNAMIC_COLORS_LIGHT),
                    ID2P(LANG_DYNAMIC_COLORS_DARK)),
+    /* The user's own choice, so loading a theme leaves it alone. */
+    CHOICE_SETTING(F_TEMPVAR, default_background,
+                   LANG_DEFAULT_BACKGROUND, BACKGROUND_OCEAN,
+                   "default background",
+                   "black,last album,ocean,dusk,sunset,forest,amber,graphite",
+                   NULL, 8, "Black", "Last Album", "Ocean", "Dusk", "Sunset",
+                   "Forest", "Amber", "Graphite"),
     /* Re-buffers the artwork on change, so the now-playing screen switches
      * picture without waiting for the next track. Dynamic colours need no
      * part in this: they are extracted from whatever bitmap was buffered. */

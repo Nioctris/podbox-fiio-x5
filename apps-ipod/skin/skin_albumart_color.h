@@ -75,6 +75,16 @@ void skin_albumart_art_opened(int handle);
  * a resume point, a remembered folder, or a thumbnail cached for it. */
 void dynamic_colors_seed_resume(void);
 
+/* The art handle a %Cd draws from: the slot's own, or while there is no art and
+ * a gradient stands in for it (default_background), SKIN_ART_BACKGROUND for art
+ * that covers the screen. Negative: nothing to draw. */
+#define SKIN_ART_BACKGROUND 0x7fffffff
+int skin_albumart_handle(const struct skin_albumart *aa);
+
+/* Draws that gradient over the current viewport of the given size */
+struct screen;
+void skin_draw_background(struct screen *display, int width, int height);
+
 /* Re-save theme default colors (call after theme .cfg is applied) */
 void dynamic_colors_save_theme(void);
 

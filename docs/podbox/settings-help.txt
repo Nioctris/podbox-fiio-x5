@@ -1118,6 +1118,14 @@ the artwork has most of; Light and Dark always take the lighter or the darker.
 Light keeps a light theme light whatever is playing; the text is then the
 darker colour, which may be harder to read where a skin draws it over the art.
 
+[default background]
+What a theme with Dynamic Colors shows behind the screens while there is no
+artwork: before the first song, after playback stops, and for songs without a
+cover. Each gradient brings its own colours for the text and the bar.
+
+Last Album makes a gradient from the colours of the album played last. Black is
+the theme's own plain background.
+
 [dialog colours]
 How the confirmation and message boxes are coloured.
 

@@ -198,6 +198,21 @@ enum
     DYNAMIC_BG_DARK
 };
 
+/* default_background: what takes the place of the artwork behind the screens
+ * while there is none. The values from BACKGROUND_OCEAN on are gradients with a
+ * palette of their own, in skin_albumart_color.c. */
+enum
+{
+    BACKGROUND_BLACK = 0,
+    BACKGROUND_LAST_ALBUM,
+    BACKGROUND_OCEAN,
+    BACKGROUND_DUSK,
+    BACKGROUND_SUNSET,
+    BACKGROUND_FOREST,
+    BACKGROUND_AMBER,
+    BACKGROUND_GRAPHITE
+};
+
 enum
 {
     BROWSER_DEFAULT_FILES = 0,
@@ -734,6 +749,7 @@ struct user_settings
     unsigned char colors_file[MAX_FILENAME+1];
     bool dynamic_colors; /* auto-color from album art */
     int  dynamic_colors_background; /* DYNAMIC_BG_*: which of the pair it is */
+    int  default_background; /* BACKGROUND_*: without artwork */
 
     /* Filters applied to cached artwork as the carousel and the database
      * browser read it, one slot each, run in order. A theme-wide property

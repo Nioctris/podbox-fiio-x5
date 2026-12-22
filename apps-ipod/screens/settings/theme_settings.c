@@ -507,6 +507,8 @@ MENUITEM_SETTING(screen_transitions, &global_settings.screen_transitions,
 MENUITEM_SETTING(dynamic_colors, &global_settings.dynamic_colors, NULL);
 MENUITEM_SETTING(dynamic_colors_background,
                  &global_settings.dynamic_colors_background, NULL);
+MENUITEM_SETTING(default_background, &global_settings.default_background,
+                 NULL);
 
 /* Art beside the rows in the database browser. Both come from the shared
  * thumbnail cache, so turning them off only stops them being drawn. They are
@@ -555,6 +557,7 @@ MAKE_MENU(skins_menu, ID2P(LANG_SKINS), NULL, Icon_Wps,
 MAKE_MENU(colours_menu, ID2P(LANG_COLORS_MENU), NULL, Icon_Display_menu,
             &dynamic_colors,
             &dynamic_colors_background,
+            &default_background,
             &set_fg_col,
             &set_bg_col,
             &lss_settings,

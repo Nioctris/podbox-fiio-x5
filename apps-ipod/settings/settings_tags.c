@@ -254,6 +254,7 @@ static const struct tag_row tag_rows[] = {
 { "wps art source",      TAG_ARTWORK|TAG_APPEARANCE,             "cover art artist photo" },
 { "dynamic colors",      TAG_APPEARANCE|TAG_ARTWORK,             "dynamic colours album" },
 { "dynamic colors background", TAG_APPEARANCE|TAG_ARTWORK,       "dynamic colours light dark" },
+{ "default background",  TAG_APPEARANCE|TAG_ARTWORK,             "gradient wallpaper dynamic colours no cover" },
 
 /* --- the carousel -------------------------------------------------------- */
 { "album covers on select",       TAG_LIBRARY|TAG_APPEARANCE,    "carousel cover flow" },

@@ -28947,3 +28947,20 @@
     fiiox5: "USB Files"
   </voice>
 </phrase>
+<phrase>
+  id: LANG_DEFAULT_BACKGROUND
+  desc: in Colours settings: the gradient behind the screens without album art
+  user: core
+  <source>
+    *: none
+    lcd_color: "Default Background"
+  </source>
+  <dest>
+    *: none
+    lcd_color: "Default Background"
+  </dest>
+  <voice>
+    *: none
+    lcd_color: "Default Background"
+  </voice>
+</phrase>

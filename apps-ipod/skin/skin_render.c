@@ -794,7 +794,7 @@ static bool do_non_text_tags(struct gui_wps *gwps, struct skin_draw_info *info,
                 struct skin_albumart *aa = cd_albumart(data, ad);
                 if (aa)
                 {
-                    aa->draw_handle = playback_current_aa_hid(aa->slot);
+                    aa->draw_handle = skin_albumart_handle(aa);
                     aa->draw_win = PTRTOSKINOFFSET(skin_buffer, ad);
                 }
             }
@@ -1138,7 +1138,7 @@ static void do_tags_in_hidden_conditional(struct skin_element* branch,
                     /* Clear the same rectangle this %Cd would have drawn */
                     aa->draw_win = PTRTOSKINOFFSET(skin_buffer, ad);
                     draw_album_art(gwps, aa,
-                                   playback_current_aa_hid(aa->slot), true);
+                                   skin_albumart_handle(aa), true);
                     info->drew = true;
                 }
             }

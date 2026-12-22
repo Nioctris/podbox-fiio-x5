@@ -153,6 +153,50 @@ struct dynamic_colors_cache {
 };
 
 static struct dynamic_colors_cache cache;
+
+/* The colours found in some art */
+struct found_palette
+{
+    unsigned int accent;
+    unsigned int dominant;
+    unsigned int vivid;
+    bool has_vivid;
+};
+static struct found_palette album;   /* the last album's, whatever is shown */
+static bool album_valid;
+
+/* What stands in for the art: a BACKGROUND_* value, or BACKGROUND_ART while
+ * there is art, or may be soon */
+#define BACKGROUND_ART (-1)
+static int background_shown = BACKGROUND_ART;
+
+/* The gradients, each from the top left to the bottom right, dark enough all
+ * over for white text, and the palette that goes with it */
+static const struct background
+{
+    unsigned char stops[3][3];
+    unsigned char accent[3], vivid[3];
+} backgrounds[] =
+{
+    [BACKGROUND_OCEAN - BACKGROUND_OCEAN] =
+        { { { 28, 92, 142 }, { 18, 62, 108 }, { 8, 26, 56 } },
+          { 176, 212, 244 }, { 74, 160, 232 } },
+    [BACKGROUND_DUSK - BACKGROUND_OCEAN] =
+        { { { 122, 62, 146 }, { 74, 44, 122 }, { 24, 20, 64 } },
+          { 224, 200, 246 }, { 184, 120, 236 } },
+    [BACKGROUND_SUNSET - BACKGROUND_OCEAN] =
+        { { { 172, 76, 58 }, { 124, 46, 80 }, { 42, 18, 58 } },
+          { 250, 206, 176 }, { 244, 134, 86 } },
+    [BACKGROUND_FOREST - BACKGROUND_OCEAN] =
+        { { { 44, 110, 78 }, { 26, 76, 68 }, { 8, 32, 36 } },
+          { 186, 230, 204 }, { 84, 196, 140 } },
+    [BACKGROUND_AMBER - BACKGROUND_OCEAN] =
+        { { { 140, 94, 32 }, { 94, 60, 24 }, { 34, 20, 8 } },
+          { 246, 220, 168 }, { 228, 168, 66 } },
+    [BACKGROUND_GRAPHITE - BACKGROUND_OCEAN] =
+        { { { 78, 84, 94 }, { 50, 54, 62 }, { 18, 20, 24 } },
+          { 210, 214, 220 }, { 164, 174, 190 } },
+};
 static volatile bool needs_extraction;
 /* The palette is still the one seeded from the resume point at boot: no track
  * has changed and no theme loaded since */
@@ -251,7 +295,11 @@ static void apply_colors(unsigned int new_accent, unsigned int new_dominant,
     /* The theme's own pair belongs to no album, so there is nothing for the
      * next boot to seed from. */
     if (to_defaults)
+    {
         global_status.resume_art_hash = 0;
+        album_valid = false;
+        background_shown = BACKGROUND_ART;
+    }
     forget_transforms();
 }
 
@@ -295,6 +343,8 @@ static void apply_oriented(void)
     }
 
     cache.orientation = orientation;
+    cache.vivid = album.vivid;
+    cache.has_vivid = album.has_vivid;
     apply_colors(accent, dominant, false);
 }
 
@@ -654,13 +704,6 @@ static bool pick_vivid(const fb_data *pixels, int total_pixels, int stride,
 }
 
 /* A palette as extracted, before anything is applied. */
-struct found_palette {
-    unsigned int accent;
-    unsigned int dominant;
-    unsigned int vivid;
-    bool has_vivid;
-};
-
 static bool compute_palette(const struct bitmap *bmp, struct found_palette *out)
 {
     if (!bmp->data || bmp->width <= 0 || bmp->height <= 0)
@@ -868,11 +911,13 @@ static bool compute_palette(const struct bitmap *bmp, struct found_palette *out)
 
 static void apply_found(const struct found_palette *p)
 {
+    album = *p;
+    album_valid = true;
     cache.found_accent = p->accent;
     cache.found_dominant = p->dominant;
-    cache.vivid = p->vivid;
-    cache.has_vivid = p->has_vivid;
-    apply_oriented();
+    /* A gradient keeps its own colours until the art itself is there. */
+    if (background_shown < BACKGROUND_OCEAN)
+        apply_oriented();
 }
 
 static void extract_colors(const struct bitmap *bmp)
@@ -1165,7 +1210,7 @@ static bool palette_from_cache(void)
      * track of the same album would otherwise spin it up for nothing. */
     for (i = 0; i < n; i++)
     {
-        if (cache.valid && cand[i] != 0 &&
+        if (album_valid && cand[i] != 0 &&
             cand[i] == global_status.resume_art_hash)
             return true;
         if (palette_from_folder(cand[i], dim))
@@ -1588,21 +1633,15 @@ void dynamic_colors_save_theme(void)
     palette_seeded = false;
     /* Invalidate cached colors — they were for the old theme */
     cache.valid = false;
+    album_valid = false;
+    background_shown = BACKGROUND_ART;
     cache.needs_screen_clear = false;
     needs_extraction = true;
     forget_transforms();
 }
 
-void dynamic_colors_check_extraction(int aa_slot)
+static void check_palette(int aa_slot)
 {
-    /* Remember valid AA slots from skin_render calls so list_draw
-     * can trigger extraction with aa_slot = -1 (use last known) */
-    static int last_aa_slot = -1;
-    if (aa_slot >= 0)
-        last_aa_slot = aa_slot;
-    else
-        aa_slot = last_aa_slot;
-
     /* Stopping playback deliberately does not put the theme's colours back.
      * The palette outlives the track it came from, and is replaced only by
      * another one: a new track's art, a track that has none (the timeout
@@ -1629,7 +1668,7 @@ void dynamic_colors_check_extraction(int aa_slot)
 
     /* Dynamic Colors Background changed: turn the pair already found, which
      * needs no art and so works while stopped too. */
-    if (enabled && cache.valid &&
+    if (enabled && cache.valid && background_shown < BACKGROUND_OCEAN &&
         cache.orientation != global_settings.dynamic_colors_background)
         apply_oriented();
 
@@ -1686,11 +1725,145 @@ void dynamic_colors_check_extraction(int aa_slot)
         if (elapsed > NO_ART_TIMEOUT)
         {
             /* No art for this track — fade to defaults */
-            if (cache.valid)
+            if (album_valid)
                 apply_colors(cache.theme_fg, cache.theme_bg, true);
             needs_extraction = false;
         }
         /* else: keep trying on next render */
+    }
+}
+
+/* Put a gradient in the place of the art, with its palette, once there is
+ * none; and the album's palette back when there is. */
+static void check_background(int aa_slot)
+{
+    int want = global_settings.default_background;
+
+    if (!global_settings.dynamic_colors || aa_slot < 0)
+    {
+        background_shown = BACKGROUND_ART;
+        return;
+    }
+    if (playback_current_aa_hid(aa_slot) >= 0)
+        want = BACKGROUND_ART;
+    else if ((audio_status() & AUDIO_STATUS_PLAY) &&
+             current_tick - cache.track_change_tick <= NO_ART_TIMEOUT)
+        return;         /* it may be on its way: nothing flashes up between */
+    else if (want == BACKGROUND_LAST_ALBUM && !album_valid)
+        want = BACKGROUND_OCEAN;
+
+    if (want == background_shown)
+        return;
+
+    bool had_palette = background_shown >= BACKGROUND_OCEAN;
+    background_shown = want;
+    if (want >= BACKGROUND_OCEAN)
+    {
+        const struct background *b = &backgrounds[want - BACKGROUND_OCEAN];
+
+        cache.vivid = LCD_RGBPACK(b->vivid[0], b->vivid[1], b->vivid[2]);
+        cache.has_vivid = true;
+        apply_colors(LCD_RGBPACK(b->accent[0], b->accent[1], b->accent[2]),
+                     LCD_RGBPACK(b->stops[1][0], b->stops[1][1],
+                                 b->stops[1][2]), false);
+    }
+    else if (had_palette && album_valid)
+        apply_oriented();
+    else if (had_palette)
+    {
+        /* Not as "to defaults", which would forget the resume point's art */
+        apply_colors(cache.theme_fg, cache.theme_bg, false);
+        cache.valid = false;
+    }
+    else
+    {
+        /* The colours stay, only what is behind them changes */
+        bool valid = cache.valid;
+
+        apply_colors(cache.accent, cache.dominant, false);
+        cache.valid = valid;
+    }
+}
+
+void dynamic_colors_check_extraction(int aa_slot)
+{
+    /* Remember valid AA slots from skin_render calls so list_draw
+     * can trigger extraction with aa_slot = -1 (use last known) */
+    static int last_aa_slot = -1;
+    if (aa_slot >= 0)
+        last_aa_slot = aa_slot;
+    else
+        aa_slot = last_aa_slot;
+
+    check_palette(aa_slot);
+    check_background(aa_slot);
+}
+
+int skin_albumart_handle(const struct skin_albumart *aa)
+{
+    int handle = playback_current_aa_hid(aa->slot);
+
+    if (handle < 0 && background_shown > BACKGROUND_BLACK &&
+        aa->width >= LCD_WIDTH && aa->height >= LCD_HEIGHT)
+        return SKIN_ART_BACKGROUND;
+    return handle;
+}
+
+/* The three stops, the second in the middle, along a line steeper than the
+ * diagonal. Dithered: the colours change by less than a level per step. */
+void skin_draw_background(struct screen *display, int width, int height)
+{
+    static const unsigned char bayer[4][4] =
+        { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
+    static fb_data line[LCD_WIDTH];
+    int stops[3][3];
+    int length;
+
+    width = MIN(width, LCD_WIDTH);
+    if (background_shown >= BACKGROUND_OCEAN)
+    {
+        for (int i = 0; i < 9; i++)
+            stops[i / 3][i % 3] =
+                backgrounds[background_shown - BACKGROUND_OCEAN]
+                    .stops[i / 3][i % 3];
+    }
+    else
+    {
+        unsigned int from[3];
+        unsigned int dominant, vivid;
+
+        if (!dynamic_colors_roles(&dominant, &vivid))
+            return;
+        from[0] = color_tone_bound(vivid, 40, -1);
+        from[1] = color_tone_bound(dominant, 26, -1);
+        from[2] = color_tone_bound(dominant, 10, -1);
+        for (int i = 0; i < 3; i++)
+        {
+            stops[i][0] = RGB_UNPACK_RED(from[i]);
+            stops[i][1] = RGB_UNPACK_GREEN(from[i]);
+            stops[i][2] = RGB_UNPACK_BLUE(from[i]);
+        }
+    }
+
+    length = (width + 2 * height) / 2;
+    for (int y = 0; y < height; y++)
+    {
+        for (int x = 0; x < width; x++)
+        {
+            int at = x + 2 * y;
+            const int (*s)[3] = (const int (*)[3])&stops[at >= length];
+            int part = (at >= length ? at - length : at) * 256 / length;
+            int d = bayer[y & 3][x & 3];
+            /* Up to one level of the display more: 8 of 255, 4 for green */
+            int r = s[0][0] + (((s[1][0] - s[0][0]) * part + d * 128) >> 8);
+            int g = s[0][1] + (((s[1][1] - s[0][1]) * part + d * 64) >> 8);
+            int b = s[0][2] + (((s[1][2] - s[0][2]) * part + d * 128) >> 8);
+
+            line[x] = FB_RGBPACK(r, g, b);
+        }
+        display->bitmap_part(line, 0, 0,
+                             STRIDE(display->screen_type, width, 1),
+                             0, y, width, 1);
     }
 }
 

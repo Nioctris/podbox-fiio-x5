@@ -1004,6 +1004,17 @@ void draw_album_art(struct gui_wps *gwps, struct skin_albumart *aa,
     if (!gwps || !gwps->data || !gwps->display || handle_id < 0 || !aa)
         return;
 
+    if (handle_id == SKIN_ART_BACKGROUND)
+    {
+        struct viewport *vp = *gwps->display->current_viewport;
+
+        if (clear)
+            gwps->display->clear_viewport();
+        else
+            skin_draw_background(gwps->display, vp->width, vp->height);
+        return;
+    }
+
     struct wps_data *data = gwps->data;
 
     /* A blurring chain has already rendered this track's art into the skin's
