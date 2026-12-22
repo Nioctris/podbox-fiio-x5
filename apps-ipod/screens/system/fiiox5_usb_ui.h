@@ -8,6 +8,7 @@ bool fiiox5_usb_mode_screen(void);
 /* The Files screen, for usb_screen.c */
 void fiiox5_usb_files_open(void);
 void fiiox5_usb_files_update(void);
+int fiiox5_usb_files_pace(void); /* ticks to the next update */
 void fiiox5_usb_files_back(void);
 void fiiox5_usb_files_close(void);
 /* The mode to go back to afterwards, and going there */

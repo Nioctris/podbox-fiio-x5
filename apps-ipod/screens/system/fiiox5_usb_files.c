@@ -50,7 +50,9 @@
 #define WRITE_PENDING (10 * HZ) /* a computer may still hold data back */
 #define ASK_TIME      (5 * HZ)
 #define WAIT_TIME     (6 * HZ) /* for a computer, once Files is chosen */
-#define AMOUNT_TIME   (HZ / 2)
+#define FRAME_TIME    (HZ / 25) /* while a number or a panel moves */
+#define IDLE_TIME     (HZ / 10)
+#define SPEED_SAMPLES 10        /* one each HZ / 10: the speed is of 1 s */
 
 #define BAR_H        35
 #define PANEL_X      12
@@ -59,7 +61,6 @@
 #define PANEL_Y(n)   (132 + (n) * (PANEL_H + 8))
 #define PANEL_RADIUS 10
 #define PANEL_BLEND  3  /* of LCD_BLEND_OPAQUE, as the theme's */
-#define USED_BLEND   4  /* over it, for the part of the card in use */
 #define BAR_BLEND    12
 #define MARK_X       (PANEL_X + 12)
 #define MARK_H       26
@@ -104,7 +105,7 @@ static struct
     int font[NUM_FONTS];
     char text[NUM_FIELDS][64];
     unsigned colour[NUM_FIELDS];
-    unsigned bar_text, bright, soft, dim, mark;
+    unsigned bar_text, bright, soft, dim;
     bool own_bar;            /* the theme has no background to take it from */
     bool present[2];
     unsigned long size_kb[2];
@@ -112,13 +113,21 @@ static struct
     uint32_t free[2];        /* clusters */
     int used_width[2];       /* of the panel, in pixels */
     int marked;              /* the card with the mark, -1: none */
-    uint32_t last_kb;
-    unsigned long speed;     /* KB/s over the last second */
-    long next_speed, next_amount, ask_until;
+    uint32_t samples[SPEED_SAMPLES]; /* KB in all, the oldest at next_sample */
+    int next_sample;
+    uint32_t speed;          /* KB/s */
+    uint32_t shown_speed, shown_read, shown_written; /* on their way there */
+    bool moving;
+    long sample_tick, frame_tick, ask_until;
     bool asking, leaving;
     bool waiting;            /* no computer yet: the cards are the player's */
     int dirty_top, dirty_bottom;
 } files;
+
+/* In KB, on its way to what is in use. Outside, as the screen is opened anew
+ * when the computer comes and goes on from there. */
+static uint32_t shown_used[2];
+static bool shown_used_valid;
 
 static int return_mode = USB_MODE_CHARGE;
 static bool return_wanted;
@@ -159,23 +168,75 @@ static void open_viewport(struct viewport *vp, int x, int y, int width,
     lcd_set_viewport(vp);
 }
 
-/* The part of a card's panel that is inside the viewport, to a given width.
- * White, not the album's colour as in the theme: that is hard to see on art of
- * the same colour. The theme keeps the art dark enough for it. */
-static void blend_panel(struct viewport *vp, int card, int width, int blend)
+/* The columns x to end of a card's panel, as far as the viewport has them */
+static void blend_panel(struct viewport *vp, int card, int x, int end,
+                        const unsigned char *mask, int blend)
+{
+    int vp_x = vp->x, vp_width = vp->width;
+
+    vp->x = MAX(vp_x, PANEL_X + x);
+    vp->width = MIN(vp_x + vp_width, PANEL_X + end) - vp->x;
+    if (vp->width > 0)
+        fill_round_rect_aa(&screens[SCREEN_MAIN], PANEL_X - vp->x,
+                           PANEL_Y(card) - vp->y, PANEL_W, PANEL_H,
+                           PANEL_RADIUS, mask, blend);
+    vp->x = vp_x;
+    vp->width = vp_width;
+}
+
+/* From green over yellow to red along the panel, all dark enough for white
+ * text. An ordered dither hides the steps of the panel's 16-bit colours. */
+static fb_data used_colour(int x, int y)
+{
+    static const unsigned char stops[3][3] =
+        { { 24, 128, 60 }, { 142, 108, 0 }, { 172, 36, 32 } };
+    static const unsigned char dither[4][4] =
+        { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
+    int at = x * 2 * 256 / PANEL_W;
+    const unsigned char *from = stops[at >> 8], *to = stops[(at >> 8) + 1];
+    int step = dither[y & 3][x & 3];
+    int mixed[3];
+
+    for (int i = 0; i < 3; ++i)
+        mixed[i] = from[i] + (to[i] - from[i]) * (at & 255) / 256;
+    return FB_RGBPACK_LCD((mixed[0] + step / 2) >> 3, (mixed[1] + step / 4) >> 2,
+                          (mixed[2] + step / 2) >> 3);
+}
+
+static void draw_used(struct viewport *vp, int card, const unsigned char *mask)
+{
+    int end = MIN(files.used_width[card], vp->x + vp->width - PANEL_X);
+
+    for (int x = MAX(0, vp->x - PANEL_X); x < end; ++x)
+    {
+        fb_data column[4];
+
+        for (int i = 0; i < 4; ++i)
+            column[i] = used_colour(x, i);
+        if (x < PANEL_RADIUS || x >= PANEL_W - PANEL_RADIUS)
+        {
+            lcd_set_foreground(FB_UNPACK_SCALAR_LCD(column[0]));
+            blend_panel(vp, card, x, x + 1, mask, LCD_BLEND_OPAQUE);
+            continue;
+        }
+        for (int y = MAX(vp->y, PANEL_Y(card));
+             y < MIN(vp->y + vp->height, PANEL_Y(card) + PANEL_H); ++y)
+            *FBADDR(PANEL_X + x, y) = column[y & 3];
+    }
+}
+
+static void draw_panel(struct viewport *vp, int card)
 {
     static unsigned char mask[4 * PANEL_RADIUS * PANEL_RADIUS];
-    int full_width = vp->width;
 
-    width = MIN(full_width, PANEL_X + width - vp->x);
-    if (width <= 0 || round_rect_mask_size(PANEL_RADIUS) > (int)sizeof(mask))
+    if (round_rect_mask_size(PANEL_RADIUS) > (int)sizeof(mask))
         return;
-    round_rect_build_mask(mask, PANEL_RADIUS, blend);
-    vp->width = width;
-    fill_round_rect_aa(&screens[SCREEN_MAIN], PANEL_X - vp->x,
-                       PANEL_Y(card) - vp->y, PANEL_W, PANEL_H, PANEL_RADIUS,
-                       mask, blend);
-    vp->width = full_width;
+    /* White, not the album's colour as in the theme: that is hard to see on
+     * art of the same colour. The theme keeps the art dark enough for it. */
+    round_rect_build_mask(mask, PANEL_RADIUS, PANEL_BLEND);
+    blend_panel(vp, card, 0, PANEL_W, mask, PANEL_BLEND);
+    round_rect_build_mask(mask, PANEL_RADIUS, LCD_BLEND_OPAQUE);
+    draw_used(vp, card, mask);
 }
 
 /* Puts back what is behind a part of the screen: the theme's background and
@@ -191,8 +252,7 @@ static void draw_behind(struct viewport *vp)
     {
         if (vp->y < PANEL_Y(i) || vp->y >= PANEL_Y(i) + PANEL_H)
             continue;
-        blend_panel(vp, i, PANEL_W, PANEL_BLEND);
-        blend_panel(vp, i, files.used_width[i], USED_BLEND);
+        draw_panel(vp, i);
     }
     lcd_set_drawmode(DRMODE_SOLID);
 }
@@ -251,7 +311,7 @@ static void set_mark(int card)
         draw_behind(&vp);
         if (i == card)
         {
-            lcd_set_foreground(files.mark);
+            lcd_set_foreground(LCD_WHITE);
             lcd_fillrect(0, 0, 3, MARK_H);
         }
         lcd_set_viewport(NULL);
@@ -274,7 +334,7 @@ static void set_used(int card, bool redraw)
 
     if (files.cluster[card] && files.size_kb[card])
     {
-        unsigned long used = used_kb(card);
+        uint32_t used = shown_used[card];
 
         width = (uint64_t)used * PANEL_W / files.size_kb[card];
         if (used && !width)
@@ -326,7 +386,10 @@ static void draw_bar(void)
 
 static void set_amount(enum files_field id, uint32_t kb)
 {
-    if (kb < 1024 * 1024)
+    if (kb < 100 * 1024)
+        set_textf(id, files.bright, "%lu.%02lu MB", (unsigned long)kb / 1024,
+                  (unsigned long)(kb % 1024) * 100 / 1024);
+    else if (kb < 1024 * 1024)
         set_textf(id, files.bright, "%lu.%lu MB", (unsigned long)kb / 1024,
                   (unsigned long)(kb % 1024) * 10 / 1024);
     else
@@ -368,6 +431,46 @@ static bool all_ejected(const struct fiiox5_files_activity *a)
     return any;
 }
 
+/* The speed over the last second, anew ten times in it */
+static void measure_speed(uint32_t kb)
+{
+    if (TIME_BEFORE(current_tick, files.sample_tick))
+        return;
+    files.sample_tick = current_tick + HZ / SPEED_SAMPLES;
+    files.speed = kb - files.samples[files.next_sample];
+    files.samples[files.next_sample] = kb;
+    files.next_sample = (files.next_sample + 1) % SPEED_SAMPLES;
+}
+
+/* A step of a number on the screen to what it is */
+static void approach(uint32_t *shown, uint32_t value, int part)
+{
+    if (*shown < value)
+        *shown += (value - *shown + part - 1) / part;
+    else
+        *shown -= (*shown - value + part - 1) / part;
+    if (*shown != value)
+        files.moving = true;
+}
+
+static void move_numbers(const struct fiiox5_files_activity *a)
+{
+    if (TIME_BEFORE(current_tick, files.frame_tick))
+        return;
+    files.frame_tick = current_tick + FRAME_TIME;
+    files.moving = false;
+    approach(&files.shown_speed, files.speed, 4);
+    approach(&files.shown_read, a->read_kb, 4);
+    approach(&files.shown_written, a->written_kb, 4);
+    for (int i = 0; i < 2; ++i)
+        approach(&shown_used[i], files.cluster[i] ? used_kb(i) : 0, 6);
+}
+
+int fiiox5_usb_files_pace(void)
+{
+    return files.moving ? FRAME_TIME : IDLE_TIME;
+}
+
 void fiiox5_usb_files_update(void)
 {
     struct fiiox5_files_activity a;
@@ -383,29 +486,25 @@ void fiiox5_usb_files_update(void)
                 busy ? LANG_FIIOX5_FILES_READING :
                 LANG_FIIOX5_FILES_READY;
 
-    if (TIME_AFTER(current_tick, files.next_speed - 1))
-    {
-        uint32_t kb = a.read_kb + a.written_kb;
-
-        files.speed = kb - files.last_kb;
-        files.last_kb = kb;
-        files.next_speed = current_tick + HZ;
-    }
+    for (int i = 0; i < 2; ++i)
+        if (a.free_clusters[i] != FIIOX5_FREE_UNKNOWN)
+            files.free[i] = a.free_clusters[i];
+    measure_speed(a.read_kb + a.written_kb);
+    move_numbers(&a);
 
     draw_bar();
     set_text(F_STATE, files.bright, str(state));
     if (files.leaving || !a.used || (ejected && !writing))
         set_text(F_DETAIL, files.soft, "");
     else if (busy)
-        set_textf(F_DETAIL, files.soft, "%lu.%lu MB/s", files.speed / 1024,
-                  files.speed % 1024 * 10 / 1024);
+        set_textf(F_DETAIL, files.soft, "%lu.%lu MB/s",
+                  (unsigned long)files.shown_speed / 1024,
+                  (unsigned long)files.shown_speed % 1024 * 10 / 1024);
     else
         set_text(F_DETAIL, files.soft, str(LANG_USB_EJECT_BEFORE_DISCONNECT));
 
     for (int i = 0; i < 2; ++i)
     {
-        if (a.free_clusters[i] != FIIOX5_FREE_UNKNOWN)
-            files.free[i] = a.free_clusters[i];
         set_used(i, false);
 
         bool here = files.present[i] && !a.ejected[i];
@@ -413,7 +512,7 @@ void fiiox5_usb_files_update(void)
 
         set_textf(F_CARD_1 + i, colour, "TF%d", i + 1);
         unsigned long size = tenths(files.size_kb[i]);
-        unsigned long used = tenths(used_kb(i));
+        unsigned long used = tenths(shown_used[i]);
         if (here && files.cluster[i])
             set_textf(F_SIZE_1 + i, colour, "%lu.%lu / %lu.%lu GB",
                       used / 10, used % 10, size / 10, size % 10);
@@ -429,12 +528,8 @@ void fiiox5_usb_files_update(void)
 
     set_text(F_READ_LABEL, files.soft, str(LANG_FIIOX5_FILES_READ));
     set_text(F_WRITTEN_LABEL, files.soft, str(LANG_FIIOX5_FILES_WRITTEN));
-    if (TIME_AFTER(current_tick, files.next_amount - 1))
-    {
-        files.next_amount = current_tick + AMOUNT_TIME;
-        set_amount(F_READ, a.read_kb);
-        set_amount(F_WRITTEN, a.written_kb);
-    }
+    set_amount(F_READ, files.shown_read);
+    set_amount(F_WRITTEN, files.shown_written);
 
     if (files.asking && TIME_AFTER(current_tick, files.ask_until))
         files.asking = false;
@@ -537,8 +632,10 @@ static void open_screen(bool waiting)
     memset(&files, 0, sizeof(files));
     files.waiting = waiting;
     files.marked = -1;
-    files.next_speed = current_tick + HZ;
-    files.next_amount = current_tick;
+    files.sample_tick = files.frame_tick = current_tick;
+    if (!shown_used_valid)
+        shown_used[0] = shown_used[1] = 0;
+    shown_used_valid = false;
     return_wanted = false;
     for (int i = 0; i < 2; ++i)
         measure_card(i);
@@ -548,7 +645,6 @@ static void open_screen(bool waiting)
 
     files.bright = LCD_WHITE;
     files.soft = theme_colour("vivid>85:bdbdbd");
-    files.mark = theme_colour("vivid>60:ffffff");
     files.dim = LCD_RGBPACK(0xb0, 0xb0, 0xb0);
 
     skin_backdrop_show(sb_get_backdrop(SCREEN_MAIN));
@@ -620,12 +716,14 @@ static bool wait_for_computer(void)
     bool attached = false;
 
     backlight_on();
-    transition_cancel();
+    transition_begin(TRANSITION_FORWARD);
+    transition_below(BAR_H);
     viewportmanager_theme_enable(SCREEN_MAIN, false, NULL);
     open_screen(true);
+    transition_run();
     while (!done && TIME_BEFORE(current_tick, end))
     {
-        int button = button_get_w_tmo(HZ / 10);
+        int button = button_get_w_tmo(fiiox5_usb_files_pace());
 
         fiiox5_usb_files_update();
         switch (button)
@@ -640,6 +738,7 @@ static bool wait_for_computer(void)
             /* These have screens of their own. The theme stays off, or the
              * menu would show for a moment. */
             fiiox5_usb_files_close();
+            shown_used_valid = true;
             attached = default_event_handler(button) == SYS_USB_CONNECTED;
             viewportmanager_theme_undo(SCREEN_MAIN, false);
             return attached;
@@ -652,6 +751,8 @@ static bool wait_for_computer(void)
         }
     }
     fiiox5_usb_files_close();
+    transition_begin(TRANSITION_BACK);
+    transition_below(BAR_H);
     viewportmanager_theme_undo(SCREEN_MAIN, false);
     fiiox5_usb_files_return();
     return false;

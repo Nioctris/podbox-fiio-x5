@@ -51,6 +51,7 @@ struct area
 static fb_data old_screen[LCD_WIDTH * LCD_HEIGHT];
 static bool armed;
 static bool whole;
+static int below;              /* 0: the list area */
 static enum transition_dir armed_dir;
 static struct area old_area;
 
@@ -161,12 +162,18 @@ void transition_begin(enum transition_dir dir)
     armed_dir = dir;
     armed = true;
     whole = false;
+    below = 0;
     lcd_hold_updates(HOLD_TICKS);
 }
 
 void transition_whole_screen(void)
 {
     whole = true;
+}
+
+void transition_below(int y)
+{
+    below = y;
 }
 
 void transition_cancel(void)
@@ -187,7 +194,12 @@ void transition_run(void)
 
     struct viewport *vp = lcd_set_viewport(NULL);
     struct area a = { 0, 0, LCD_WIDTH, LCD_HEIGHT };
-    if (!whole)
+    if (below)
+    {
+        a.y = below;
+        a.h = LCD_HEIGHT - below;
+    }
+    else if (!whole)
     {
         list_area(&a);
         area_union(&a, &old_area);

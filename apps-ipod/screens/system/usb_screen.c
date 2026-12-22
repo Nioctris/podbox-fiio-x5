@@ -92,7 +92,7 @@ static int handle_usb_events(void)
         else
         {
 #ifdef FIIO_X5_USB_MODE_SELECTOR
-            button = button_get_w_tmo(HZ/10);
+            button = button_get_w_tmo(fiiox5_usb_files_pace());
             fiiox5_usb_files_update();
 #else
             button = button_get_w_tmo(HZ/2);

@@ -20,6 +20,9 @@ void transition_begin(enum transition_dir dir);
 /* Slides the whole screen, not the list area, for the slide begun: for a
  * change to or from a screen with no list, such as Now Playing. */
 void transition_whole_screen(void);
+/* Slides what is below a line, for a screen that has no list area but the
+ * theme's bar. */
+void transition_below(int y);
 /* Runs the slide begun, once the next screen has drawn; get_action() calls
  * it as the screen waits for a button. */
 void transition_run(void);
