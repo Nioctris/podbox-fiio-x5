@@ -1205,7 +1205,8 @@ static char *usb_mode_row_name(int selected_item, void *data,
              fiiox5_usb_mode_name(usb_get_mode()));
     return buffer;
 }
-MENUITEM_FUNCTION_DYNTEXT(usb_mode_row, 0, fiiox5_usb_mode_menu,
+MENUITEM_FUNCTION_DYNTEXT(usb_mode_row, MENU_FUNC_CHECK_RETVAL,
+                          fiiox5_usb_mode_menu,
                           usb_mode_row_name, NULL, NULL, NULL,
                           Icon_Menu_setting);
 #endif

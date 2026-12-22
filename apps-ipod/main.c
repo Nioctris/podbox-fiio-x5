@@ -193,7 +193,7 @@ int main(void)
     global_status.last_volume_change = 0;
 #ifdef FIIO_X5_USB_MODE_SELECTOR
     if (global_settings.usb_mode == USB_MODE_DAC)
-        fiiox5_usb_dac_screen();
+        fiiox5_usb_mode_screen();
 #elif defined(FIIO_X5)
     if (getenv("X5_USB_DEMO") != NULL)
         fiiox5_usb_dac_screen();

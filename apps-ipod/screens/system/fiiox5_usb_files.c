@@ -20,9 +20,12 @@
 #include <string.h>
 #include "string-extra.h"
 #include "audio.h"
+#include "backlight.h"
+#include "button.h"
 #include "draw/color.h"
 #include "draw/round_rect.h"
 #include "draw/screen_access.h"
+#include "draw/transition.h"
 #include "draw/viewport.h"
 #include "fat.h"
 #include "fiiox5_usb_ui.h"
@@ -39,12 +42,14 @@
 #include "skin/skin_engine.h"
 #include "skin/statusbar_skinned.h"
 #include "storage.h"
+#include "system/shutdown.h"
 #include "timefuncs.h"
 #include "usb.h"
 #include "usb-fiio_x5.h"
 
 #define WRITE_PENDING (10 * HZ) /* a computer may still hold data back */
 #define ASK_TIME      (5 * HZ)
+#define WAIT_TIME     (6 * HZ) /* for a computer, once Files is chosen */
 #define AMOUNT_TIME   (HZ / 2)
 
 #define BAR_H        35
@@ -111,6 +116,7 @@ static struct
     unsigned long speed;     /* KB/s over the last second */
     long next_speed, next_amount, ask_until;
     bool asking, leaving;
+    bool waiting;            /* no computer yet: the cards are the player's */
     int dirty_top, dirty_bottom;
 } files;
 
@@ -339,6 +345,16 @@ static bool recent(uint32_t total, long tick, long time)
     return total != 0 && TIME_BEFORE(current_tick, tick + time);
 }
 
+static void get_activity(struct fiiox5_files_activity *a)
+{
+    fiiox5_usb_files_activity(a);
+    if (!files.waiting)
+        return;
+    /* That was the session before */
+    memset(a, 0, sizeof(*a));
+    a->free_clusters[0] = a->free_clusters[1] = FIIOX5_FREE_UNKNOWN;
+}
+
 static bool all_ejected(const struct fiiox5_files_activity *a)
 {
     bool any = false;
@@ -356,7 +372,7 @@ void fiiox5_usb_files_update(void)
 {
     struct fiiox5_files_activity a;
 
-    fiiox5_usb_files_activity(&a);
+    get_activity(&a);
     bool writing = recent(a.written_kb, a.last_write, HZ);
     bool busy = writing || recent(a.read_kb, a.last_read, HZ);
     bool ejected = all_ejected(&a);
@@ -507,8 +523,7 @@ static void measure_card(int card)
     }
 }
 
-/* Before the cards are handed over */
-void fiiox5_usb_files_open(void)
+static void open_screen(bool waiting)
 {
     static const char * const names[NUM_FONTS] =
     {
@@ -520,6 +535,7 @@ void fiiox5_usb_files_open(void)
     struct viewport vp;
 
     memset(&files, 0, sizeof(files));
+    files.waiting = waiting;
     files.marked = -1;
     files.next_speed = current_tick + HZ;
     files.next_amount = current_tick;
@@ -554,6 +570,12 @@ void fiiox5_usb_files_open(void)
     fiiox5_usb_files_update();
 }
 
+/* Before the cards are handed over */
+void fiiox5_usb_files_open(void)
+{
+    open_screen(false);
+}
+
 /* With the cards back and the fonts enabled again */
 void fiiox5_usb_files_close(void)
 {
@@ -572,7 +594,7 @@ void fiiox5_usb_files_back(void)
 
     if (files.leaving)
         return;
-    fiiox5_usb_files_activity(&a);
+    get_activity(&a);
     if (!files.asking && !all_ejected(&a) &&
         recent(a.written_kb, a.last_write, WRITE_PENDING))
     {
@@ -588,19 +610,83 @@ void fiiox5_usb_files_back(void)
     fiiox5_usb_files_update();
 }
 
+/* Files was chosen: the player leaves the bus and the computer finds it again,
+ * which takes a second or two. Shows the screen meanwhile. Returns whether
+ * the computer came and had the cards. */
+static bool wait_for_computer(void)
+{
+    long end = current_tick + WAIT_TIME;
+    bool done = false;
+    bool attached = false;
+
+    backlight_on();
+    transition_cancel();
+    viewportmanager_theme_enable(SCREEN_MAIN, false, NULL);
+    open_screen(true);
+    while (!done && TIME_BEFORE(current_tick, end))
+    {
+        int button = button_get_w_tmo(HZ / 10);
+
+        fiiox5_usb_files_update();
+        switch (button)
+        {
+        case BUTTON_BACK|BUTTON_REL:
+            fiiox5_usb_files_back();
+            done = true;
+            break;
+        case SYS_USB_CONNECTED:
+        case SYS_POWEROFF:
+        case SYS_REBOOT:
+            /* These have screens of their own. The theme stays off, or the
+             * menu would show for a moment. */
+            fiiox5_usb_files_close();
+            attached = default_event_handler(button) == SYS_USB_CONNECTED;
+            viewportmanager_theme_undo(SCREEN_MAIN, false);
+            return attached;
+        case SYS_TIMEOUT:
+            break;
+        default:
+            if (button & SYS_EVENT)
+                default_event_handler(button);
+            break;
+        }
+    }
+    fiiox5_usb_files_close();
+    viewportmanager_theme_undo(SCREEN_MAIN, false);
+    fiiox5_usb_files_return();
+    return false;
+}
+
+/* The screen of a mode just taken, and that of the mode chosen there. Returns
+ * whether a computer had the cards, after which the menus are new. */
+bool fiiox5_usb_mode_screen(void)
+{
+    if (usb_get_mode() == USB_MODE_DAC)
+        fiiox5_usb_dac_screen();
+    return usb_get_mode() == USB_MODE_MASS_STORAGE && wait_for_computer();
+}
+
 /* Back to the mode before Files, once nothing needs the cards any more. */
 void fiiox5_usb_files_return(void)
 {
-    if (!return_wanted)
+    static bool returning;
+
+    /* From Files chosen on the DAC screen below: the loop there goes on,
+     * rather than one more on the stack each time */
+    if (returning)
         return;
-    return_wanted = false;
-    if (return_mode == USB_MODE_DAC)
-        audio_stop();
-    global_settings.usb_mode = return_mode;
-    usb_set_mode(return_mode);
-    settings_save();
-    if (return_mode == USB_MODE_DAC)
-        fiiox5_usb_dac_screen();
+    returning = true;
+    while (return_wanted)
+    {
+        return_wanted = false;
+        if (return_mode == USB_MODE_DAC)
+            audio_stop();
+        global_settings.usb_mode = return_mode;
+        usb_set_mode(return_mode);
+        settings_save();
+        fiiox5_usb_mode_screen();
+    }
+    returning = false;
 }
 
 #endif /* FIIO_X5_USB_MODE_SELECTOR */

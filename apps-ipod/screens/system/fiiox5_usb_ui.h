@@ -3,6 +3,7 @@
 
 const char *fiiox5_usb_mode_name(int mode);
 int fiiox5_usb_dac_screen(void);
+bool fiiox5_usb_mode_screen(void);
 
 /* The Files screen, for usb_screen.c */
 void fiiox5_usb_files_open(void);

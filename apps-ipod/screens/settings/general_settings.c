@@ -451,11 +451,13 @@ MENUITEM_SETTING(usb_mode, &global_settings.usb_mode,
 
 int fiiox5_usb_mode_menu(void)
 {
+    int before = usb_get_mode();
+
     do_setting_from_menu(&usb_mode, NULL);
     fiiox5_usb_mode_callback(ACTION_EXIT_MENUITEM, &usb_mode, NULL);
-    if (usb_get_mode() == USB_MODE_DAC)
-        fiiox5_usb_dac_screen();
-    return 0;
+    if (usb_get_mode() == before && before != USB_MODE_DAC)
+        return 0;
+    return fiiox5_usb_mode_screen() ? MENU_ATTACHED_USB : 0;
 }
 #else
 MENUITEM_SETTING(usb_mode, &global_settings.usb_mode, NULL);
