@@ -508,12 +508,33 @@ void usb_storage_alloc_buffers(void)
 #ifdef FIIO_X5_USB_MODE_SELECTOR
 static struct fiiox5_files_activity activity;
 static uint32_t activity_read, activity_written; /* sectors */
+static uint32_t fsinfo_sector[2];
 
 void fiiox5_usb_files_activity(struct fiiox5_files_activity *out)
 {
     *out = activity;
     out->read_kb = activity_read / 2;
     out->written_kb = activity_written / 2;
+}
+
+void fiiox5_usb_files_watch(int card, uint32_t sector)
+{
+    fsinfo_sector[card] = sector;
+}
+
+/* The computer keeps the free count of a FAT32 card in its FSInfo sector */
+static void activity_free_space(int lun, sector_t sector, unsigned int count,
+                                const unsigned char *data)
+{
+    uint32_t info = fsinfo_sector[lun];
+
+    if (info == 0 || info < sector || info - sector >= count)
+        return;
+    data += (info - sector) * 512;
+    if (!memcmp(data, "RRaA", 4) && !memcmp(data + 484, "rrAa", 4))
+        activity.free_clusters[lun] = data[488] | data[489] << 8 |
+                                      data[490] << 16 |
+                                      (uint32_t)data[491] << 24;
 }
 
 static void activity_count(int lun, bool write, unsigned int bytes)
@@ -548,6 +569,8 @@ void usb_storage_session_start(void)
 #ifdef FIIO_X5_USB_MODE_SELECTOR
     memset(&activity, 0, sizeof(activity));
     activity_read = activity_written = 0;
+    activity.free_clusters[0] = activity.free_clusters[1] =
+        FIIOX5_FREE_UNKNOWN;
 #endif
 }
 
@@ -656,6 +679,12 @@ static void usb_storage_transfer_complete(int ep,int dir,int status,int length)
                     cur_sense_data.ascq=0;
                     break;
                 }
+#ifdef FIIO_X5_USB_MODE_SELECTOR
+                if (cur_cmd.block_size == 512)
+                    activity_free_space(cur_cmd.lun, cur_cmd.sector,
+                        MIN(WRITE_BUFFER_SIZE/cur_cmd.block_size, cur_cmd.count),
+                        cur_cmd.data[cur_cmd.data_select]);
+#endif
 #endif
                 if(next_count==0) {
                     send_csw(UMS_STATUS_GOOD);

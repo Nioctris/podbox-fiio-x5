@@ -35,7 +35,11 @@ struct fiiox5_files_activity
     uint32_t read_kb, written_kb;
     long last_read, last_write; /* ticks; valid if the total is not 0 */
     int last_card;
+    uint32_t free_clusters[2];  /* as the computer noted it, or */
+#define FIIOX5_FREE_UNKNOWN 0xffffffff
 };
+/* The FAT32 FSInfo sector to take free_clusters from, 0 for none */
+void fiiox5_usb_files_watch(int card, uint32_t fsinfo_sector);
 void fiiox5_usb_files_activity(struct fiiox5_files_activity *out);
 
 #endif

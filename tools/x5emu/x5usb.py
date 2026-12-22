@@ -166,8 +166,15 @@ def files(s):
     # X5_FILES=busy: a long copy, then all cards are ejected
     if os.environ.get('X5_FILES')=='busy':
         lba=1200000; w=bytes(120*512)
-        for k in range(int(os.environ.get('X5_FILES_N','150'))):
+        n=int(os.environ.get('X5_FILES_N','150')); first=os.environ.get('X5_FILES_FREE')
+        if first:
+            a,b,path=first.split(',')
+            with open(path,'rb') as f: f.seek(2040*512); first=(int(a),int(b),f.read(10*512))
+        for k in range(n):
             yield from s.scsi(0,struct.pack('>BBIBH',0x2a,0,lba+k*120,0,120),0,w)
+            if first:  # X5_FILES_FREE=first,last,image: the FSInfo free count falls
+                info=bytearray(first[2]); struct.pack_into('<I',info,9*512+488,first[0]+(first[1]-first[0])*(k+1)//n)
+                yield from s.scsi(0,struct.pack('>BBIBH',0x2a,0,2040,0,10),0,bytes(info))
         s.log('host: copied')
         for _ in range(6000): yield
         yield from s.scsi(0,bytes([0x1b,0,0,0,2,0])); s.log('host: ejected')

@@ -3228,6 +3228,19 @@ bool fat_size(IF_MV(int volume,) sector_t *size, sector_t *free)
     return true;
 }
 
+/* Where on its drive the volume's free count is kept, 0 if nowhere */
+sector_t fat_get_fsinfo_sector(IF_MV_NONVOID(int volume))
+{
+    struct bpb * const fat_bpb = FAT_BPB(volume);
+    if (!fat_bpb)
+        return 0;
+#ifdef HAVE_FAT16SUPPORT
+    if (fat_bpb->is_fat16)
+        return 0;
+#endif
+    return fat_bpb->startsector + fat_bpb->bpb_fsinfo;
+}
+
 
 /** Misc. **/
 
