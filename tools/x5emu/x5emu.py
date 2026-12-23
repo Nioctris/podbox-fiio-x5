@@ -296,7 +296,12 @@ u.hook_add(UC_HOOK_INTR,intr)
 def bad(uc,ty,a,s,v,d):
     print('!! bad memory',ty,hex(a),'at',where(R(PC)),'ra',where(R(RA))); dead.append('mem'); return False
 u.hook_add(UC_HOOK_MEM_INVALID,bad)
-def call(addr,*args):
+def call(*a):
+    # What an interrupted access gave is kept for when it runs again
+    kept=access[:],again[0]; again[0]=False
+    try: return call_(*a)
+    finally: access[:],again[0]=kept
+def call_(addr,*args):
     ctx=u.context_save()
     Wr(SP,ISR); Wr(RA,STOP)
     for r,v in zip((A0,A1,A2,A3),args): Wr(r,v)
@@ -343,7 +348,7 @@ m=bytes(u.mem_read(0x4000,0x280000)); o=-1
 while (o:=m.find(struct.pack('<I',0x42000020),o+1))>=0:
     if o%4==0: u.hook_add(UC_HOOK_CODE,onwait,None,0x80004000+o,0x80004000+o)
 if 'X5_OTG' in os.environ:
-    import x5otg; otg=x5otg.Otg(regs,acc,pins,axp,lambda m:print('  t%d %s'%(tick,m))); otg.usb=usb
+    import x5otg; otg=x5otg.Otg(regs,acc,pins,axp,lambda m:print('  t%d %s'%(tick,m))); otg.usb=usb; otg.env_asleep=lambda: u.mem_read(P(sym['fiiox5_audiohw_asleep']),1)[0]
 KEYS={'POWER': 59, 'SELECT': 171, 'SHORTCUT': 123, 'BACK': 137, 'PREV': 113, 'NEXT': 136, 'VOL_UP': 95, 'VOL_DOWN': 93}
 flush=[0]; trace=os.open(out+'/trace.txt',os.O_CREAT|os.O_WRONLY|os.O_TRUNC); lastcodec=['']
 def oncodec(uc,a,sz,d): lastcodec[0]=(lastcodec[0]+' '+rdstr(R(A0)))[-300:]

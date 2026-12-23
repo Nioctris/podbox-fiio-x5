@@ -3,6 +3,11 @@
 Newest first. The numbers are those of the test builds; there are no releases yet. The original's
 changes are in [`docs/podbox/upgrade-notes.md`](../podbox/upgrade-notes.md).
 
+**29**
+- The buttons of a USB headphone adapter work: play and pause, next, previous, stop, volume. Hold a
+  volume button to go on. Tried in the emulator only so far.
+- The player's own DAC and amplifier are switched off while a USB DAC plays.
+
 **28**
 - A USB DAC or headphone adapter on an OTG adapter plays the music: 44.1 and 48 kHz, USB Audio Class 1
   and 2. Other rates are converted. Playback pauses when it is pulled out and goes on when it is back.

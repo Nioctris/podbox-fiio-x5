@@ -29,6 +29,10 @@ struct fiiox5_drain
 void fiiox5_idle_step(bool external_power);
 /* Before anything is played; not from an interrupt */
 void fiiox5_audio_wake(void);
+/* A USB device was lost that was there since then. True when the sound part
+ * had just gone to sleep, or was asleep all the time: then it is woken, and
+ * stays awake while the player feeds the socket. */
+bool fiiox5_audio_keep_awake(long since);
 void fiiox5_idle_state(uint32_t *state, struct fiiox5_drain *drain);
 
 /* audiohw-fiio_x5.c */

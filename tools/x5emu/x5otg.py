@@ -6,21 +6,26 @@ refused with a stall), hang (every 50th read without an answer until a reset).
 X5_OTG_IMG: what is on the drive. BULK_IN and BULK_OUT are on endpoint 1 of the MUSB.
 X5_OTG_DEV=uac1 (a full speed headphone adapter) or uac2 (high speed, with feedback) plugs in a
 DAC instead; what it plays goes to X5_OTG_PCM. More faults for it: no44 (refuses 44.1 kHz),
-fixed (the FIFO memory cannot be moved, one packet of 512)."""
+fixed (the FIFO memory cannot be moved, one packet of 512), nodac (5V fail while the player's own
+DAC is off). Its buttons are pins in the script: h:201 volume up, 202 down, 203 play, 204 next, 205 previous."""
 import os, struct
 DEV=bytes([18,1,0,2,0,0,0,64,0x81,7,0x67,0x55,0,1,1,2,3,1])
 CFG=bytes([9,2,32,0,1,1,0,0x80,100, 9,4,0,0,2,8,6,0x50,0, 7,5,0x81,2,0,2,0, 7,5,2,2,0,2,0])
 def string(t): b=t.encode('utf-16le'); return bytes([len(b)+2,3])+b
 STR={0:bytes([4,3,9,4]),1:string('SanDisk'),2:string('Cruzer Blade'),3:string('4C53')}
+HID1=bytes.fromhex('050c0901a10185011500250109e909ea09cd09b509b67501950581027503950181 03c0'.replace(' ',''))
+HID2=bytes.fromhex('050c0901a1018502150026ff0319002aff03751095018100c0')
+KEYS=[0xe9,0xea,0xcd,0xb5,0xb6]
+hid=lambda n,d: iface(n,0,1,3,0)+bytes([9,0x21,0,1,0,1,0x22,len(d),0, 7,5,0x84,3,64,0,1])
 iface=lambda n,a,e,c,s,p=0: bytes([9,4,n,a,e,c,s,p,0])
 FU1=bytes([9,0x24,6,2,1,1,1,2,0])
 def as1(alt,sub,bits,mps): return iface(1,alt,1,1,2)+bytes([7,0x24,1,1,1,1,0, 17,0x24,2,1,2,sub,bits,3,0x44,0xac,0,0x80,0xbb,0,0,0x77,1, 9,5,1,9,mps&255,mps>>8,1,0,0, 7,0x25,1,1,0,0,0])
 def config(body,n): return bytes([9,2,(len(body)+9)&255,(len(body)+9)>>8,n,1,0,0x80,50])+body
 DACS={'uac1':(bytes([18,1,0,2,0,0,0,64,0xcb,0x0e,0xd9,0x20,0,1,1,2,3,1]),
-    config(iface(0,0,0,1,1)+bytes([9,0x24,1,0,1,30,0,1,1])+FU1+iface(1,0,0,1,2)+as1(1,2,16,384)+as1(2,3,24,576)+iface(3,0,1,3,0)+bytes([7,5,0x84,3,64,0,1]),3)),
+    config(iface(0,0,0,1,1)+bytes([9,0x24,1,0,1,30,0,1,1])+FU1+iface(1,0,0,1,2)+as1(1,2,16,384)+as1(2,3,24,576)+hid(3,HID1),3)),
  'uac2':(bytes([18,1,0,2,0xef,2,1,64,0xcb,0x0e,0xda,0x20,0,1,1,2,3,1]),
     config(iface(0,0,0,1,1,0x20)+bytes([9,0x24,1,0,2,1,40,0,0, 8,0x24,0x0a,9,3,7,0,0, 18,0x24,6,2,1,15,0,0,0,0,0,0,0,0,0,0,0,0])+iface(1,0,0,1,2,0x20)
-     +iface(1,1,2,1,2,0x20)+bytes([16,0x24,1,1,0,1,1,0,0,0,2,3,0,0,0,0, 6,0x24,2,1,4,24, 7,5,1,5,0,1,1, 8,0x25,1,0,0,0,0,0, 7,5,0x81,0x11,4,0,4]),2))}
+     +iface(1,1,2,1,2,0x20)+bytes([16,0x24,1,1,0,1,1,0,0,0,2,3,0,0,0,0, 6,0x24,2,1,4,24, 7,5,1,5,0,1,1, 8,0x25,1,0,0,0,0,0, 7,5,0x81,0x11,4,0,4])+hid(3,HID2),3))}
 class Otg:
     def __init__(s,regs,acc,pins,axp,log):
         s.regs,s.acc,s.pins,s.axp,s.log=regs,acc,pins,axp,log
@@ -30,7 +35,7 @@ class Otg:
         s.size=os.fstat(s.img.fileno()).st_size//512 if s.img else 1000
         s.txcsr=s.rxcsr=s.rxcnt=0; s.txf=s.rxf=b''; s.b1=[0]*8; s.togd=[0,0]; s.togh=[0,0]; s.halt=[False,False]; s.queue=[]; s.hung=False; s.reads=0; s.sect=0; s.tur=0; s.sensed=(0,0,0)
         s.kind=os.environ.get('X5_OTG_DEV',''); s.sound=s.kind in DACS; s.dev,s.cfg=DACS.get(s.kind,(DEV,CFG)); s.hs=s.kind!='uac1'
-        s.iin=s.iout=0; s.inte=[0,0]; s.fn=s.owed=0; s.pk=[]; s.alt=0; s.rate=48000 if s.fault=='no44' else 0; s.sent=s.bytes=s.missed=0; s.sizes={}; s.request=None; s.regs2={}; s.started=False
+        s.iin=s.iout=0; s.inte=[0,0]; s.fn=s.owed=0; s.pk=[]; s.alt=0; s.rate=48000 if s.fault=='no44' else 0; s.sent=s.bytes=s.missed=0; s.sizes={}; s.request=None; s.regs2={}; s.started=False; s.keys=None; s.key_rx=0; s.key_f=b''; s.key_n=0; s.b2={}; s.dark=0
         s.out_pcm=open(os.environ['X5_OTG_PCM'],'wb') if s.sound and 'X5_OTG_PCM' in os.environ else None
     # The sound: a packet for every frame, an interrupt when one has gone
     def isoch(s): return s.b1[0]>>4&3==1
@@ -38,8 +43,17 @@ class Otg:
     def frames(s,steps):
         s.owed+=(80 if s.hs else 10); n,s.owed=divmod(s.owed,steps); return n
     def irqs(s): return s.iin&s.inte[0] or s.iout&s.inte[1]
+    def buttons(s):
+        now=[i for i in range(5) if 201+i in s.pins]
+        if now==s.keys or not s.key_rx&0x20 or s.key_rx&1: return
+        if s.keys is not None or now:
+            s.key_f=bytes([1,sum(1<<i for i in now)]) if not s.hs else bytes([2,*(KEYS[now[0]] if now else 0).to_bytes(2,'little')])
+            s.key_n=len(s.key_f); s.key_rx=1
+            if s.b2.get(0x1c)!=(0x74 if s.hs else 0xb4) or s.b2.get(0x94)!=s.addr: s.log('otg: BAD buttons set-up %s addr %d'%(s.b2,s.addr))
+        s.keys=now
     def frame(s):
         s.fn+=1
+        if s.on: s.buttons()
         if not s.on or not s.isoch() or not s.inte[0]&2: return
         if s.pk:
             p=s.pk.pop(0); s.iin|=2; s.started=True
@@ -85,6 +99,8 @@ class Otg:
         s.wait+=1
         mode=s.regs.get(0x1000003c,0)>>31
         way=1 if high else 0 if mode else 2
+        s.dark=s.dark+1 if s.fault=='nodac' and s.on and s.env_asleep() else 0
+        if s.dark==20: s.on=False; s.irq|=0x20; s.wait=0; s.log('otg: device lost its power')
         if s.wait==200 and s.ses:
             if s.fault=='vbus': s.irq|=0x80
             elif way==s.way: s.on=True; s.irq|=0x10; s.addr=0; s.log('otg: device on, way %d'%way)
@@ -101,6 +117,9 @@ class Otg:
         if o==0x1f: return (0 if s.fault=='fixed' else 4) if s.idx==0 else 0x99
         if o==0x79: return 0x6b
         if o in (0x62,0x63,0x64,0x66): return s.regs2.get(o,0)
+        if s.idx==2 and o==0x16: return s.key_rx
+        if s.idx==2 and o==0x18: return s.key_n
+        if o==0x28: v,s.key_f=s.key_f[:n],s.key_f[n:]; return int.from_bytes(v.ljust(n,b'\0'),'little')
         if o==0x12 and s.idx and s.sound: return s.txcsr&~3|(1 if len(s.pk)>=s.depth() else 0)|(2 if s.pk else 0)
         if o==0x12: return s.csr if s.idx==0 else s.txcsr
         if o==0x16: return s.rxcsr
@@ -124,9 +143,15 @@ class Otg:
         elif o==6: s.inte[0]=v
         elif o==8: s.inte[1]=v
         elif o in (0x62,0x63,0x64,0x66):
-            if s.fault!='fixed': s.regs2[o]=v
+            if s.fault!='fixed' and s.idx==1: s.regs2[o]=v
         elif o==0x24: s.txf+=v.to_bytes(4,'little')[:n]
         elif o==0x12: s.csr0(v) if s.idx==0 else s.tx(v)
+        elif s.idx==2 and o in (0x16,0x12,0x1a,0x1b,0x1c,0x1d,0x14,0x10):
+            if o==0x16:
+                if v&0x10: s.key_f=b''
+                s.key_rx=v&0x20
+            s.b2[o]=v
+        elif o in (0x94,0x96,0x97): s.b2[o]=v
         elif o==0x16: s.rx(v)
         elif o in (0x1a,0x1c):
             if s.idx: s.b1[o-0x1a]=v
@@ -148,10 +173,11 @@ class Otg:
     def setup(s):
         t,r,v,x,l=struct.unpack('<BBHHH',s.fifo); s.fifo=b''; s.reply=b''; s.request=(t,r,v,x,l)
         if r==5: s.newaddr=v
-        elif r==6:
+        elif r==6 and t==0x80:
             k,i=v>>8,v&255; d={1:s.dev,2:s.cfg}.get(k) if k!=3 else (None if s.fault=='stall' else (string('Headphone adapter') if s.sound and i==2 else STR.get(i)))
             s.reply=None if d is None else d[:l]
         elif r==9: s.log('otg: configured %d'%v); s.togd=[0,0]; s.halt=[False,False]
+        elif t==0x81 and r==6 and v==0x2200 and s.sound: s.reply=(HID2 if s.hs else HID1)[:l]
         elif t==1 and r==11: s.alt=v; s.log('otg: interface %d setting %d'%(x,v))
         elif s.sound and t in (0xa2,0xa1) and r in (0x81,1) and v==0x100 and (t==0xa2 or x>>8==9): s.reply=s.rate.to_bytes(4,'little')[:l]
         elif s.sound and t==0xa1 and r==2 and v==0x100: s.reply=struct.pack('<H6I',2,44100,44100,0,48000,48000,0)[:l]

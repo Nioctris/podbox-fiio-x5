@@ -66,7 +66,7 @@ Others write to the hardware. Read `debug-fiio_x5.c` before using one you do not
 - lowering the processor's clock, or suspending it, when idle;
 - 24-bit output, 176.4 and 192 kHz, S/PDIF;
 - USB DACs on an OTG adapter play (`usb-host-fiio_x5.c`, `usbstack/usb_host_audio.c`), but only at 44.1
-  and 48 kHz with 16-bit samples, and their buttons do nothing. Flash drives are read only
+  and 48 kHz with 16-bit samples. Their buttons are read in `usb-keys-fiio_x5.c`. Flash drives are read only
   (`usb-drive-fiio_x5.c`), FAT32. System → USB OTG Test shows the state and keeps a journal in
   `/.rockbox/otg.txt`.
 - Writing to a flash drive, and exFAT.

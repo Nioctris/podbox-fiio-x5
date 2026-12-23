@@ -975,6 +975,7 @@ target/mips/ingenic_jz47xx/fiio_x5/usbstack/usb_charging_only.c
 target/mips/ingenic_jz47xx/fiio_x5/usbstack/usb_hid.c
 target/mips/ingenic_jz47xx/fiio_x5/usb-host-fiio_x5.c
 target/mips/ingenic_jz47xx/fiio_x5/usb-drive-fiio_x5.c
+target/mips/ingenic_jz47xx/fiio_x5/usb-keys-fiio_x5.c
 usbstack/usb_host.c
 usbstack/usb_host_audio.c
 usbstack/usb_log.c

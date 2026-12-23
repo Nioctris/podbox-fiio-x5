@@ -33,6 +33,7 @@
 #include "usb.h"
 #include "usb-host-fiio_x5.h"
 #include "usb-drive-fiio_x5.h"
+#include "usb-keys-fiio_x5.h"
 #include "usb_host_audio.h"
 
 #define PIN_BOARD       (32 * 0 + 29)
@@ -89,6 +90,10 @@
 #define REG_RXFUNCADDR1 REG8(USB_BASE + 0x8c)
 #define REG_RXHUBADDR1  REG8(USB_BASE + 0x8e)
 #define REG_RXHUBPORT1  REG8(USB_BASE + 0x8f)
+/* Endpoint 2, for the buttons */
+#define REG_RXFUNCADDR2 REG8(USB_BASE + 0x94)
+#define REG_RXHUBADDR2  REG8(USB_BASE + 0x96)
+#define REG_RXHUBPORT2  REG8(USB_BASE + 0x97)
 #define TXCSR_TXPKTRDY  0x0001
 #define TXCSR_NOTEMPTY  0x0002
 #define TXCSR_ERROR     0x0004
@@ -122,6 +127,7 @@ static bool powered;
 static bool was_powered;        /* since the port became a host */
 static long start_tick;
 static bool connected;
+static long connect_tick;
 static bool reset_done;
 static int resets;
 static bool stopped;            /* after a fault, until it is plugged in again */
@@ -599,6 +605,10 @@ static bool iso_high_speed, iso_busy;
 static int iso_frame, iso_ahead;
 static unsigned iso_elapsed;
 static bool iso_fifo_moved;
+#define KEYS_FIFO_RX    (ISO_FIFO_RX + 64)
+static bool keys_on;                    /* endpoint 2 is read */
+static uint8_t keys_sz_saved;
+static uint16_t keys_add_saved;
 static uint8_t fifo_sz_saved[2];
 static uint16_t fifo_add_saved[2];
 
@@ -606,7 +616,7 @@ static bool fifo_can_move(void)
 {
     REG_USB_INDEX = 0;
     return (REG_USB_CONFIGDATA & CONFIG_DYNFIFO) &&
-           (4 << (REG_USB_RAMINFO & 15)) >= ISO_FIFO_RX + 64;
+           (4 << (REG_USB_RAMINFO & 15)) >= KEYS_FIFO_RX + 64;
 }
 
 static void iso_feedback(void)
@@ -691,6 +701,37 @@ static void iso_service(void)
     }
 }
 
+/* With interrupts off and endpoint 2 selected */
+static void keys_service(void)
+{
+    unsigned csr = REG_RXCSR;
+    uint8_t report[64];
+    int n;
+
+    fiiox5_keys_tick();
+    if (csr & RXCSR_STALL)
+    {
+        REG_RXCSR = 0;
+        fiiox5_keys_release();
+        keys_on = false;
+        return;
+    }
+    if (csr & RXCSR_RXPKTRDY)
+    {
+        n = REG_USB_OUTCOUNT;
+        for (int i = 0; i < n; i++)
+        {
+            uint8_t b = REG8(USB_FIFO_EP(2));
+            if (i < (int)sizeof(report))
+                report[i] = b;
+        }
+        fiiox5_keys_report(report, MIN(n, (int)sizeof(report)));
+    }
+    else if (csr & RXCSR_REQPKT && !(csr & RXCSR_ERROR))
+        return;
+    REG_RXCSR = RXCSR_REQPKT;
+}
+
 void fiiox5_host_iso_kick(void)
 {
     int oldlevel = disable_irq_save();
@@ -703,6 +744,11 @@ void fiiox5_host_iso_kick(void)
         iso_busy = true;
         REG_USB_INDEX = 1;
         iso_service();
+        if (keys_on)
+        {
+            REG_USB_INDEX = 2;
+            keys_service();
+        }
         REG_USB_INDEX = index;
         iso_busy = false;
     }
@@ -750,6 +796,20 @@ static void iso_stop(void)
     iso_stats.running = false;
     REG_USB_INTRINE = 0;
     REG_USB_INTROUTE = 0;
+    if (keys_on)
+    {
+        keys_on = false;
+        fiiox5_keys_release();
+    }
+    REG_USB_INDEX = 2;
+    REG_RXCSR = RXCSR_CLRTOGGLE |
+        (REG_RXCSR & RXCSR_RXPKTRDY ? RXCSR_FLUSH : 0);
+    REG_RXCSR = 0;
+    if (iso_fifo_moved)
+    {
+        REG_RXFIFOSZ = keys_sz_saved;
+        REG_RXFIFOADD = keys_add_saved;
+    }
     REG_USB_INDEX = 1;
     iso_flush();
     if (iso_fifo_moved)
@@ -802,6 +862,14 @@ bool usb_drv_host_iso_start(const struct usb_drv_host_iso *iso)
 
     oldlevel = disable_irq_save();
     iso_fifo_moved = fifo_can_move();
+    REG_USB_INDEX = 2;
+    keys_sz_saved = REG_RXFIFOSZ;
+    keys_add_saved = REG_RXFIFOADD;
+    if (iso_fifo_moved)
+    {
+        REG_RXFIFOSZ = 3;                   /* 64 */
+        REG_RXFIFOADD = KEYS_FIFO_RX / 8;
+    }
     REG_USB_INDEX = 1;
     iso_flush();
     fifo_sz_saved[0] = REG_TXFIFOSZ;
@@ -842,6 +910,37 @@ bool usb_drv_host_iso_start(const struct usb_drv_host_iso *iso)
                      iso_fifo_moved ? "moved" : "fixed", fifo_sz_saved[0],
                      fifo_add_saved[0], fifo_sz_saved[1], fifo_add_saved[1]);
     return true;
+}
+
+/* The buttons are read as long as the stream runs */
+static void keys_start(void)
+{
+    const struct usb_drv_host_enum *e = usb_host_get_enum();
+    const struct usb_drv_host_route *r = &routes[e->addr];
+    int ep, mps, interval, oldlevel;
+
+    if (!fiiox5_keys_open(&ep, &mps, &interval))
+        return;
+    mutex_lock(&host_mtx);
+    oldlevel = disable_irq_save();
+    if (host_active && iso_stats.running && !iso_stats.lost)
+    {
+        REG_USB_INDEX = 2;
+        REG_RXCSR = RXCSR_CLRTOGGLE |
+            (REG_RXCSR & RXCSR_RXPKTRDY ? RXCSR_FLUSH : 0);
+        REG_USB_OUTMAXP = mps;
+        REG_RXTYPE = (r->high_speed ? 0x40 : 0x80) |
+                     USB_ENDPOINT_XFER_INT << 4 | ep;
+        REG_RXINTERVAL = interval;
+        REG_RXFUNCADDR2 = e->addr;
+        REG_RXHUBADDR2 = r->tt_hub;
+        REG_RXHUBPORT2 = r->tt_port;
+        REG_RXCSR = RXCSR_REQPKT;
+        REG_USB_INDEX = 0;
+        keys_on = true;
+    }
+    restore_irq(oldlevel);
+    mutex_unlock(&host_mtx);
 }
 
 void usb_drv_host_iso_stop(void)
@@ -1076,6 +1175,11 @@ void usb_drv_host_poll(struct usb_drv_host_status *st)
         if (irq & ~USB_INTR_SOF)
             fiiox5_host_note("event %02x: devctl %02x power %02x", irq, REG_DEVCTL,
                  REG_USB_POWER);
+        /* Gone just when the player's own DAC was switched off: then the 5V
+         * need its supply */
+        if (irq & (USB_INTR_DISCONNECT | USB_INTR_VBUS_ERR) &&
+            info.adapter && fiiox5_audio_keep_awake(connect_tick))
+            fiiox5_host_note("the player's DAC stays on from now");
         if (irq & USB_INTR_DISCONNECT)
             drop_device();
         if (irq & USB_INTR_CONNECT)
@@ -1083,6 +1187,7 @@ void usb_drv_host_poll(struct usb_drv_host_status *st)
             drop_device();
             /* A device pulled out can give both events at once */
             connected = REG_DEVCTL & (DEVCTL_FSDEV | DEVCTL_LSDEV);
+            connect_tick = current_tick;
         }
 
         info.vbus_mv = fiiox5_usb_voltage(false);
@@ -1159,6 +1264,7 @@ void fiiox5_host_audio_note(void)
     const struct usb_host_audio_status *a = usb_host_audio_get_status();
     struct usb_drv_host_iso_stats st;
 
+    fiiox5_keys_note();
     usb_drv_host_iso_get_stats(&st);
     if (!st.frames)
         return;
@@ -1180,7 +1286,8 @@ static void audio_stop(void)
 static void audio_update(int now)
 {
     const struct usb_host_audio_status *a = usb_host_audio_get_status();
-    static long hub_tick;
+    static long hub_tick, dac_tick;
+    static bool dac_slept, dac_noted = true;
 
     if (now != audio_device)
     {
@@ -1197,6 +1304,20 @@ static void audio_update(int now)
             if (!usb_host_hub_device_present())
                 audio_wanted = false;
         }
+        /* What it saves, for the journal */
+        if (fiiox5_audiohw_asleep != dac_slept)
+        {
+            dac_slept = !dac_slept;
+            dac_tick = current_tick;
+            dac_noted = false;
+            fiiox5_host_note("player's DAC %s, battery was %d mA",
+                             dac_slept ? "off" : "on", info.drain_ma);
+        }
+        if (!dac_noted && TIME_AFTER(current_tick, dac_tick + 3*HZ))
+        {
+            dac_noted = true;
+            fiiox5_host_note("  now %d mA", info.drain_ma);
+        }
         if (!audio_wanted)
             audio_stop();
     }
@@ -1204,10 +1325,13 @@ static void audio_update(int now)
     {
         audio_try = false;
         if (usb_host_audio_start())
+        {
             fiiox5_host_note("sound: class %d, setting %d.%d, %d channels, "
                              "%d of %d bits, %lu Hz", a->uac, a->iface,
                              a->alt, a->channels, a->bits, a->subslot * 8,
                              (unsigned long)a->rate_set);
+            keys_start();
+        }
         else
         {
             fiiox5_host_note("sound: %s (%08lx)", a->state,

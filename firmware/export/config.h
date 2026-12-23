@@ -1470,8 +1470,10 @@ Lyre prototype 1 */
 
 /* "this target can produce multimedia key codes". Two independent producers,
  * so this sits outside the USB block: a dock or head unit over USB iAP, and
- * the 6G's inline earphone remote. Both gates are non-bootloader only. */
-#if defined(USB_ENABLE_IAP) || defined(HAVE_MIKEY_REMOTE)
+ * the 6G's inline earphone remote. Both gates are non-bootloader only. On the
+ * X5 it is a USB headphone adapter. */
+#if defined(USB_ENABLE_IAP) || defined(HAVE_MIKEY_REMOTE) || \
+    (defined(FIIO_X5) && defined(HAVE_USB_HOST_AUDIO))
 #define HAVE_MULTIMEDIA_KEYS
 #endif
 
