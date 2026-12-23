@@ -223,6 +223,9 @@ static void button_tick(void)
     static bool skip_remote_release = false;
 #endif
 #endif
+#ifdef POWER_BUTTON_SCREEN_OFF
+    static bool power_tap = false; /* pressed alone, with the screen on */
+#endif
     int diff;
     int btn;
     int data = 0;
@@ -235,6 +238,37 @@ static void button_tick(void)
 
     /* Find out if a key has been released */
     diff = btn ^ lastbtn;
+#ifdef POWER_BUTTON_SCREEN_OFF
+    if (btn != lastbtn)
+    {
+        /* A tap of Power switches the screen off, or on again. No screen gets
+         * to see it. Held, it goes the usual way below. */
+        if (btn == BUTTON_POWER && lastbtn == BUTTON_NONE)
+        {
+            power_tap = is_backlight_on(false);
+            repeat = false;
+            count = 0;
+            post = false;
+            backlight_on();
+            reset_poweroff_timer();
+            lastbtn = btn;
+            lastdata = data;
+            return;
+        }
+        if (btn == BUTTON_NONE && lastbtn == BUTTON_POWER && !repeat)
+        {
+            if (power_tap)
+                backlight_off();
+            power_tap = false;
+            skip_release = false;
+            count = 0;
+            lastbtn = btn;
+            lastdata = data;
+            return;
+        }
+        power_tap = false;
+    }
+#endif
     if(diff && (btn & diff) == 0)
     {
 #ifdef HAVE_BACKLIGHT

@@ -35,6 +35,8 @@ bool button_hold(void);
 
 #define POWEROFF_BUTTON BUTTON_POWER
 #define POWEROFF_COUNT  30
+/* and a tap of it is for the screen */
+#define POWER_BUTTON_SCREEN_OFF
 /* Held together with POWEROFF_BUTTON: reboot. The boot chain starts Rockbox
  * again if this one is still held. */
 #define POWEROFF_REBOOT_BUTTON BUTTON_SHORTCUT

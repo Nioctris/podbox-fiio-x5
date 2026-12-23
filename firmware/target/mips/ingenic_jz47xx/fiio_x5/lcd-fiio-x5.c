@@ -14,6 +14,7 @@
 #include "button.h"
 #include "cpu.h"
 #include "kernel.h"
+#include "events.h"
 #include "lcd.h"
 #include "lcd-slide.h"
 #include "system.h"
@@ -120,6 +121,8 @@ static const struct panel_register panel_init[] = {
 };
 
 static bool lcd_ready;
+static volatile bool lcd_asleep;
+static long lcd_sleep_tick;
 static struct mutex lcd_mutex;
 static volatile uint32_t lcd_bus_probe;
 static fb_data lcd_shadow[LCD_FRAME_PIXELS];
@@ -991,6 +994,10 @@ void LCD_FRAME_MARK_HANDLER(void)
 #define LCD_ANIM_HZ 62
 unsigned int lcd_anim_clock(void)
 {
+    /* No marks come from a sleeping panel; lcd_power_up() adds these */
+    if (lcd_asleep)
+        return lcd_sync_marks +
+               (unsigned long)(current_tick - lcd_sleep_tick) * LCD_ANIM_HZ / HZ;
     return lcd_sync && lcd_bus == LCD_BUS_DMA ? lcd_sync_marks :
            (unsigned long)current_tick * LCD_ANIM_HZ / HZ;
 }
@@ -1408,6 +1415,76 @@ static bool lcd_dma_update_locked(int x, int y, int width, int height,
     return true;
 }
 
+static void *lcd_screen_address(int x, int y);
+
+/* The stock firmware's order (0x800227b0): display off, supply off, and the
+ * bus as inputs so that it does not feed the panel. */
+void lcd_sleep(void)
+{
+    mutex_lock(&lcd_mutex);
+    if (lcd_ready && !lcd_asleep && lcd_bus == LCD_BUS_DMA && lcd_dma_wait())
+    {
+        __gpio_mask_irq(LCD_FRAME_MARK);
+        slcd_command_mode();
+        (void)panel_write(0x0007, 0x0000);
+        udelay(200);
+        __gpio_clear_pin(LCD_PANEL_POWER);
+        REG_GPIO_PXFUNC(2) = LCD_BUS_MASK;
+        REG_GPIO_PXSELC(2) = LCD_BUS_MASK;
+        REG_GPIO_PXDIRC(2) = LCD_BUS_MASK;
+        REG_GPIO_PXPES(2) = LCD_BUS_MASK;
+        __gpio_as_input(LCD_RESET);
+        lcd_sleep_tick = current_tick;
+        lcd_asleep = true;
+    }
+    mutex_unlock(&lcd_mutex);
+}
+
+/* Returns with the framebuffer on the panel; takes about 80 ms */
+static bool lcd_power_up(void)
+{
+    bool ok;
+
+    mutex_lock(&lcd_mutex);
+    if (!lcd_asleep)
+    {
+        mutex_unlock(&lcd_mutex);
+        return false;
+    }
+    lcd_sync_marks = lcd_anim_clock();
+    lcd_asleep = false;
+    lcd_bus = LCD_BUS_SLCD;
+    ok = panel_power_on();
+    if (ok)
+    {
+        lcd_sync_init();
+        lcd_bus = LCD_BUS_DMA;
+        ok = lcd_dma_update_locked(0, 0, LCD_WIDTH, LCD_HEIGHT,
+                                   lcd_screen_address, true) &&
+             lcd_dma_wait();
+    }
+    if (!ok)
+    {
+        ++lcd_dma_failures;
+        lcd_dma_stop();
+    }
+    mutex_unlock(&lcd_mutex);
+    if (!ok)
+        lcd_update();
+    return true;
+}
+
+void lcd_awake(void)
+{
+    if (lcd_power_up())
+        send_event(LCD_EVENT_ACTIVATION, NULL);
+}
+
+bool lcd_active(void)
+{
+    return !lcd_asleep;
+}
+
 /* The screen itself, whatever viewport the calling thread finds current */
 static void *lcd_screen_address(int x, int y)
 {
@@ -1442,7 +1519,9 @@ bool lcd_slide_rect(int x, int y, int width, int height, int split,
     if (width <= 0 || height <= 0)
         return true;
     mutex_lock(&lcd_mutex);
-    if (lcd_ready && lcd_bus == LCD_BUS_DMA)
+    if (lcd_asleep)
+        ok = true;
+    else if (lcd_ready && lcd_bus == LCD_BUS_DMA)
     {
         for (int row = y; row < y + height; ++row)
         {
@@ -1752,6 +1831,13 @@ void lcd_update_rect(int x, int y, int width, int height)
         return;
     if (lcd_hold_rect(x, y, width, height))
         return;
+    if (lcd_asleep)
+    {
+        /* It gets everything when it wakes. A panic wants it now. */
+        if (read_c0_status() & ST0_IE)
+            return;
+        (void)lcd_power_up();
+    }
 
     if (x < 0)
     {

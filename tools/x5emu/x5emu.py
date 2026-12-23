@@ -162,7 +162,15 @@ hook('lcd_init_device',lambda:ret())
 hook('lcd_update_rect',lambda:upd(0)); hook('lcd_update',lambda:upd(1))
 if 'lcd_slide_rect' in sym: hook('lcd_slide_rect',slide)
 for f in ('backlight_hw_init',): hook(f,lambda:ret(1))
-for f in ('backlight_hw_on','backlight_hw_off','backlight_hw_brightness'): hook(f,lambda:ret())
+hook('backlight_hw_brightness',lambda:ret())
+lit=[1]
+def light(v):
+    if lit[0]!=v: print('  t%d light %s'%(tick,'on' if v else 'OFF'))
+    lit[0]=v; ret()
+hook('backlight_hw_on',lambda:light(1)); hook('backlight_hw_off',lambda:light(0))
+for f in ('lcd_sleep','fiiox5_audiohw_sleep','fiiox5_audiohw_wake','sys_poweroff'):
+    if f in sym: u.hook_add(UC_HOOK_CODE,lambda uc,a,s,d:print('  t%d %s'%(tick,where(a).split()[1])),None,sym[f],sym[f])
+if 'fiiox5_usb_phy' in sym: u.hook_add(UC_HOOK_CODE,lambda uc,a,s,d:print('  t%d usb phy %d'%(tick,R(A0))),None,sym['fiiox5_usb_phy'],sym['fiiox5_usb_phy'])
 def shot(name):
     import zlib
     rows=bytearray()
@@ -247,7 +255,10 @@ def step_script():
     elif c[0]=='k': pressed=KEYS[c[1]]; pins[pressed]=1; until=tick+(int(c[2]) if len(c)>2 else 8)
     elif c[0] in 'ud':
         a=P(sym['wheel_steps']); u.mem_write(a,struct.pack('<i',1 if c[0]=='u' else -1)); until=tick+5
-    elif c[0]=='r': print('words',c[1],[hex(w32(sym[c[1]]+4*i)) for i in range(int(c[2]))])
+    elif c[0]=='p': u.mem_write(P(sym[c[1]]),struct.pack('<I',(int(c[2][1:])+tick if c[2][0]=='+' else int(c[2],0))&0xffffffff))   # +N: N ticks from now
+    elif c[0]=='b': u.mem_write(P(sym[c[1]]),bytes([int(c[2],0)]))
+    elif c[0]=='x': axp[int(c[1],0)]=int(c[2],0)
+    elif c[0]=='r': print('tick',tick,'words',c[1],[hex(w32(sym[c[1]]+4*i)) for i in range(int(c[2]))])
     elif c[0]=='s': shot(c[1]); print('shot %s tick %d real %.1fs'%(c[1],tick,time.time()-T0),dict(stats),'pcm',pcm,'bytes sum',pcmsum)
     return True
 waiting=[0]

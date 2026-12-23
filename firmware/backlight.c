@@ -118,6 +118,8 @@ static unsigned int backlight_thread_id = 0;
 int backlight_brightness = DEFAULT_BRIGHTNESS_SETTING;
 #endif
 static int backlight_timer SHAREDBSS_ATTR;
+/* Switched off by backlight_off(), whatever the timeout says */
+static volatile bool backlight_forced_off;
 static int backlight_timeout_normal = 5*HZ;
 #if CONFIG_CHARGING
 static int backlight_timeout_plugged = 5*HZ;
@@ -524,6 +526,8 @@ static void backlight_update_state(void)
 
     int timeout = backlight_get_current_timeout();
 
+    backlight_forced_off = false;
+
     /* Backlight == OFF in the setting? */
     if (UNLIKELY(timeout < 0))
     {
@@ -843,6 +847,7 @@ void backlight_on(void)
 {
     if(!ignore_backlight_on)
     {
+        backlight_forced_off = false;
         /* Pre-wake SSD from ISR context so the storage thread starts powering
          * up before the UI thread processes the button event that triggered
          * this. Once per off->on cycle -- see ssd_wants_prewake. */
@@ -864,6 +869,7 @@ void backlight_on_ignore(bool value, int timeout)
 
 void backlight_off(void)
 {
+    backlight_forced_off = true;
     queue_post(&backlight_queue, BACKLIGHT_OFF, 0);
 }
 
@@ -872,6 +878,8 @@ void backlight_off(void)
 bool is_backlight_on(bool ignore_always_off)
 {
     int timeout = backlight_get_current_timeout();
+    if (backlight_forced_off)
+        return false;
     return (backlight_timer > 0)   /* countdown */
         || (timeout == 0) /* always on */
         || ((timeout < 0) && !ignore_always_off);

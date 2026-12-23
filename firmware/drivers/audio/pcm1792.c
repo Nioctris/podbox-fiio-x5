@@ -23,6 +23,9 @@
 #include "config.h"
 #include "audio.h"
 #include "audiohw.h"
+#ifdef FIIO_X5
+#include "idle-fiio_x5.h"
+#endif
 
 /* PCM1792 register initial values. */
 #ifdef FIIO_X5
@@ -47,9 +50,20 @@
 #endif
 
 
+#ifdef FIIO_X5
+/* The DAC loses its registers when it is switched off */
+static unsigned char pcm1792_regs[6]; /* 16 to 21 */
+#endif
+
 static void pcm1792_write_reg(const int reg, const unsigned int value)
 {
     int i;
+
+#ifdef FIIO_X5
+    pcm1792_regs[(reg >> 8) - 16] = value;
+    if (fiiox5_audiohw_asleep)
+        return;
+#endif
 
     pcm1792_set_ml_dir(0);
     pcm1792_set_ml(0);
@@ -73,6 +87,14 @@ static void pcm1792_write_reg(const int reg, const unsigned int value)
     pcm1792_set_ml(1);
     udelay(80);
 }
+
+#ifdef FIIO_X5
+void pcm1792_restore(void)
+{
+    for (int i = 0; i < 6; i++)
+        pcm1792_write_reg(PCM1792_REG(16 + i), pcm1792_regs[i]);
+}
+#endif
 
 static int vol_tenthdb2hw(const int tdb)
 {

@@ -12,6 +12,8 @@
 #include "backlight-target.h"
 #include "cpu.h"
 #include "kernel.h"
+#include "lcd.h"
+#include "backlight.h"
 #include "system.h"
 
 #define BACKLIGHT_PWM 1
@@ -71,6 +73,7 @@ void backlight_hw_on(void)
     if (backlight_lit)
         return;
 
+    lcd_awake(); /* the picture first */
     backlight_start();
     /* backlight_hw_off() took the pin away from the timer. */
     REG_GPIO_PXFUNS(4) = BACKLIGHT_PIN;

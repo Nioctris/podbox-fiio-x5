@@ -1564,9 +1564,31 @@ void usb_attach(void)
 #endif
 }
 
+static bool usb_phy_off;
+
+/* What the stock firmware does without a cable, except for the clock of the
+ * controller: its registers stay readable. */
+void fiiox5_usb_phy(bool on)
+{
+    if (on == !usb_phy_off)
+        return;
+    if (on)
+    {
+        __cpm_resume_otgphy();
+        udelay(600);
+        usb_phy_off = false;
+    }
+    else
+    {
+        usb_phy_off = true;
+        __cpm_suspend_otgphy();
+    }
+}
+
 void usb_drv_init(void)
 {
     logf("%s()", __func__);
+    fiiox5_usb_phy(true);
 
 #ifdef FIIO_X5_USB_STATE_TRACE
     x5_out_rearm_count = 0;
@@ -1626,6 +1648,8 @@ void usb_drv_init(void)
 void usb_drv_exit(void)
 {
     logf("%s()", __func__);
+    if (usb_phy_off)
+        return;
 
 #ifdef FIIO_X5_USB_LOG
     timeout_cancel(&x5_usb_fallback_timeout);

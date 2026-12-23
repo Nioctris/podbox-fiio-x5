@@ -27,6 +27,9 @@
 #include "pcm-internal.h"
 #include "pcm_sink.h"
 #include "cpu.h"
+#ifdef FIIO_X5
+#include "fiio_x5/idle-fiio_x5.h"
+#endif
 #ifdef FIIO_X5_USB_AUDIO_DIRECT_24
 #include "fiio_x5/pcm-fiio-x5-direct.h"
 #endif
@@ -68,6 +71,9 @@ static void sink_set_freq(uint16_t freq)
 #ifdef FIIO_X5_USB_AUDIO_DIRECT_24
     if (pcm24_direct_owned)
         return;
+#endif
+#ifdef FIIO_X5
+    fiiox5_audio_wake();
 #endif
     audiohw_set_frequency(freq);
 }
@@ -199,6 +205,9 @@ static void sink_dma_start(const void *addr, size_t size)
 #ifdef FIIO_X5_USB_AUDIO_DIRECT_24
     if (pcm24_direct_owned)
         return;
+#endif
+#ifdef FIIO_X5
+    fiiox5_audio_wake();
 #endif
     sink_dma_stop();
 

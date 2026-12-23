@@ -11,6 +11,7 @@
 #include "system.h"
 #include "usb.h"
 #include "power-fiio_x5.h"
+#include "idle-fiio_x5.h"
 #include <string.h>
 
 #define AXP192_ADDR                 0x34
@@ -27,6 +28,7 @@
 #define AXP192_REG_GPIO2_CONTROL    0x93
 #define AXP192_REG_GPIO3_CONTROL    0x95
 #define AXP192_REG_BATTERY_VOLTAGE  0x78
+#define AXP192_REG_DISCHARGE        0x7c
 
 #define AXP192_GPIO_ADC_ENABLE_MASK 0x0e
 #define AXP192_GPIO012_MODE_MASK    0x07
@@ -490,6 +492,25 @@ bool charging_state(void)
 
     return axp192_read(AXP192_REG_POWER_STATUS, &status, 1) == 0 &&
            (status & AXP192_STATUS_CHARGING) != 0;
+}
+
+void fiiox5_axp_lock(void)
+{
+    mutex_lock(&axp192_i2c_mutex);
+}
+
+void fiiox5_axp_unlock(void)
+{
+    mutex_unlock(&axp192_i2c_mutex);
+}
+
+int fiiox5_battery_drain(void)
+{
+    unsigned char data[2];
+
+    if (axp192_read(AXP192_REG_DISCHARGE, data, 2) != 0)
+        return -1;
+    return (data[0] << 5) | (data[1] & 0x1f);
 }
 
 void adc_init(void)

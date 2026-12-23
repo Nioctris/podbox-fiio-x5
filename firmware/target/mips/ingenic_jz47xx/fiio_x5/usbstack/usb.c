@@ -45,6 +45,9 @@
 #include "logf.h"
 #include "screendump.h"
 #include "powermgmt.h"
+#ifdef FIIO_X5
+#include "idle-fiio_x5.h"
+#endif
 
 #ifndef BOOTLOADER
 #include "misc.h"
@@ -165,6 +168,9 @@ static struct event_queue usb_queue SHAREDBSS_ATTR;
 static bool usb_mode_reconnect_ready;
 static struct timeout usb_mode_reconnect_timeout;
 static struct timeout usb_mode_teardown_timeout;
+/* Off until external power appears */
+static volatile bool usb_parked;
+static bool usb_parking;
 
 static int usb_mode_teardown_callback(struct timeout *tmo)
 {
@@ -188,6 +194,23 @@ static void usb_schedule_mode_change(void)
      * force a clean detach/reconnect cycle in that case. */
     if (usb_mode_reconnect_ready)
         queue_post(&usb_queue, USB_MODE_CHANGED, 0);
+}
+
+/* From the power thread */
+void fiiox5_usb_park(bool park)
+{
+    /* Every event counts as activity, so post only what will be done. Files
+     * may hold the cards. */
+    if (park ? !usb_parked && usb_state == USB_INSERTED &&
+               usb_mode != USB_MODE_MASS_STORAGE &&
+               !exclusive_storage_requested && !exclusive_storage_enabled :
+               usb_parked)
+        queue_post(&usb_queue, park ? USB_PARK : USB_UNPARK, 0);
+}
+
+bool fiiox5_usb_parked(void)
+{
+    return usb_parked;
 }
 
 void usb_reconnect(void)
@@ -544,7 +567,9 @@ static void NORETURN_ATTR usb_thread(void)
     {
         queue_wait(&usb_queue, &ev);
 
-        reset_poweroff_timer(); /* Any USB event counts */
+        /* Any USB event counts, except for switching USB off */
+        if (ev.id != USB_PARK && !usb_parking)
+            reset_poweroff_timer();
 
         switch(ev.id)
         {
@@ -660,7 +685,24 @@ static void NORETURN_ATTR usb_thread(void)
             /* USB_EXTRACTED: */
 
 #ifdef FIIO_X5_USB_MODE_SELECTOR
+        case USB_UNPARK:
+            if (usb_parked)
+            {
+                usb_parked = false;
+                queue_post(&usb_queue, USB_INSERTED, 0);
+            }
+            break;
+
+        case USB_PARK:
+            if (usb_state != USB_INSERTED ||
+                usb_mode == USB_MODE_MASS_STORAGE)
+                break;
+            usb_parking = true;
+            goto detach;
+
         case USB_MODE_CHANGED:
+            usb_parking = usb_parked = false;
+        detach:
             /* Disconnect hardware before class teardown. This prevents the
              * host from starting another EP0 request while the old drivers
              * are being deconfigured. */
@@ -678,6 +720,13 @@ static void NORETURN_ATTR usb_thread(void)
             /* Transfer and notify events queued before the detach have now
              * been discarded while usb_state was EXTRACTED. */
             usb_stack_enable(false);
+            if (usb_parking)
+            {
+                usb_parking = false;
+                fiiox5_usb_phy(false);
+                usb_parked = true;
+                break;
+            }
             timeout_register(&usb_mode_reconnect_timeout,
                              usb_mode_reconnect_callback, (HZ * 3) / 4, 0);
             break;

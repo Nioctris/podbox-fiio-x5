@@ -79,6 +79,9 @@
 #ifndef SIMULATOR
 /* The LCD driver slides screens itself and tells the time in frames */
 #define HAVE_LCD_SLIDE
+/* The panel goes off this long after the backlight */
+#define HAVE_LCD_SLEEP
+#define LCD_SLEEP_TIMEOUT (5*HZ)
 #define HAVE_LIST_ANIMATION
 
 #define CONFIG_CPU JZ4760B

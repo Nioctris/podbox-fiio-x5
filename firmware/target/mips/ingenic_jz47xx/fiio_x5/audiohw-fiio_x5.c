@@ -11,6 +11,7 @@
 #include "i2c.h"
 #include "kernel.h"
 #include "pcm1792.h"
+#include "idle-fiio_x5.h"
 #ifdef FIIO_X5_USB_AUDIO_DIRECT_24
 #include "pcm-fiio-x5-direct.h"
 #endif
@@ -304,8 +305,11 @@ static bool pcm1792_target_apply_stock_clock(const struct fiiox5_stock_clk *c)
     return true;
 }
 
+static int last_fsel = -1;
+
 void pcm1792_target_set_frequency(int fsel)
 {
+    last_fsel = fsel;
     unsigned int pll1_speed;
     unsigned short mclk_div;
     unsigned short bclk_div;
@@ -427,6 +431,36 @@ void audiohw_postinit(void)
     __gpio_clear_pin(GPIO_LINE_MUTE);
     mdelay(25);
     __gpio_clear_pin(GPIO_HP_MUTE);
+}
+
+volatile bool fiiox5_audiohw_asleep;
+
+/* As audiohw_close(), but the AIC keeps its clock: its registers are used
+ * when sound is stopped or started. */
+void fiiox5_audiohw_sleep(void)
+{
+    audiohw_mute();
+    __gpio_set_pin(GPIO_LINE_MUTE);
+    __gpio_set_pin(GPIO_HP_MUTE);
+    mdelay(5);
+    fiiox5_audiohw_asleep = true;
+    audiohw_unmute(); /* only noted, for pcm1792_restore() */
+    __gpio_clear_pin(GPIO_HP_POWER);
+    __i2s_disable();
+    pll1_disable();
+    analog_power_restore();
+}
+
+/* The same steps as at the start; the outputs stay muted until the end */
+void fiiox5_audiohw_wake(void)
+{
+    pcm1792_target_init();
+    fiiox5_audiohw_asleep = false;
+    pcm1792_restore();
+    if (last_fsel >= 0)
+        pcm1792_target_set_frequency(last_fsel);
+    audiohw_postinit();
+    __aic_flush_tfifo();
 }
 
 void audiohw_close(void)

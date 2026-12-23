@@ -31,6 +31,9 @@
 #include "power.h"
 #include "audio.h"
 #include "usb.h"
+#if defined(FIIO_X5) && !defined(SIMULATOR)
+#include "idle-fiio_x5.h"
+#endif
 #include "powermgmt.h"
 #include "backlight.h"
 #include "lcd.h"
@@ -859,6 +862,10 @@ static void power_thread(void)
         /* Perform target tasks */
         charging_algorithm_step();
 
+#if defined(FIIO_X5) && !defined(BOOTLOADER) && !defined(SIMULATOR)
+        fiiox5_idle_step(pwr & POWER_INPUT);
+#endif
+
         /* check if some idle or sleep timer wears off */
         handle_auto_poweroff();
 
@@ -1223,10 +1230,22 @@ void set_keypress_restarts_sleep_timer(bool enable)
 }
 
 #ifndef BOOTLOADER
+/* A cable that keeps the player from switching off */
+static bool usb_holds_power(void)
+{
+#ifdef FIIO_X5
+    /* Its USB driver cannot see the cable and always reports one. The PMIC
+     * can, see charger_input_state. */
+    return false;
+#else
+    return usb_inserted();
+#endif
+}
+
 static void handle_sleep_timer(void)
 {
     if (TIME_AFTER(current_tick, sleeptimer_endtick)) {
-        if (usb_inserted()
+        if (usb_holds_power()
 #if CONFIG_CHARGING
             || charger_input_state != NO_CHARGER
 #endif
@@ -1284,7 +1303,7 @@ void handle_auto_poweroff(void)
 #if CONFIG_TUNER
         !(get_radio_status() & FMRADIO_PLAYING) &&
 #endif
-        !usb_inserted() &&
+        !usb_holds_power() &&
         (audio_stat == 0 ||
          audio_stat == (AUDIO_STATUS_PLAY | AUDIO_STATUS_PAUSE)))
     {

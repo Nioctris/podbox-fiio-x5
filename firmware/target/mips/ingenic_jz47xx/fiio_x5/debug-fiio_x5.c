@@ -6,6 +6,7 @@
  ****************************************************************************/
 
 #include "config.h"
+#include "idle-fiio_x5.h"
 
 #include "audiohw.h"
 #include "cpu.h"
@@ -1208,6 +1209,28 @@ void fiiox5_debug_serial_receive(const unsigned char *data, int length)
                  c[9], c[10]);
         debug_send(reply);
     }
+    else if (!strcmp(command, "idle"))
+    {
+        static const char *const names[] = { "screen", "sound", "dark", "idle" };
+        struct fiiox5_drain d[FIIOX5_DRAIN_STATES];
+        uint32_t s[4];
+        int n;
+
+        fiiox5_idle_state(s, d);
+        n = snprintf(reply, sizeof(reply), "IDLE audio=%lu/%lu usb=%lu/%lu",
+                     (unsigned long)s[0], (unsigned long)s[2],
+                     (unsigned long)s[1], (unsigned long)s[3]);
+        /* name=seconds:average:lowest:highest in mA */
+        for (int i = 0; i < FIIOX5_DRAIN_STATES; ++i)
+            n += snprintf(reply + n, sizeof(reply) - n, " %s=%lu:%lu:%lu:%lu",
+                          names[i], (unsigned long)d[i].samples / 2,
+                          (unsigned long)(d[i].samples ?
+                                          d[i].sum / d[i].samples / 2 : 0),
+                          (unsigned long)d[i].min / 2,
+                          (unsigned long)d[i].max / 2);
+        snprintf(reply + n, sizeof(reply) - n, "\r\n");
+        debug_send(reply);
+    }
     else if (!strcmp(command, "audioclk"))
     {
         unsigned int c[7];
@@ -1438,7 +1461,7 @@ void fiiox5_debug_serial_receive(const unsigned char *data, int length)
     }
     else if (!strcmp(command, "help"))
     {
-        debug_send("commands: ping lcd storage sector0 sdstate sdpower sdtrace sdprobe power hpfp hpfpa hpfps clock audio lcd-dma <0-3> lcd-part <a-k|=> lcd-peek <hex> lcd-test lcd-sync [0|1] lcd-mark <line> [us] lcd-tear lcd-clock <hex> lcd-pace usb-log <n> lcd-bench lcd-gpio <nops> key-* fb-info fb <offset> fs-info fs-stat fs-mkdir fs-put fs-abort hwstub help\r\n");
+        debug_send("commands: ping lcd storage sector0 sdstate sdpower sdtrace sdprobe power idle hpfp hpfpa hpfps clock audio lcd-dma <0-3> lcd-part <a-k|=> lcd-peek <hex> lcd-test lcd-sync [0|1] lcd-mark <line> [us] lcd-tear lcd-clock <hex> lcd-pace usb-log <n> lcd-bench lcd-gpio <nops> key-* fb-info fb <offset> fs-info fs-stat fs-mkdir fs-put fs-abort hwstub help\r\n");
     }
     else
     {

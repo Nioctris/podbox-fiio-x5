@@ -34,12 +34,6 @@ unsigned long fiiox5_usec_timer(void)
     return ticks * (1000000 / HZ) + count / 3;
 }
 
-/* The panel is never switched off; the backlight is */
-bool lcd_active(void)
-{
-    return true;
-}
-
 void lcd_set_sleep_after_backlight_off(int timeout_seconds)
 {
     (void)timeout_seconds;

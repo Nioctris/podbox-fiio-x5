@@ -241,4 +241,24 @@ for mode in ('start', 'end', 'early'):
 d = boot('end'); d.te = 'dead'; slide(d, 0, 0, W, H, 100, 300, 0); d.check('slide with the mark lost'); d.te = 'ok'
 d = boot('end'); d.hang = True; d.call('fiiox5_lcd_gpio_delay', 0); [slide(d, 0, 0, W, H, k, W - k, 0) for k in (100, 200, 300)]; ck('stuck controller: slide refused', slide(d, 0, 0, W, H, 100, 300, 0) == 0 and (d.r('lcd_bus') & 0xff) == 0); d.err.clear(); d.draw(0, 0, W, H); d.call('lcd_update'); d.check('  picture by GPIO')
 d = Dev(); d.call('lcd_set_viewport', 0); d.call('lcd_init_device'); ck('GPIO only: no slide', slide(d, 0, 0, W, H, 100, 300, 0) == 0)
+# Sleep: the panel loses its supply, and its memory and registers with it
+def asleep(d): return d.r('lcd_asleep') & 0xff
+def lose(d): d.p.gram = array('H', [0x5a5a]) * (W * H); d.p.reset()
+if 'lcd_sleep' in sym:
+    d = boot('end')
+    d.u.hook_add(UC_HOOK_CODE, d.stub, None, sym['send_event'], sym['send_event'])
+    for i in range(4):
+        d.draw(0, 0, W, H); d.call('lcd_update'); d.call('lcd_sleep')
+        ck(f'sleep {i}: display off, supply off, bus released', asleep(d) == 1 and d.p.regs.get(7) == 0 and not d.port[5][0] & 1 and not d.port[2][1] & 0xc30fc and not d.port[4][1] >> 4 & 1 and not d.err, d.err[:2])
+        lose(d); k = d.frames; clk = d.call('lcd_anim_clock')
+        d.draw(0, 0, W, H); d.call('lcd_update'); d.draw(7, 9, 60, 60); d.call('lcd_update_rect', 7, 9, 60, 60)
+        ck('  no frames while asleep, slides accepted', d.frames == k and slide(d, 0, 0, W, H, 100, 300, 0) == 1 and d.frames == k)
+        d.img = array('H', bytes(d.u.mem_read(A(FB), 2 * W * H)))
+        d.call('lcd_sleep'); d.call('lcd_awake'); d.check('  awake with the current picture')
+        ck('  panel set up again, supply on', asleep(d) == 0 and d.port[5][0] & 1 and d.p.regs.get(7) == 0x100 and d.p.regs[0xd] == 0x80a0 and (d.r('lcd_bus') & 0xff) == 2)
+        k = d.synced; storm(d, '  random updates', 8); ck('  in step with the panel', d.synced > k and d.r('lcd_sync') & 0xff == 1)
+    d.call('lcd_awake'); d.check('awake twice')
+    d.call('lcd_sleep'); lose(d); d.call('fiiox5_lcd_gpio_delay', 0); d.draw(0, 0, W, 40); d.call('fiiox5_lcd_emergency_update'); d.check('panic screen from sleep')
+    d = boot('end'); d.u.hook_add(UC_HOOK_CODE, d.stub, None, sym['send_event'], sym['send_event']); d.call('fiiox5_lcd_gpio_delay', 0)
+    d.call('lcd_sleep'); lose(d); d.hang = True; d.draw(0, 0, W, H); d.call('lcd_awake'); d.err.clear(); d.check('controller stuck at waking: picture by GPIO')
 print('ALL OK' if not bad else f'{bad} FAILED'); sys.exit(bool(bad))
