@@ -12,7 +12,7 @@ import sys
 import qrcode
 from PIL import Image
 
-URL = 'https://github.com/anthonyfletcher/podbox'
+URL = 'https://github.com/Nioctris/podbox-fiio-x5'
 LOGO_W = 200   # pixels on screen; kept even so mask rows pack to whole bytes
 
 

@@ -251,3 +251,10 @@ for name in ("scrim", "scrim_p"):
     (out / "themes" / f"{name}.cfg").write_text(s)
 s = s.replace("#noir\n", "#vinyl\n", 1).replace("wps: scrim_p\n", "wps: vinyl\n")
 (out / "themes" / "vinyl.cfg").write_text(s)
+# What a player without a config.cfg starts with
+s = (src.parents[1] / "default-config.cfg").read_text()
+s, n = re.subn(r"/18-noto-sans(-bold)?\.fnt", r"/19-noto-sans\1.fnt", s)
+if n != 2:
+    sys.exit("default-config.cfg: fonts not found")
+(out / "default-config.cfg").write_text(
+    s + "\n# the X5 panel shows them at 62 Hz\nscreen transitions: slide\n")

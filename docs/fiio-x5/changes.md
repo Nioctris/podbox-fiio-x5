@@ -1,0 +1,58 @@
+# Changes in the FiiO X5 port
+
+Newest first. The numbers are those of the test builds; there are no releases yet. The original's
+changes are in [`docs/podbox/upgrade-notes.md`](../podbox/upgrade-notes.md).
+
+**21**
+- One script builds everything for the card, `factory.x5` included.
+- The About screen says that this is an unofficial port and links to it.
+
+**20**
+- The games fill the width of the screen, 400×300 instead of 320×240 in a corner, and so do the
+  score tables.
+- The wheel works in the games.
+- Settings for hardware the X5 lacks are gone: accessories, hardware click, disk spindown, pause on
+  unplug, backlight on hold, LCD sleep delay, skipping the iPod's games.
+
+**19**
+- The record no longer drops frames (0 of 2915 late on the player, 1% before). A finished frame
+  waits in line for the panel instead of the processor waiting for it: 41% load instead of 92%.
+
+**18**
+- The cause of the record's stutter: sending its frame marked the whole screen for redrawing five
+  times a second.
+
+**14 to 17**
+- Steadier record: one frame for each scan of the panel, started by its mark, with only the changed
+  parts converted. Debug commands `lcd-pace`, `lag` and `lag-pc`.
+
+**13**
+- The **vinyl** theme.
+- Loading a theme no longer makes the font smaller.
+
+**12**
+- A tap of Power switches the screen off and on, on any screen, while the music plays on.
+- The sleep timer and the idle timer switch the player off. They never did, as the USB driver always
+  reported a cable.
+- Idle power saving: the panel, the USB transceiver and the audio path are switched off.
+
+**11**
+- Gradients instead of black where there is no album art.
+
+**10**
+- The USB DAC screen in the theme's look.
+- USB Files reads at 7.3 MB/s; its screen sends only what changed.
+
+**4 to 9**
+- USB Files has a screen of its own, in the theme's look: speed, how full the cards are, amounts read
+  and written. It opens as soon as the mode is chosen, and leaving it returns to the mode before.
+
+**3**
+- USB: Files, Charge Only, Dev / Debug and DAC, with recording.
+- Holding Power on the DAC screen switches the player off and closes the recording.
+
+**2**
+- Sound. Text, rows and icons 8% larger. The selector and the lists move smoothly.
+
+**1**
+- First image that starts on the player.

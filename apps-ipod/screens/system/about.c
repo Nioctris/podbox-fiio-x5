@@ -33,7 +33,7 @@
 #define AB_TEXT_W  (LCD_WIDTH - 2 * AB_PAD - AB_GAP - AB_QR_SIZE)
 
 #ifdef FIIO_X5
-static const char ab_tagline[] = "PodBox for the FiiO X5.";
+static const char ab_tagline[] = "Unofficial PodBox port for the FiiO X5.";
 #else
 static const char ab_tagline[] = "Rockbox, reworked for the iPod.";
 #endif
