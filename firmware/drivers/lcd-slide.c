@@ -84,7 +84,8 @@ bool lcd_updates_held(void)
 
 /* The hold is over before this runs, so the update goes through. From the
  * framebuffer, as the thread whose update ended the hold may have a viewport
- * with a buffer of its own set. */
+ * with a buffer of its own set. Without lcd_set_viewport(), which marks what
+ * was current as dirty: the playback screen would redraw all of itself. */
 static void send_deferred(void)
 {
 #ifdef HAVE_LCD_UPDATE_RECTS
@@ -95,17 +96,17 @@ static void send_deferred(void)
         return;
     memcpy(rects, deferred, sizeof(rects));
     drop_deferred();
-    struct viewport *vp = lcd_set_viewport(NULL);
+    struct viewport *vp = lcd_set_viewport_ex(NULL, 0);
     lcd_update_rects(rects, count);
-    lcd_set_viewport(vp);
+    lcd_set_viewport_ex(vp, 0);
 #else
     if (x0 >= x1)
         return;
     int x = x0, y = y0, width = x1 - x0, height = y1 - y0;
     drop_deferred();
-    struct viewport *vp = lcd_set_viewport(NULL);
+    struct viewport *vp = lcd_set_viewport_ex(NULL, 0);
     lcd_update_rect(x, y, width, height);
-    lcd_set_viewport(vp);
+    lcd_set_viewport_ex(vp, 0);
 #endif
 }
 

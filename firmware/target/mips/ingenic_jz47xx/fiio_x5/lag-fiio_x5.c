@@ -39,7 +39,9 @@ void fiiox5_lag_tick(void)
 {
     unsigned long pc, ra = SAVED_RA;
 
-    if (USEC_TIMER - started < STUCK_USEC)
+    /* The timer has started over and the tick is not counted yet, so
+     * USEC_TIMER is one tick behind here */
+    if ((long)(USEC_TIMER + 1000000 / HZ - started) < STUCK_USEC)
         return;
     asm volatile("mfc0 %0, $14" : "=r" (pc)); /* EPC: what this interrupted */
     pc &= PLACE_MASK;

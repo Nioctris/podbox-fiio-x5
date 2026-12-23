@@ -159,7 +159,11 @@ def slide():
     ret(1)
 slides=[]
 hook('lcd_init_device',lambda:ret())
-hook('lcd_update_rect',lambda:upd(0)); hook('lcd_update',lambda:upd(1))
+
+def updheld(): # as the driver does: the hold behind lcd-slide.h gets it first
+    upd(0)
+    if 'lcd_hold_rect' in sym: Wr(PC,sym['lcd_hold_rect'])
+hook('lcd_update_rect',updheld); hook('lcd_update',lambda:upd(1))
 if 'lcd_update_rects' in sym: hook('lcd_update_rects',lambda:upd(0))
 if 'lcd_slide_rect' in sym: hook('lcd_slide_rect',slide)
 for f in ('backlight_hw_init',): hook(f,lambda:ret(1))
@@ -178,9 +182,29 @@ if os.environ.get('PROFILE'): # PROFILE=function,tick: instructions by function 
         prof[adr[bisect.bisect_right(ks,a)-1][1]]+=n//4
     u.hook_add(UC_HOOK_BLOCK,pblk)
     atexit.register(lambda:print('profile',pf,'calls',pst['n'],'each',sum(prof.values())//max(pst['n'],1),[(k,v//max(pst['n'],1)) for k,v in prof.most_common(22)]))
+if os.environ.get('GAP'): # GAP=function,tick: work of the calling thread from each return of it to its next entry, by function; gaps over 20000 instructions
+    gf,gt=os.environ['GAP'].split(','); gt=int(gt); import bisect,collections
+    gadr=sorted((v&0x1fffffff,k) for k,v in sym.items() if v>=0x80000000); gks=[a for a,_ in gadr]
+    G={'on':0,'ra':None,'c':collections.Counter(),'m':collections.Counter(),'all':[]}
+    def gblk(uc,a,n,_):
+        a&=0x1fffffff
+        if a==sym[gf]&0x1fffffff:
+            if G['on'] and sum(G['c'].values())>3000: G['all'].append((tick,G['c'],G['m']))
+            G['on']=0; G['ra']=R(RA)&0x1fffffff if tick>=gt else None; return
+        if a==G['ra']: G['ra']=None; G['on']=1; G['c']=collections.Counter(); G['m']=collections.Counter()
+        if G['on']: G['c'][gadr[bisect.bisect_right(gks,a)-1][1]]+=n//4
+    def gstart(uc,a,n,_):
+        if tick>=gt and not G.get('h'): G['h']=u.hook_add(UC_HOOK_BLOCK,gblk); u.ctl_flush_tb() if hasattr(u,'ctl_flush_tb') else None
+    u.hook_add(UC_HOOK_CODE,gstart,None,sym[gf],sym[gf])
+    def gout():
+        n=max(len(G['all']),1); t=collections.Counter()
+        for _,c,_m in G['all']: t+=c
+        print('gap',gf,'long ones',len(G['all']),'at',[x[0] for x in G['all']][-20:],'instructions each',sum(t.values())//n)
+        print('  '+' '.join('%s=%.1f'%(k,v/n) for k,v in t.most_common()))
+    atexit.register(gout)
 for f in filter(None,os.environ.get('RECTS','').split(',')): # RECTS=function,...: its last calls with x, y, width, height
     L=[]; u.hook_add(UC_HOOK_CODE,lambda uc,a,n,L:L.append((tick,R(A0),R(A1),R(A2),R(A3),where(R(RA)).split()[1])),L,sym[f],sym[f])
-    atexit.register(lambda f=f,L=L:print('rects',f,len(L),*L[-70:],sep='\n '))
+    atexit.register(lambda f=f,L=L:print('rects',f,len(L),*L[-int(os.environ.get('LAST',70)):],sep='\n '))
 for f in filter(None,os.environ.get('TICKS','').split(',')): # TICKS=function,...: when each is called
     L=[]; u.hook_add(UC_HOOK_CODE,lambda uc,a,n,L:L.append(tick),L,sym[f],sym[f])
     atexit.register(lambda f=f,L=L:print('ticks',f,len(L),L[-400:]))
