@@ -789,6 +789,48 @@ void fiiox5_host_get_info(struct fiiox5_host_info *i)
 
 /*--- The adapter ---*/
 
+/* The pull-up of the ID contact is in the PHY. The PHY of a device has it
+ * off, and then the contact is low without an adapter too. */
+static bool adapter_plugged_in(void)
+{
+    const uint32_t mask = USBPCR_OTG_DISABLE | (3u << 28);
+    static bool noted;
+    uint32_t before;
+    bool low = true;
+
+    if (!fiiox5_host_adapter())
+        return false;
+    /* The port does not turn round meanwhile */
+    mutex_lock(&host_mtx);
+    if (host_active)
+    {
+        mutex_unlock(&host_mtx);
+        return true;
+    }
+    fiiox5_usb_phy(true);
+    __cpm_resume_otgphy();      /* whatever it was at the start */
+    before = REG_CPM_USBPCR & mask;
+    REG_CPM_USBPCR = (REG_CPM_USBPCR & ~mask) | (3u << 28);
+    for (int i = 0; i < 6 && low; i++)
+    {
+        udelay(200);
+        low = fiiox5_host_adapter();
+        if (low)
+            sleep(HZ/100);
+    }
+    REG_CPM_USBPCR = (REG_CPM_USBPCR & ~mask) | before;
+    /* A cable may have come meanwhile */
+    if (fiiox5_usb_parked())
+        fiiox5_usb_phy(false);
+    mutex_unlock(&host_mtx);
+    if (!low && !noted)
+    {
+        noted = true;
+        fiiox5_host_note("ID contact: low only without its pull-up");
+    }
+    return low;
+}
+
 /* Turns the port round when an adapter is plugged in and back when it is
  * taken out, and tells the drive what is there */
 static void NORETURN_ATTR host_thread(void)
@@ -803,9 +845,10 @@ static void NORETURN_ATTR host_thread(void)
 
         sleep(on ? HZ/5 : HZ/2);
         on = usb_host_probe_active();
-        want = fiiox5_host_adapter() &&
-               (on || (!fiiox5_external_power() &&
-                       usb_get_mode() != USB_MODE_MASS_STORAGE));
+        want = on ? fiiox5_host_adapter() :
+               !fiiox5_external_power() &&
+               usb_get_mode() != USB_MODE_MASS_STORAGE &&
+               adapter_plugged_in();
         if (on)
         {
             usb_drv_host_poll(&st);
@@ -829,7 +872,7 @@ void fiiox5_host_init(void)
     static long host_stack[(DEFAULT_STACK_SIZE * 2) / sizeof(long)];
 
     mutex_init(&host_mtx);
-    /* An input with its pull-up, as the stock firmware reads it */
+    /* As the stock firmware sets it */
     __gpio_as_input(PIN_ID);
     __gpio_enable_pull(PIN_ID);
     fiiox5_drive_init();

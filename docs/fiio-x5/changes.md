@@ -3,6 +3,10 @@
 Newest first. The numbers are those of the test builds; there are no releases yet. The original's
 changes are in [`docs/podbox/upgrade-notes.md`](../podbox/upgrade-notes.md).
 
+**26**
+- Without a cable or an adapter 25 went on and off as a USB host every 2.5 seconds: the ID contact
+  has its pull-up in the PHY, which a device has off. It is switched on now to look at the contact.
+
 **25**
 - A flash drive on an OTG adapter is one more drive: `<USB8>` under Files, read only, FAT32. The
   player becomes a USB host when an adapter is plugged in and a device again when it is taken out.

@@ -1707,6 +1707,11 @@ static bool dbg_usb_host_probe(void)
         return ret;
 #endif
 #ifdef FIIO_X5
+    unsigned long kb, ticks;
+    int errors;
+    fiiox5_drive_speed(&kb, &ticks, &errors);
+    fiiox5_host_note("drive now: %s, %lu kB in %lu ticks, %d errors",
+                     fiiox5_drive_state(), kb, ticks, errors);
     otg_save_journal();
 #else
     usb_set_host_probe(false);
