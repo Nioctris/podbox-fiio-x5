@@ -43,10 +43,6 @@
 #define O_NOISODECODE 0
 #endif
 
-#ifdef UTF8PROC_EXPORTS
-#include "utf8proc.h"
-#endif
-
 #define getle16(p) (p[0] | (p[1] << 8))
 #define getbe16(p) ((p[0] << 8) | p[1])
 
@@ -431,12 +427,21 @@ unsigned char* utf16decode(const unsigned char *utf16, unsigned char *utf8,
     unsigned long ucs;
 
     while (count > 0 && utf8_size > 0) {
-        /* Check for a surrogate pair */
-        if (*(utf16 + le) >= 0xD8 && *(utf16 + le) < 0xE0) {
-            ucs = 0x10000 + ((utf16[1 - le] << 10) | ((utf16[le] - 0xD8) << 18)
-                  | utf16[2 + (1 - le)] | ((utf16[2 + le] - 0xDC) << 8));
+        /* Check for a surrogate pair: a high half, then a low one */
+        if (count >= 2 && utf16[le] >= 0xD8 && utf16[le] < 0xDC
+            && utf16[2 + le] >= 0xDC && utf16[2 + le] < 0xE0) {
+            ucs = 0x10000 + (((unsigned long)utf16[1 - le] << 10)
+                  | ((unsigned long)(utf16[le] - 0xD8) << 18)
+                  | utf16[2 + (1 - le)]
+                  | ((unsigned long)(utf16[2 + le] - 0xDC) << 8));
             utf16 += 4;
             count -= 2;
+        } else if (utf16[le] >= 0xD8 && utf16[le] < 0xE0) {
+            /* half of a pair without the other, or the last unit: the
+               replacement character, and the unit after it read as it is */
+            ucs = 0xFFFD;
+            utf16 += 2;
+            count -= 1;
         } else {
             ucs = utf16[le] << 8 | utf16[1 - le];
             utf16 += 2;
@@ -655,32 +660,11 @@ const char * get_codepage_name(int cp)
     return cp_info[cp].name;
 }
 
-#ifdef UTF8PROC_EXPORTS
-static utf8proc_int32_t normbuf[2048];
-static struct mutex norm_mutex SHAREDBSS_ATTR;
-
-void utf8_normalize(char *string)
-{
-    utf8proc_ssize_t result, orig;
-
-    if (!string || !*string)
-         return;
-
-    mutex_lock(&norm_mutex);
-    orig = strlen(string);
-    result = utf8proc_decompose(string, 0, normbuf, sizeof(normbuf)/4 -1, UTF8PROC_NULLTERM);
-    if (result > 0) {
-        result = utf8proc_reencode(normbuf, result, UTF8PROC_NULLTERM|UTF8PROC_COMPOSE|UTF8PROC_STABLE);
-        if (result > 0 && result <= orig && strcmp((char*)normbuf, string))
-            strcpy(string, (char*)normbuf);
-    }
-    mutex_unlock(&norm_mutex);
-}
-
+#ifdef HAVE_UTF8_NORMALIZE
+/* utf8_normalize() is in nfc.c */
 void unicode_init(void)
 {
     cp_lock_init();
-    mutex_init(&norm_mutex);
 }
 
 #endif

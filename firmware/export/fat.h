@@ -130,7 +130,6 @@ int fat_create_file(struct fat_file *parent, const char *name,
                     struct fat_direntry *fatent);
 bool fat_dir_is_parent(const struct fat_file *dir, const struct fat_file *file);
 bool fat_file_is_same(const struct fat_file *file1, const struct fat_file *file2);
-int fat_fstat(struct fat_file *file, struct fat_direntry *entry);
 int fat_open(const struct fat_file *parent, long startcluster,
              struct fat_file *file);
 int fat_open_rootdir(IF_MV(int volume,) struct fat_file *dir);
@@ -175,6 +174,7 @@ void fat_rewinddir(struct fat_dirscan_info *scan);
 bool fat_ismounted(IF_MV_NONVOID(int volume));
 int fat_mount(IF_MV(int volume,) IF_MD(int drive,) unsigned long startsector);
 int fat_unmount(IF_MV_NONVOID(int volume));
+int fat_commit(IF_MV_NONVOID(int volume));
 
 /** Debug screen stuff **/
 #if defined(MAX_VIRT_SECTOR_SIZE) || defined(MAX_VARIABLE_LOG_SECTOR)

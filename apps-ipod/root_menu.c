@@ -32,6 +32,11 @@
 #include "speech/talk.h"
 #include "audio.h"
 #include "screens/shortcuts.h"
+#ifdef HAVE_HOTSWAP
+#include "storage.h"
+#include "mv.h"
+#include "pathfuncs.h"
+#endif
 
 /* gui api */
 #include "widgets/list.h"
@@ -44,10 +49,16 @@
 #include "screens/browse/browser.h"
 #include "screens/browse/browser_db.h"
 #include "screens/browse/ebook_shelf.h"
+#include "input/pad.h"
+#ifdef HAVE_ARCADE
 #include "games/arcade/shelf.h"
+#endif
 #include "files/file_index.h"
+#include "files/book_index.h"
 #include "screens/playback/wps.h"
 #include "playlist/playlist.h"
+#include "playlist/stations.h"
+#include "screens/playback/radio_tuner.h"
 #include "database/sound_mix.h"
 #include "playlist/viewer.h"
 #include "playlist/catalog.h"
@@ -338,6 +349,30 @@ static int browser(void* param)
             }
             else
             {
+#ifdef HAVE_HOTSWAP
+                /* A folder on a card that is out opens the root instead */
+                bool ejected = false;
+                for (int i = 0; i < NUM_VOLUMES; i++)
+                {
+                    char vol_string[VOL_MAX_LEN + 1];
+                    if (!volume_removable(i))
+                        continue;
+                    get_volume_name(i, vol_string);
+                    if (!volume_present(i) &&
+                        (strstr(last_folder, vol_string)
+#ifdef HAVE_HOTSWAP_STORAGE_AS_MAIN
+                         || i == 0
+#endif
+                        ))
+                    {
+                        ejected = true;
+                        break;
+                    }
+                }
+                if (ejected)
+                    strcpy(folder, "/");
+                else
+#endif /* HAVE_HOTSWAP */
                     strcpy(folder, last_folder);
             }
             push_current_activity(ACTIVITY_FILEBROWSER);
@@ -534,23 +569,12 @@ static int browser(void* param)
                 row_table = tc->currtable;
             }
             /* Leave the database browser as a fresh Music entry would find it.
-             *
-             * A shortcut enters at dirlevel 0 so one BACK leaves, which means
-             * it never passes back through the Music menu -- and it was that
-             * pass that used to put currtable right, browser_db_exit()
-             * restoring it from table_history on the way up. Without it,
-             * currtable was left pointing at the shortcut's own listing, and
-             * the plain Music entry inherits whatever is there: choosing Music
-             * opened the album list, and every later database screen was
-             * confused in turn.
-             *
-             * Same repair, and the same reason, as GO_TO_ALBUM_COVERS_TRACKS
-             * below. Clearing the resume position with it is deliberate:
-             * dirlevel and currtable have to agree, so keeping a stored depth
-             * against a reset table is what caused this in the first place.
-             * These shortcuts used to leave the Music position alone; entering
-             * at level 0 is what costs that, and a shortcut that quietly
-             * breaks Music is the worse trade. */
+             * A shortcut enters at dirlevel 0 so one BACK leaves, so it never
+             * passes back up through the Music menu, where browser_db_exit()
+             * restores currtable from table_history. Left alone, currtable
+             * points at the shortcut's own listing, and the next plain Music
+             * entry opens that instead. The resume position is cleared with
+             * it, as dirlevel and currtable have to agree. */
             tc->dirlevel = last_ft_dirlevel;
             tc->currtable = 0;
             last_db_dirlevel = 0;
@@ -576,57 +600,27 @@ static int browser(void* param)
 
         case GO_TO_ALBUM_COVERS_TRACKS:
             tc->dirlevel = last_ft_dirlevel;
-            /* enter_album_tracks_directly() left tc->currtable/currextra
-             * pointing at the album's flat track listing (TABLE_NAVIBROWSE,
-             * extra=1) -- unlike dirlevel, nothing here ever restored those.
-             * A later, unrelated GO_TO_DBBROWSER ("Music") entry doesn't
-             * reset currtable itself (it assumes whatever's left over from
-             * the last real Music session), so it silently inherited this
-             * album's stale view instead of the actual Music resume point --
-             * observed as: start playing a track from here, open the plain
-             * Music menu later, and it opens back into this exact album
-             * even though dirlevel claims to be at the top, so BACK skips
-             * straight past Artist/base-Music-menu to the main menu. Reset
-             * currtable to 0 (forces browser_db_load()'s fresh-root path) and
-             * clear the Music resume position so the next Music entry
-             * always starts at the base Music menu rather than in an
-             * inconsistent dirlevel/currtable state. */
+            /* enter_album_tracks_directly() leaves currtable/currextra at the
+             * album's flat track listing, and a later plain Music entry does
+             * not reset currtable itself, so it would open this album with
+             * dirlevel claiming the top. currtable 0 forces
+             * browser_db_load()'s fresh-root path, and the Music resume
+             * position is cleared so the two agree. */
             tc->currtable = 0;
             last_db_dirlevel = 0;
             last_db_selection = 0;
-            /* Unlike the general tag-tree browse cases above, redirecting
-             * GO_TO_ROOT here is safe: this entry point is only ever reached
-             * from Album covers (never from the main Music menu), and
-             * browser_db.c's enter_album_tracks_directly() never advances
-             * dirlevel past 0 -- so there's no deeper history that a
-             * redirect could hijack or trap the user in, unlike an earlier
-             * version of this that tried the same translation for the
-             * general two-hop Album browse (GO_TO_ROOT there is ambiguous
-             * between "backed out" and "pressed MENU" *at any depth*, which
-             * did trap users). Requested explicitly: BACK from an album's
-             * track list should return straight to Album covers, not the
-             * main menu.
+            /* BACK from an album's track list returns straight to Album
+             * covers, not the main menu. Redirecting GO_TO_ROOT is safe here
+             * and nowhere else in the tag-tree cases: this entry point is
+             * reached only from Album covers and never passes dirlevel 0, so
+             * GO_TO_ROOT can only mean BACK or MENU, and
+             * browser_left_by_menu() tells them apart.
              *
-             * GO_TO_PREVIOUS, not GO_TO_ALBUM_COVERS directly: this case's
-             * items[] entry is invoked through load_screen(), which already
-             * tracks "the screen active before this one" itself (its local
-             * old_previous, restored into the global last_screen exactly
-             * when a callee returns GO_TO_PREVIOUS). Returning
-             * GO_TO_ALBUM_COVERS directly bypassed that and left last_screen
-             * pointing at GO_TO_ALBUM_COVERS_TRACKS itself (the screen that
-             * "ran" from load_screen()'s point of view) -- a value that
-             * only makes sense as a one-shot dispatch armed by Album
-             * covers' own select handler, never as something to resume.
-             * The next time Album covers' own quick-MENU (PF_QUIT) returned
-             * GO_TO_PREVIOUS, root_menu()'s loop resolved *that* against
-             * the poisoned last_screen and re-entered the plain database
-             * browser instead of Album covers -- an endless bounce between
-             * Album covers and the bare Music menu that never reached the
-             * real main menu. GO_TO_PREVIOUS here instead lets
-             * load_screen()'s own bookkeeping do this correctly: it was
-             * called with old_previous already equal to GO_TO_ALBUM_COVERS
-             * (Album covers is the only caller of this entry point), so
-             * returning GO_TO_PREVIOUS resolves back to exactly that. Menu
+             * Trap: GO_TO_PREVIOUS, never GO_TO_ALBUM_COVERS. load_screen()
+             * restores last_screen from its old_previous, which is Album
+             * covers, only on GO_TO_PREVIOUS; any other code leaves
+             * last_screen at GO_TO_ALBUM_COVERS_TRACKS, and Album covers'
+             * next GO_TO_PREVIOUS then bounces to the bare Music menu. Menu
              * is not redirected: it goes to the main menu, as in any list. */
             if (ret_val == GO_TO_ROOT && !browser_left_by_menu())
                 ret_val = GO_TO_PREVIOUS;
@@ -664,35 +658,53 @@ static int plugins_browser_removed(void* param)
     return GO_TO_ROOT;
 }
 
+/* While a computer plays through the sound card, the player's own playback is
+ * refused, and Now Playing shows the stream as Line In. Not while the player
+ * streams to a DAC, where its playback carries on. */
+static bool line_in_playing(void)
+{
+#ifdef USB_ENABLE_AUDIO
+    return usb_audio_get_active() && usb_audio_get_playing();
+#else
+    return false;
+#endif
+}
+
 static int wpsscrn(void* param)
 {
     int ret_val = GO_TO_PREVIOUS;
     int audstatus = audio_status();
+    bool line_in = line_in_playing();
     (void)param;
 
-#ifdef USB_ENABLE_AUDIO
-    /* While a computer plays through the sound card, the player's own
-     * playback is refused, so there is nothing for the WPS to show. Said
-     * before the activity changes: pushing it redraws the screen for a WPS
-     * that would then not open. Not while the player streams to a DAC, where
-     * its playback carries on. */
-#ifdef FIIO_X5
-    if (usb_audio_get_active())
-#else
-    if (usb_audio_get_active() && usb_audio_get_playing())
-#endif
-    {
-        splash(HZ*2, ID2P(LANG_USB_DAC_ACTIVE));
-        return GO_TO_PREVIOUS;
-    }
-#endif
-    push_current_activity(ACTIVITY_WPS);
+    /* Playing, the WPS opens at once and clears the screen for its first
+     * frame, so a render of the bar for the new activity would be thrown
+     * away; the other two ways in can show a splash or a question first */
+    if (audstatus || line_in)
+        push_activity_without_refresh(ACTIVITY_WPS);
+    else
+        push_current_activity(ACTIVITY_WPS);
 
+#ifdef USB_ENABLE_AUDIO
+    if (line_in)
+        ret_val = gui_wps_show_line_in();
+    else
+#endif
     if (audstatus)
     {
         talk_shutup();
-        ret_val = gui_wps_show();
+        /* A station on air is the radio's to show; paused, Now Playing's,
+         * which can play it again. Party Mode keeps the radio shut. */
+        if (stations_playing() >= 0 && !(audstatus & AUDIO_STATUS_PAUSE)
+            && !global_settings.party_mode)
+            ret_val = radio_tuner();
+        else
+            ret_val = gui_wps_show();
     }
+    /* A station stopped -- by its own Stop or a theme change -- is tuned in
+     * again by the radio, live */
+    else if (stations_playing() >= 0 && !global_settings.party_mode)
+        ret_val = radio_tuner();
     else if (global_status.resume_index != -1)
     {
         DEBUGF("Resume index %d crc32 %lX offset %lX\n",
@@ -765,13 +777,16 @@ static int wps_back_to(int screen)
 
 /* The screens that slide in and out with Screen Transitions: lists, which
  * draw once and wait for a button. Now Playing slides too, the whole screen,
- * its exits to a list beginning the slide away from it in wps.c. */
+ * its exits to a list beginning the slide away from it in wps.c, and so do
+ * the carousels, which send theirs after their first frame. */
 static bool slides(int screen)
 {
     if (screen >= GO_TO_TAGNAVI_FIRST && screen <= GO_TO_TAGNAVI_LAST)
         return true;
     switch (screen)
     {
+        case GO_TO_ALBUM_COVERS:
+        case GO_TO_ARTIST_PORTRAITS:
         case GO_TO_FILEBROWSER:
         case GO_TO_DBBROWSER:
         case GO_TO_PODCASTS:
@@ -780,6 +795,7 @@ static bool slides(int screen)
         case GO_TO_PLAYLISTS_SCREEN:
         case GO_TO_PLAYLIST_VIEWER:
         case GO_TO_ALBUM_COVERS_TRACKS:
+        case GO_TO_ARCADE:
             return true;
         default:
             return false;
@@ -962,7 +978,11 @@ static int books_scrn(void* param)
 static int arcade_scrn(void* param)
 {
     (void)param;
+#ifdef HAVE_ARCADE
     return arcade_shelf_run();
+#else
+    return GO_TO_PREVIOUS;
+#endif
 }
 
 /* Spun.
@@ -1002,12 +1022,14 @@ extern struct menu_item_ex
  * unselected. Search is a way *into* the tree rather than a part of it, and a
  * settings screen whose first row is a search box reads as though that is
  * where the settings start. Same treatment the album lists give [Random] and
- * <All tracks>: one flick of the wheel brings it back. */
+ * <All tracks>: one flick of the wheel brings it back. A remembered row comes
+ * first. */
 static int settings_scrn(void * param)
 {
     (void)param;
     int selected = 1;
-    menu_set_pending_top_item(1);
+    if (!menu_recall(&main_menu_, &selected) || selected == 1)
+        menu_set_pending_top_item(1);
     return menu_result(do_menu(&main_menu_, &selected, NULL, false));
 }
 
@@ -1099,11 +1121,11 @@ MENUITEM_RETURNVALUE(random_album_item, ID2P(LANG_RANDOM_ALBUM), GO_TO_RANDOM_AL
 MENUITEM_RETURNVALUE(db_search_item, ID2P(LANG_DB_SEARCH), GO_TO_DB_SEARCH,
                         NULL, Icon_Audio);
 MENUITEM_RETURNVALUE(documents_item, ID2P(LANG_DOCUMENTS), GO_TO_DOCUMENTS,
-                        NULL, Icon_Font);
+                        item_callback, Icon_Font);
 MENUITEM_RETURNVALUE(images_item, ID2P(LANG_IMAGES), GO_TO_IMAGES,
-                        NULL, Icon_Font);
+                        item_callback, Icon_Font);
 MENUITEM_RETURNVALUE(books_item, ID2P(LANG_EBOOKS), GO_TO_BOOKS,
-                        NULL, Icon_Font);
+                        item_callback, Icon_Font);
 MENUITEM_RETURNVALUE(arcade_item, ID2P(LANG_ARCADE), GO_TO_ARCADE,
                         item_callback, Icon_Plugin);
 MENUITEM_RETURNVALUE(spun_item, ID2P(LANG_SPUN), GO_TO_SPUN,
@@ -1176,7 +1198,7 @@ static char *get_wps_item_name(int selected_item, void * data,
                                char *buffer, size_t buffer_len)
 {
     (void)selected_item; (void)data; (void)buffer; (void)buffer_len;
-    if (audio_status())
+    if (audio_status() || line_in_playing())
         return ID2P(LANG_NOW_PLAYING);
     return ID2P(LANG_RESUME_PLAYBACK);
 }
@@ -1372,7 +1394,7 @@ enum list_row_kind root_menu_item_kind(const struct menu_item_ex *item)
 
 /* The items that are turned off, and where: after this many of the items
  * that are on. The root menu shows none of them; they are kept so that
- * Edit Main Menu can show each where it was, and written back into
+ * its editor can show each where it was, and written back into
  * "root menu order" with a '!' before the key. */
 static struct {
     int8_t idx;                 /* into menu_table[] */
@@ -1491,6 +1513,26 @@ static void root_menu_place_unlisted(void)
         root_menu_place(idx, -1);
 }
 
+/* A Music row on the main menu is saved by its name, as tagnavi.config writes
+ * it: "t:" and its key for one of Music's own rows, "c:" for one of the custom
+ * menu's (browser_db_main_menu_slot_key()). Editing the file then leaves the
+ * other rows alone. config.cfg is read before the file is parsed, so a name
+ * read then is kept here with where it stood, and placed by
+ * root_menu_fixup_tagnavi_slots(). "tagnavi<n>", the slot number older builds
+ * saved, is still read, and written back as a name. */
+#define SLOT_KEY_MAX (LAYOUT_KEY_MAX + 3)
+static struct {
+    char key[SLOT_KEY_MAX];
+    bool off;
+    uint8_t at;                 /* how many rows that are on stood before it */
+} pending_slots[TAGNAVI_MAIN_MENU_SLOTS];
+static unsigned pending_slot_count;
+
+static bool is_slot_key(const char *key)
+{
+    return (key[0] == 't' || key[0] == 'c') && key[1] == ':';
+}
+
 /* settings_load() reads the saved order before browser_db_init() has parsed
  * tagnavi.config, so root_menu_load_from_cfg() cannot tell which tagnavi
  * slots are backed by a row and keeps every one the order names, in place.
@@ -1501,7 +1543,46 @@ static void root_menu_place_unlisted(void)
 static void root_menu_fixup_tagnavi_slots(void)
 {
     unsigned count = MENU_GET_COUNT(root_menu_.flags);
-    unsigned i, out = 0;
+    unsigned i, out = 0, placed = 0;
+
+    /* The rows saved by name, now that the names have slots: each where it
+     * stood, counting those already put back before it */
+    for (i = 0; i < pending_slot_count; i++)
+    {
+        int slot = browser_db_main_menu_slot_of_key(pending_slots[i].key);
+        int idx = MAX_MENU_ITEMS - TAGNAVI_MAIN_MENU_SLOTS + slot;
+        const struct menu_item_ex *item;
+        unsigned at = pending_slots[i].at + placed;
+
+        if (slot < 0 || slot >= TAGNAVI_MAIN_MENU_SLOTS)
+            continue;
+        item = menu_table[idx].item;
+        if (root_menu_find(item, count) < count
+            || root_menu_off_find(item) >= 0)
+            continue;
+        if (at > count)
+            at = count;
+        if (pending_slots[i].off)
+        {
+            if (root_menu_off_count < MAX_MENU_ITEMS)
+            {
+                root_menu_off[root_menu_off_count].idx = idx;
+                root_menu_off[root_menu_off_count].after = at;
+                root_menu_off_count++;
+            }
+        }
+        else if (count < MAX_MENU_ITEMS)
+        {
+            memmove(&root_menu__[at + 1], &root_menu__[at],
+                    (count - at) * sizeof(root_menu__[0]));
+            root_menu__[at] = (struct menu_item_ex *)item;
+            root_menu_off_shift(at, 1);
+            count++;
+            placed++;
+        }
+    }
+    pending_slot_count = 0;
+    root_menu_set_count(count);
 
     for (i = 0; i < count; i++)
     {
@@ -1654,13 +1735,30 @@ struct menu_table *root_menu_get_options(int *nb_options)
     return shown;
 }
 
-/* The menu_table[] index a config token names, or -1. Tagnavi slots match
- * whether or not tagnavi.config has been parsed yet: see
+const char *root_menu_option_key(const struct menu_table *option, char *buf,
+                                 size_t size)
+{
+    int slot = tagnavi_slot_of_item(option->item);
+
+    if (slot >= 0 && browser_db_main_menu_slot_key(slot, buf, size))
+        return buf;
+    return option->string;
+}
+
+/* The menu_table[] index a config token names, or -1. Tagnavi slots by number
+ * match whether or not tagnavi.config has been parsed yet: see
  * root_menu_fixup_tagnavi_slots(). Anything else unmatched is a key from an
  * older build, or a typo, and is dropped. */
 static int menu_table_index_of_key(const char *key)
 {
     int i;
+
+    if (is_slot_key(key))
+    {
+        i = browser_db_main_menu_slot_of_key(key);
+        return i >= 0 && i < TAGNAVI_MAIN_MENU_SLOTS
+               ? (int)MAX_MENU_ITEMS - TAGNAVI_MAIN_MENU_SLOTS + i : -1;
+    }
 
     for (i = 0; i < root_menu_active_count(); i++)
         if (!strcmp(key, menu_table[i].string))
@@ -1683,6 +1781,7 @@ void root_menu_load_from_cfg(void* setting, char *value)
         return;
     }
     root_menu_off_count = 0;
+    pending_slot_count = 0;
     root_menu_.flags = MENU_HAS_DESC | MT_MENU;
     root_menu_.submenus = (const struct menu_item_ex **)&root_menu__;
     root_menu_.callback_and_desc = &root_menu_desc;
@@ -1697,8 +1796,24 @@ void root_menu_load_from_cfg(void* setting, char *value)
             next++;
         }
         start = skip_whitespace(start);
-        if ((end = strchr(start, ' ')))
-            *end = '\0';
+        /* Trailing spaces only: a row's name can have them inside */
+        for (end = start + strlen(start); end > start && end[-1] == ' '; end--)
+            ;
+        *end = '\0';
+        if (is_slot_key(start + (*start == '!')) && !browser_db_ready())
+        {
+            if (pending_slot_count < ARRAYLEN(pending_slots))
+            {
+                bool off = *start == '!';
+
+                strmemccpy(pending_slots[pending_slot_count].key, start + off,
+                           SLOT_KEY_MAX);
+                pending_slots[pending_slot_count].off = off;
+                pending_slots[pending_slot_count].at = menu_item_count;
+                pending_slot_count++;
+            }
+            continue;
+        }
         if (*start == '!')
         {
             int off = menu_table_index_of_key(start + 1);
@@ -1758,11 +1873,18 @@ void root_menu_load_from_cfg(void* setting, char *value)
     *(bool*)setting = true;
 }
 
-/* One key of "root menu order", '!' before it for an item turned off */
+/* One key of "root menu order", '!' before it for an item turned off. A
+ * Music row by its name, once tagnavi.config is parsed. */
 static int write_key(char *buf, int buf_len, bool off, int idx)
 {
-    int written = snprintf(buf, buf_len, "%s%s, ", off ? "!" : "",
-                           menu_table[idx].string);
+    char name[SLOT_KEY_MAX];
+    int slot = idx - (MAX_MENU_ITEMS - TAGNAVI_MAIN_MENU_SLOTS);
+    const char *key = menu_table[idx].string;
+    int written;
+
+    if (slot >= 0 && browser_db_main_menu_slot_key(slot, name, sizeof name))
+        key = name;
+    written = snprintf(buf, buf_len, "%s%s, ", off ? "!" : "", key);
 
     return written >= buf_len ? buf_len - 1 : written;
 }
@@ -1840,15 +1962,10 @@ char* root_menu_write_to_cfg(void* setting, char*buf, int buf_len)
         if (i == count)
             break;
 
-        /* Stop rather than let buf_len go negative: snprintf()'s return
-         * value is how much it *would* have written, uncapped by the
-         * buffer size, so on truncation this can exceed buf_len. Letting
-         * that make buf_len negative and feeding it back into the next
-         * snprintf() call (int -> size_t, wrapping around to a huge
-         * value) was a real out-of-bounds write once enough items were
-         * enabled to overrun the caller's buffer, not just a truncated
-         * string -- was masked before now only by callers happening to
-         * pass a buffer big enough that this never triggered. */
+        /* Stop once the buffer is full. snprintf() returns how much it
+         * would have written, so on truncation buf_len goes negative, and
+         * passed to the next call it converts to a huge size_t: an
+         * out-of-bounds write, not a truncated string. */
         if (buf_len <= 0)
             break;
         for (j=0; j<MAX_MENU_ITEMS; j++)
@@ -1871,6 +1988,18 @@ char* root_menu_write_to_cfg(void* setting, char*buf, int buf_len)
             && auto_absent(&podcasts_item, count))
             write_shown(&buf, &buf_len, &podcasts_item);
     }
+    /* Rows saved by name and not placed yet, because tagnavi.config is not
+     * parsed: kept, at the end rather than lost */
+    for (i = 0; i < pending_slot_count && buf_len > 0; i++)
+    {
+        written = snprintf(buf, buf_len, "%s%s, ",
+                           pending_slots[i].off ? "!" : "",
+                           pending_slots[i].key);
+        written = written >= (unsigned)buf_len ? (unsigned)buf_len - 1
+                                               : written;
+        buf_len -= written;
+        buf += written;
+    }
     return buf;
 }
 
@@ -1881,6 +2010,7 @@ void root_menu_set_default(void* setting, void* defaultval)
     int tagnavi_start = MAX_MENU_ITEMS - TAGNAVI_MAIN_MENU_SLOTS;
     unsigned out = 0;
     (void)defaultval;
+    pending_slot_count = 0;
 
     root_menu_.flags = MENU_HAS_DESC | MT_MENU;
     root_menu_.submenus = (const struct menu_item_ex **)&root_menu__;
@@ -1906,7 +2036,7 @@ void root_menu_set_default(void* setting, void* defaultval)
          * with no documents on it they would be two rows that only ever say
          * there is nothing to show.
          *
-         * That home is a setting now: Library > Music > Edit Music Menu
+         * That home is a setting now: Edit Menus > Music
          * turns any Music row off, and nothing here knows. Turn off
          * Random album there without adding it here and the feature has
          * nowhere left to be reached from -- the user's to make, but not one
@@ -1955,12 +2085,13 @@ static int item_callback(int action,
             if (this_item == &wps_item)
             {
                 /* Hide the row when choosing it could only report "nothing to
-                 * resume". These are wpsscrn()'s own three ways of producing a
-                 * screen -- playing already, a stored resume point, or a
-                 * finished playlist it can offer to replay -- so the two must
-                 * be kept in step: if they drift, the row either lies or hides
-                 * something that would have worked. */
-                if (!audio_status() &&
+                 * resume". These are wpsscrn()'s own ways of producing a
+                 * screen -- playing already, the sound card's Line In, a
+                 * stored resume point, or a finished playlist it can offer to
+                 * replay -- so the two must be kept in step: if they drift,
+                 * the row either lies or hides something that would have
+                 * worked. */
+                if (!audio_status() && !line_in_playing() &&
                     global_status.resume_index == -1 &&
                     !file_exists(PLAYLIST_CONTROL_FILE))
                     return ACTION_EXIT_MENUITEM;
@@ -1981,10 +2112,21 @@ static int item_callback(int action,
             else if (this_item == &arcade_item)
             {
                 /* On from the start, and shown once the File Index has
-                 * found a game: one header read, on the same terms. */
+                 * found a game: one header read, on the same terms. A
+                 * player without the Arcade never shows it. */
+#ifdef HAVE_ARCADE
                 if (!file_index_has_games())
+#endif
                     return ACTION_EXIT_MENUITEM;
             }
+            /* Shown once the File Index has found one to open, on the same
+             * terms as the Arcade: opened empty, each would only say so */
+            else if ((this_item == &documents_item &&
+                      !file_index_has_documents()) ||
+                     (this_item == &images_item &&
+                      !file_index_has_images()) ||
+                     (this_item == &books_item && !book_index_has_books()))
+                return ACTION_EXIT_MENUITEM;
         break;
     }
     return action;
@@ -2021,6 +2163,8 @@ static inline int load_screen(int screen)
     enum current_activity activity = ACTIVITY_UNKNOWN;
     if (screen <= GO_TO_ROOT)
         return screen;
+    if (screen == GO_TO_ALBUM_COVERS_TRACKS && featured_artists_take_instead())
+        screen = GO_TO_FEATURED_TRACKS;
     if (screen == GO_TO_WPS)
         transition_whole_screen();
     else if (!slides(screen))
@@ -2199,8 +2343,10 @@ static int root_menu_setup_screens(void)
 
     /* A saved index can outlive the screen it named -- this fork removes root
        entries -- and an unlisted items[] slot is a NULL function pointer that
-       load_screen() would call through. */
-    if (new_screen >= NUM_ITEMS
+       load_screen() would call through. GO_TO_ROOT is the only negative
+       ever saved: another is a damaged file, and one with no case in
+       root_menu()'s switch spins that loop for ever. */
+    if (new_screen < GO_TO_ROOT || new_screen >= NUM_ITEMS
         || (new_screen >= 0 && new_screen != GO_TO_PLUGIN
             && !items[new_screen].function))
         new_screen = GO_TO_ROOT;
@@ -2239,6 +2385,16 @@ static int root_menu_setup_screens(void)
     return new_screen;
 }
 
+/* Whether the screen just left was left by the Menu button, from its last
+ * press, which is the one that left it. Menu Returns to Top asks. */
+static bool left_by_menu_button(void)
+{
+    int button;
+
+    get_action_statuscode(&button);
+    return (button & ~(BUTTON_REL | BUTTON_REPEAT)) == PAD_BACK;
+}
+
 static int browser_default(void)
 {
     switch (global_settings.browser_default)
@@ -2266,7 +2422,8 @@ void root_menu(void)
      * could not be when the setting was loaded. */
     audiobooks_row(global_settings.segregate_audiobooks, false);
     podcasts_row(global_settings.segregate_podcasts, false);
-    push_current_activity(ACTIVITY_MAINMENU);
+    /* No refresh: whichever screen comes first draws the bar in full */
+    push_activity_without_refresh(ACTIVITY_MAINMENU);
     next_screen = root_menu_setup_screens();
 
     while (true)
@@ -2310,13 +2467,15 @@ void root_menu(void)
                         selected = row;
                 }
 #endif
+                if (global_settings.menu_returns_to_top && left_by_menu_button())
+                    selected = 0;
                 global_status.last_screen = GO_TO_ROOT; /* We've returned to ROOT */
                 /* When we are in the main menu we want the hardware BACK
                  * button to be handled by HOST instead of rockbox */
                 ignore_back_button_stub(true);
 
                 next_screen = do_menu(&root_menu_, &selected, NULL, false);
-                if (next_screen >= 0)
+                if (next_screen >= 0 || next_screen == GO_TO_PREVIOUS_MUSIC)
                     transition_begin(TRANSITION_FORWARD);
 
                 ignore_back_button_stub(false);

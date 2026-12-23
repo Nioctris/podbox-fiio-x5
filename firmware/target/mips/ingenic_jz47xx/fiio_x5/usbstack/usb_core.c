@@ -72,7 +72,7 @@
 #include "ocotp-imx233.h"
 #elif defined(SANSA_CONNECT)
 #include "cryptomem-sansaconnect.h"
-#elif (CONFIG_STORAGE & STORAGE_ATA)
+#elif CONFIG_STORAGE_HAS(ATA)
 #include "ata.h"
 #endif
 
@@ -390,7 +390,7 @@ static void set_serial_descriptor(void)
         device_descriptor.iSerialNumber = 0;
     }
 }
-#elif (CONFIG_STORAGE & STORAGE_ATA)
+#elif CONFIG_STORAGE_HAS(ATA)
 /* If we don't know the device serial number, use the one
  * from the disk */
 static void set_serial_descriptor(void)
@@ -436,7 +436,7 @@ static void set_serial_descriptor(void)
         usb_string_iSerial.bLength = 2 + 2 * (1 + length * 2);
     }
 }
-#elif (CONFIG_STORAGE & STORAGE_RAMDISK)
+#elif CONFIG_STORAGE_HAS(RAMDISK)
 /* This "serial number" isn't unique, but it should never actually
    appear in non-testing use */
 static void set_serial_descriptor(void)
@@ -768,13 +768,17 @@ static void control_request_handler_drivers(struct usb_ctrlrequest* req, uint8_t
                 (req->bRequestType & USB_TYPE_MASK) == USB_TYPE_STANDARD) {
             if(req->bRequest == USB_REQ_SET_INTERFACE) {
                 logf("usb_core: SET INTERFACE 0x%x 0x%x", req->wValue, req->wIndex);
-                if(driver->set_interface && driver->set_interface(req->wIndex, req->wValue) >= 0) {
+                /* A driver without set_interface has only alternate
+                 * setting 0, which a host may still select */
+                if(driver->set_interface ?
+                   driver->set_interface(req->wIndex, req->wValue) >= 0 :
+                   req->wValue == 0) {
                     usb_core_control_response(USB_CONTROL_ACK, NULL, 0);
                     handled = true;
                 }
                 break;
             } else if(req->bRequest == USB_REQ_GET_INTERFACE) {
-                int alt = -1;
+                int alt = 0;    /* the only one, without get_interface */
                 logf("usb_core: GET INTERFACE 0x%x", req->wIndex);
 
                 if(driver->get_interface)

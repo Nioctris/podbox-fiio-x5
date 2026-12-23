@@ -27,8 +27,11 @@
 
 #define PLAYLIST_DISPLAY_COUNT  10
 
-/* Uppercase: the wheel keyboard's charset has no lowercase. */
-#define PLAYLIST_UNTITLED_PREFIX "PLAYLIST "
+/* The name a new playlist is offered, cased as the wheel keyboard types:
+ * capitals alone unless Capitalise Words is on, so a letter retyped in it
+ * matches the rest. Its users include settings/settings.h. */
+#define PLAYLIST_UNTITLED_PREFIX \
+    (global_settings.capitalise_words ? "Playlist " : "PLAYLIST ")
 
 #define PLAYLIST_FLAG_MODIFIED (1u << 0) /* playlist was manually modified */
 #define PLAYLIST_FLAG_DIRPLAY  (1u << 1) /* enable directory skipping */
@@ -67,6 +70,10 @@ struct playlist_info
     unsigned int changes;
     bool utf8;           /* playlist is in .m3u8 format             */
     bool control_created; /* has control file been created?         */
+    /* what the last load found in the file that a save would not write
+     * back: tracks past max_playlist_size, and '#' lines (#EXTINF) */
+    bool load_cut_short;
+    bool load_had_comments;
     unsigned int flags;  /* flags for misc. state */
     int  fd;             /* descriptor of the open playlist file    */
     int  control_fd;     /* descriptor of the open control file     */
@@ -137,6 +144,9 @@ bool playlist_next_dir(int direction);
 int playlist_get_resume_info(int *resume_index);
 int playlist_update_resume_info(const struct mp3entry* id3);
 int playlist_get_display_index(void);
+/* The repeat mode playback follows: Repeat's setting, but Off while a radio
+ * station plays, which keeps its own order and goes on of itself */
+int playlist_repeat_mode(void);
 int playlist_amount(void);
 void playlist_set_last_shuffled_start(void);
 void playlist_forget_inserts(void);
@@ -161,6 +171,11 @@ struct playlist_info* playlist_load(const char* dir, const char* file,
 int playlist_set_current(struct playlist_info* playlist);
 void playlist_close(struct playlist_info* playlist);
 void playlist_sync(struct playlist_info* playlist);
+/* Holds back the current playlist's syncs, and the .old copy of its control
+ * file, while on: for one created and started where the wheel waits on
+ * each write, as the radio's tune does. playlist_sync() afterwards writes
+ * what was held back. */
+void playlist_defer_sync(bool defer);
 int playlist_insert_track(struct playlist_info* playlist, const char *filename,
                           int position, bool queue, bool sync);
 int playlist_insert_context_create(struct playlist_info* playlist,

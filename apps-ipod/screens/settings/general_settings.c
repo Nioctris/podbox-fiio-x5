@@ -24,7 +24,6 @@
 #include "exported_settings.h"
 #include "screens/browse/browser.h"
 #include "screens/browse/browser_db.h"
-#include "screens/music_menu_config.h"
 #include "usb.h"
 #ifdef FIIO_X5
 #include "audio.h"
@@ -270,11 +269,17 @@ static int playlist_engine_callback(int action,
 
 MENUITEM_SETTING(playlist_engine, &global_settings.playlist_engine,
                  playlist_engine_callback);
-MENUITEM_SETTING(track_playlist, &global_settings.track_playlist, NULL);
-MENUITEM_SETTING(analysis_depth, &global_settings.analysis_depth, NULL);
-MENUITEM_SETTING(mood_playlist, &global_settings.mood_playlist, NULL);
-MENUITEM_SETTING(mix_length, &global_settings.mix_length, NULL);
-MENUITEM_SETTING(continue_playing, &global_settings.continue_playing, NULL);
+/* The engine's own rows, like the maintenance ones, do nothing without it */
+MENUITEM_SETTING(track_playlist, &global_settings.track_playlist,
+                 maint_sound_callback);
+MENUITEM_SETTING(analysis_depth, &global_settings.analysis_depth,
+                 maint_sound_callback);
+MENUITEM_SETTING(mood_playlist, &global_settings.mood_playlist,
+                 maint_sound_callback);
+MENUITEM_SETTING(mix_length, &global_settings.mix_length,
+                 maint_sound_callback);
+MENUITEM_SETTING(continue_playing, &global_settings.continue_playing,
+                 maint_sound_callback);
 
 /* A report rather than a setting, so it sits after the settings and not among
  * them. It is offered only with an index to read: the rows are counts over
@@ -299,7 +304,8 @@ static int sound_library_callback(int action,
 }
 
 MENUITEM_SETTING(mix_starts_with_selected,
-                 &global_settings.mix_starts_with_selected, NULL);
+                 &global_settings.mix_starts_with_selected,
+                 maint_sound_callback);
 MENUITEM_FUNCTION(sound_library_item, 0, ID2P(LANG_SOUND_LIBRARY),
                   sound_library_run, sound_library_callback, Icon_NOICON);
 
@@ -413,6 +419,9 @@ MAKE_MENU(file_menu, ID2P(LANG_DIR_BROWSER), NULL,
 #if BATTERY_CAPACITY_INC > 0
 MENUITEM_SETTING(battery_capacity, &global_settings.battery_capacity, NULL);
 #endif
+#ifdef HAVE_IDLE_SLEEP
+MENUITEM_SETTING(sleep_poweroff, &global_settings.sleep_poweroff, NULL);
+#endif
 
 #ifndef FIIO_X5
 static int usbcharging_callback(int action,
@@ -470,10 +479,16 @@ MENUITEM_SETTING(usb_mode, &global_settings.usb_mode, NULL);
 #ifndef FIIO_X5   /* cards have nothing to spin down */
 /* Disk */
 MENUITEM_SETTING(disk_spindown, &global_settings.disk_spindown, NULL);
+#ifdef HAVE_DISK_STORAGE
 MENUITEM_SETTING_W_LABEL(storage_mode, &global_settings.storage_mode,
                          ID2P(LANG_STORAGE_MODE_SHORT), NULL);
+#endif
 MAKE_MENU(storage_menu, ID2P(LANG_STORAGE), 0, Icon_NOICON,
-          &disk_spindown, &storage_mode);
+          &disk_spindown
+#ifdef HAVE_DISK_STORAGE
+          , &storage_mode
+#endif
+         );
 #endif
 
 /* Limits menu */
@@ -489,6 +504,10 @@ MAKE_MENU(limits_menu, ID2P(LANG_LIMITS_MENU), 0, Icon_NOICON,
    appearance one, which is why it is here and not under Appearance. */
 MENUITEM_SETTING(shortcuts_replaces_quickscreen,
                  &global_settings.shortcuts_replaces_qs, NULL);
+/* The Back button of the H2 and the X5 always goes back a level */
+#if CONFIG_KEYPAD != EROSQ_PAD && CONFIG_KEYPAD != FIIO_X5_PAD
+MENUITEM_SETTING(menu_button, &global_settings.menu_button, NULL);
+#endif
 
 /* Volume adjustment. The step count is what Perceptual divides the range into
    and Direct never reads, so it is listed only in that mode. */
@@ -509,24 +528,56 @@ MENUITEM_SETTING(volume_adjust_norm_steps,
                  &global_settings.volume_adjust_norm_steps,
                  volume_steps_callback);
 
-/* Keyclick menu */
+/* Keyclick menu: Repeats shows only while some click is on */
+static int keyclick_repeats_callback(int action,
+                                     const struct menu_item_ex *this_item,
+                                     struct gui_synclist *this_list)
+{
+    (void)this_item;
+    (void)this_list;
+    if (action == ACTION_REQUEST_MENUITEM && !global_settings.keyclick
+        && !global_settings.keyclick_hardware)
+        return ACTION_EXIT_MENUITEM;
+    return action;
+}
+
 MENUITEM_SETTING(keyclick, &global_settings.keyclick, NULL);
-MENUITEM_SETTING(keyclick_repeats, &global_settings.keyclick_repeats, NULL);
-#ifndef FIIO_X5
+MENUITEM_SETTING(keyclick_repeats, &global_settings.keyclick_repeats,
+                 keyclick_repeats_callback);
+#ifdef HAVE_HARDWARE_CLICK
 MENUITEM_SETTING(keyclick_hardware, &global_settings.keyclick_hardware, NULL);
 #endif
 MAKE_MENU(keyclick_menu, ID2P(LANG_KEYCLICK), 0, Icon_NOICON,
            &keyclick,
-#ifndef FIIO_X5
+#ifdef HAVE_HARDWARE_CLICK
            &keyclick_hardware,
 #endif
            &keyclick_repeats);
 
+static int car_adapter_delay_callback(int action,
+                                      const struct menu_item_ex *this_item,
+                                      struct gui_synclist *this_list)
+{
+    (void)this_item;
+    (void)this_list;
+    if (action == ACTION_REQUEST_MENUITEM && !global_settings.car_adapter_mode)
+        return ACTION_EXIT_MENUITEM;
+    return action;
+}
+
 MENUITEM_SETTING(car_adapter_mode, &global_settings.car_adapter_mode, NULL);
-MENUITEM_SETTING(car_adapter_mode_delay, &global_settings.car_adapter_mode_delay, NULL);
+MENUITEM_SETTING(car_adapter_mode_delay, &global_settings.car_adapter_mode_delay,
+                 car_adapter_delay_callback);
 MAKE_MENU(car_adapter_mode_menu, ID2P(LANG_CAR_ADAPTER_MODE), 0, Icon_NOICON,
            &car_adapter_mode, &car_adapter_mode_delay);
-#ifndef FIIO_X5   /* no dock connector */
+/* The Accessory Protocol rows need something to speak it over: the dock
+ * connector's serial line or USB iAP. The iPod simulator has neither and
+ * keeps them to look at. Without them the Accessories menu is empty. */
+#if defined(IPOD_ACCESSORY_PROTOCOL) || defined(USB_ENABLE_IAP) \
+    || (defined(SIMULATOR) && defined(IPOD_ARCH))
+#define HAVE_ACCESSORIES_MENU
+#endif
+#ifdef HAVE_ACCESSORIES_MENU
 MENUITEM_SETTING(iap_enabled, &global_settings.iap_enabled, NULL);
 /* Accessory Protocol off silences every accessory transport, iAP2 included,
  * so the rows that only shape what an accessory is told are hidden while it
@@ -544,14 +595,20 @@ static int iap_only_callback(int action,
 MENUITEM_SETTING(iap_browse_size, &global_settings.iap_browse_size,
                  iap_only_callback);
 MENUITEM_SETTING(car_artwork, &global_settings.car_artwork, iap_only_callback);
+#endif /* HAVE_ACCESSORIES_MENU */
 #ifdef USB_ENABLE_IAP
 MENUITEM_SETTING(iap2_mode, &global_settings.iap2_mode, iap_only_callback);
 MENUITEM_SETTING(iap_identity, &global_settings.iap_identity,
                  iap_only_callback);
 #endif
+#ifdef IPOD_ACCESSORY_PROTOCOL
 MENUITEM_SETTING(serial_bitrate, &global_settings.serial_bitrate,
                  iap_only_callback);
+#endif
+#ifdef HAVE_ACCESSORY_SUPPLY
 MENUITEM_SETTING(accessory_supply, &global_settings.accessory_supply, NULL);
+#endif
+#ifdef HAVE_LINEOUT_POWEROFF
 MENUITEM_SETTING(lineout_onoff, &global_settings.lineout_active, NULL);
 #endif
 #ifdef HAVE_COMPOSITE_VIDEO_OUT
@@ -608,8 +665,20 @@ MENUITEM_SETTING(remote_track_skip, &global_settings.remote_track_skip,
                  remote_track_skip_callback);
 #endif
 #ifndef FIIO_X5
+static int usb_keypad_mode_callback(int action,
+                                    const struct menu_item_ex *this_item,
+                                    struct gui_synclist *this_list)
+{
+    (void)this_item;
+    (void)this_list;
+    if (action == ACTION_REQUEST_MENUITEM && !global_settings.usb_hid)
+        return ACTION_EXIT_MENUITEM;
+    return action;
+}
+
 MENUITEM_SETTING(usb_hid, &global_settings.usb_hid, NULL);
-MENUITEM_SETTING(usb_keypad_mode, &global_settings.usb_keypad_mode, NULL);
+MENUITEM_SETTING(usb_keypad_mode, &global_settings.usb_keypad_mode,
+                 usb_keypad_mode_callback);
 #endif
 #if defined(HAVE_USB_HOST_AUDIO) && !defined(FIIO_X5)
 MENUITEM_SETTING(usb_dac_output, &global_settings.usb_dac_output, NULL);
@@ -701,6 +770,10 @@ MENUITEM_SETTING(debug_log_artcache, &global_settings.debug_log_artcache, NULL);
 #ifdef HAVE_USBSTACK
 MENUITEM_SETTING(debug_log_usb, &global_settings.debug_log_usb, NULL);
 #endif
+#ifdef HAVE_BLUETOOTH
+MENUITEM_SETTING(debug_log_bluetooth, &global_settings.debug_log_bluetooth,
+                 NULL);
+#endif
 MENUITEM_SETTING(debug_log_battery, &global_settings.debug_log_battery, NULL);
 MENUITEM_SETTING(debug_log_playback, &global_settings.debug_log_playback,
                  NULL);
@@ -780,6 +853,9 @@ MAKE_MENU(debug_logs_menu, ID2P(LANG_DEBUG_LOG), debug_logs_menu_callback,
 #ifdef HAVE_USBSTACK
             &debug_log_usb,
 #endif
+#ifdef HAVE_BLUETOOTH
+            &debug_log_bluetooth,
+#endif
             &debug_log_battery,
             &debug_log_playback,
             &debug_log_skin,
@@ -788,6 +864,41 @@ MAKE_MENU(debug_logs_menu, ID2P(LANG_DEBUG_LOG), debug_logs_menu_callback,
             &debug_log_left,
             &debug_log_files,
             &debug_log_all_off_func);
+
+#ifdef HAVE_BLUETOOTH
+#include "bluetooth/bt.h"
+
+static int bt_devices(void)
+{
+    bt_scan();
+    return 0;
+}
+
+/* LDAC Quality does nothing while another codec is chosen */
+static int bt_ldac_callback(int action, const struct menu_item_ex *this_item,
+                            struct gui_synclist *this_list)
+{
+    (void)this_item;
+    (void)this_list;
+    if (action == ACTION_REQUEST_MENUITEM && global_settings.bt_codec > 1)
+        return ACTION_EXIT_MENUITEM;
+    return action;
+}
+
+MENUITEM_SETTING(bt_power, &global_settings.bt_power, NULL);
+MENUITEM_FUNCTION(bt_devices_item, 0, ID2P(LANG_BLUETOOTH_DEVICES),
+                  bt_devices, NULL, Icon_NOICON);
+MENUITEM_SETTING(bt_on_startup, &global_settings.bt_on_startup, NULL);
+MENUITEM_SETTING(bt_auto_off, &global_settings.bt_auto_off, NULL);
+MENUITEM_SETTING(bt_codec, &global_settings.bt_codec, NULL);
+MENUITEM_SETTING(bt_ldac_quality, &global_settings.bt_ldac_quality,
+                 bt_ldac_callback);
+MENUITEM_FUNCTION(bt_forget_item, 0, ID2P(LANG_BLUETOOTH_FORGET),
+                  bt_forget_devices, NULL, Icon_NOICON);
+MAKE_MENU(bluetooth_menu, ID2P(LANG_BLUETOOTH), 0, Icon_NOICON,
+          &bt_power, &bt_devices_item, &bt_on_startup, &bt_auto_off,
+          &bt_codec, &bt_ldac_quality, &bt_forget_item);
+#endif
 
 #ifdef FIIO_X5
 MENUITEM_SETTING(fiiox5_usb_charging, &global_settings.fiiox5_usb_charging,
@@ -869,8 +980,11 @@ MAKE_MENU(usb_menu, ID2P(LANG_USB), 0, Icon_NOICON,
 
 #ifndef FIIO_X5
 /* The dock connector's other pins, and the headphone jack's remote. */
+#ifdef HAVE_ACCESSORIES_MENU
 MAKE_MENU(accessories_menu, ID2P(LANG_ACCESSORIES), 0, Icon_NOICON,
+#ifdef HAVE_LINEOUT_POWEROFF
             &lineout_onoff,
+#endif
 #ifdef HAVE_COMPOSITE_VIDEO_OUT
             &tv_out_menu,
 #endif
@@ -878,13 +992,19 @@ MAKE_MENU(accessories_menu, ID2P(LANG_ACCESSORIES), 0, Icon_NOICON,
 #ifdef USB_ENABLE_IAP
             &iap2_mode, &iap_identity,
 #endif
+#ifdef HAVE_ACCESSORY_SUPPLY
             &accessory_supply,
-            &iap_browse_size, &car_artwork, &serial_bitrate
+#endif
+            &iap_browse_size, &car_artwork
+#ifdef IPOD_ACCESSORY_PROTOCOL
+            , &serial_bitrate
+#endif
 #ifdef HAVE_MIKEY_REMOTE
             , &remote_track_skip
 #endif
          );
 #endif /* !FIIO_X5 */
+#endif /* HAVE_ACCESSORIES_MENU */
 
 /* system_menu itself is built at the foot of this file, once the menus it
    gathers -- Startup/Shutdown, Language & Text -- have been defined. */
@@ -1018,6 +1138,9 @@ MAKE_MENU(power_menu, ID2P(LANG_BATTERY_POWER), 0, Icon_System_menu,
 #if BATTERY_CAPACITY_INC > 0
             &battery_capacity,
 #endif
+#ifdef HAVE_IDLE_SLEEP
+            &sleep_poweroff,    /* its Auto goes by Battery Capacity */
+#endif
             &car_adapter_mode_menu,
 #ifdef FIIO_X5
             &fiiox5_usb_charging);
@@ -1037,6 +1160,10 @@ static int autoresume_nexttrack_callback(int action,
     static int oldval = 0;
     switch (action)
     {
+        case ACTION_REQUEST_MENUITEM:
+            if (!global_settings.autoresume_enable)
+                return ACTION_EXIT_MENUITEM;
+            break;
         case ACTION_ENTER_MENUITEM:
             oldval = global_settings.autoresume_automatic;
             break;
@@ -1170,20 +1297,32 @@ MENUITEM_SETTING(go_to_album_via, &global_settings.go_to_album_via, NULL);
 /* Which picture the screen shows, and where its album cover is looked for
  * first. Properties of this screen rather than of the theme: no skin sets
  * either, and a theme that wanted to could not. */
-MENUITEM_SETTING(wps_art_source, &global_settings.wps_art_source, NULL);
+static int wps_art_source_row(int action, const struct menu_item_ex *this_item,
+                              struct gui_synclist *this_list)
+{
+    (void)this_item;
+    (void)this_list;
+    /* Dynamic Colours reads it with no art on screen */
+    if (action == ACTION_REQUEST_MENUITEM && global_settings.album_art == AA_OFF
+        && !global_settings.dynamic_colors)
+        return ACTION_EXIT_MENUITEM;
+    return action;
+}
+
 MENUITEM_SETTING(album_art, &global_settings.album_art, NULL);
+MENUITEM_SETTING(wps_art_source, &global_settings.wps_art_source,
+                 wps_art_source_row);
 MENUITEM_SETTING(trim_titles, &global_settings.trim_titles, NULL);
 
 /* One list under two names: Appearance > Now Playing Screen, and Appearance
  * inside Playback > Now Playing Screen. */
-#define WPS_APPEARANCE_ITEMS &wps_art_source, &album_art, &trim_titles
+#define WPS_APPEARANCE_ITEMS &album_art, &wps_art_source, &trim_titles
 MAKE_MENU(wps_appearance_menu, ID2P(LANG_WPS), 0, Icon_NOICON,
             WPS_APPEARANCE_ITEMS);
 MAKE_MENU(wps_appearance_link, ID2P(LANG_APPEARANCE), 0, Icon_NOICON,
             WPS_APPEARANCE_ITEMS);
 
 MAKE_MENU(wps_settings, ID2P(LANG_WPS), 0, Icon_Playback_menu
-            ,&browser_default
             ,&wps_select_action
             ,&hotkey_wps_item
             ,&wps_menu_action
@@ -1199,6 +1338,8 @@ MAKE_MENU(wps_settings, ID2P(LANG_WPS), 0, Icon_Playback_menu
 MENUITEM_SETTING(db_search_max_rows, &global_settings.db_search_max_rows, NULL);
 MENUITEM_SETTING(db_search_min_letters,
                  &global_settings.db_search_min_letters, NULL);
+MENUITEM_SETTING(db_search_restrict_letters,
+                 &global_settings.db_search_restrict_letters, NULL);
 MENUITEM_SETTING(db_search_order, &global_settings.db_search_order, NULL);
 MENUITEM_SETTING(audiobook_search_order,
                  &global_settings.audiobook_search_order, NULL);
@@ -1206,7 +1347,8 @@ MENUITEM_SETTING(podcast_search_order,
                  &global_settings.podcast_search_order, NULL);
 MENUITEM_SETTING(book_search_order, &global_settings.book_search_order, NULL);
 MAKE_MENU(search_menu, ID2P(LANG_DB_SEARCH), 0, Icon_NOICON,
-          &db_search_max_rows, &db_search_min_letters, &db_search_order,
+          &db_search_max_rows, &db_search_min_letters,
+          &db_search_restrict_letters, &db_search_order,
           &audiobook_search_order, &podcast_search_order, &book_search_order
           );
 
@@ -1264,26 +1406,39 @@ static int album_sort_ctx_option(void *param)
     return 0;
 }
 
-MENUITEM_FUNCTION_W_PARAM(album_sort_root, 0, ID2P(LANG_ALL_ALBUMS),
+/* Overrides of Other Lists, so Standard shows only Other Lists */
+MENUITEM_FUNCTION_W_PARAM(album_sort_root, MENU_ADVANCED, ID2P(LANG_ALL_ALBUMS),
                           album_sort_ctx_option,
                           (void*)(intptr_t)DB_ALBUM_CTX_ROOT, NULL, Icon_NOICON);
-MENUITEM_FUNCTION_W_PARAM(album_sort_artist, 0, ID2P(LANG_ID3_ARTIST),
+MENUITEM_FUNCTION_W_PARAM(album_sort_artist, MENU_ADVANCED, ID2P(LANG_ID3_ARTIST),
                           album_sort_ctx_option,
                           (void*)(intptr_t)DB_ALBUM_CTX_ARTIST, NULL, Icon_NOICON);
-MENUITEM_FUNCTION_W_PARAM(album_sort_albumartist, 0, ID2P(LANG_ID3_ALBUMARTIST),
+MENUITEM_FUNCTION_W_PARAM(album_sort_albumartist, MENU_ADVANCED,
+                          ID2P(LANG_ID3_ALBUMARTIST),
                           album_sort_ctx_option,
                           (void*)(intptr_t)DB_ALBUM_CTX_ALBUMARTIST, NULL,
                           Icon_NOICON);
-MENUITEM_FUNCTION_W_PARAM(album_sort_composer, 0, ID2P(LANG_ID3_COMPOSER),
+MENUITEM_FUNCTION_W_PARAM(album_sort_composer, MENU_ADVANCED,
+                          ID2P(LANG_ID3_COMPOSER),
                           album_sort_ctx_option,
                           (void*)(intptr_t)DB_ALBUM_CTX_COMPOSER, NULL,
                           Icon_NOICON);
-MENUITEM_SETTING(database_sort_albums_by,
-                 &global_settings.database_sort_albums_by, NULL);
+/* Other Lists is advanced here as well, so Standard hides this whole menu and
+   shows the same setting as one row, Albums By, in its place */
+static const struct menu_item_ex database_sort_albums_by =
+    { MT_SETTING|MENU_ADVANCED,
+      { .variable = (void*)&global_settings.database_sort_albums_by },
+      { NULL } };
 MAKE_MENU(album_sort_menu, ID2P(LANG_SORT_ALBUMS_BY_SHORT), 0, Icon_NOICON,
           &album_sort_root, &album_sort_artist, &album_sort_albumartist,
           &album_sort_composer, &database_sort_albums_by
           );
+static const struct menu_callback_with_desc albums_by_standard__ =
+    { NULL, ID2P(LANG_SORT_ALBUMS_BY_SHORT), Icon_NOICON };
+static const struct menu_item_ex albums_by_standard =
+    { MT_SETTING_W_TEXT|MENU_HAS_DESC|MENU_SETTING_LABEL|MENU_STANDARD_ONLY,
+      { .variable = (void*)&global_settings.database_sort_albums_by },
+      { .callback_and_desc = &albums_by_standard__ } };
 MENUITEM_SETTING_W_LABEL(database_sort_artists_by,
                          &global_settings.database_sort_artists_by,
                          ID2P(LANG_SORT_ARTISTS_BY_SHORT), NULL);
@@ -1293,13 +1448,16 @@ MENUITEM_SETTING_W_LABEL(sort_ignore_articles,
 MENUITEM_SETTING_W_LABEL(podcast_sort_shows_by,
                          &global_settings.podcast_sort_shows_by,
                          ID2P(LANG_SORT_SHOWS_BY_SHORT), NULL);
+MENUITEM_SETTING_W_LABEL(podcast_sort_episodes_by,
+                         &global_settings.podcast_sort_episodes_by,
+                         ID2P(LANG_SORT_EPISODES_BY_SHORT), NULL);
 MENUITEM_SETTING_W_LABEL(audiobook_sort_books_by,
                          &global_settings.audiobook_sort_books_by,
                          ID2P(LANG_SORT_AUDIOBOOKS_BY_SHORT), NULL);
 MAKE_MENU(music_sort_menu, ID2P(LANG_SORT_MENU), 0, Icon_NOICON,
-          &album_sort_menu, &database_sort_artists_by,
+          &album_sort_menu, &albums_by_standard, &database_sort_artists_by,
           &audiobook_sort_books_by, &podcast_sort_shows_by,
-          &sort_ignore_articles);
+          &podcast_sort_episodes_by, &sort_ignore_articles);
 MENUITEM_SETTING(album_show_year, &global_settings.album_show_year, NULL);
 MENUITEM_SETTING(show_all_tracks_row, &global_settings.show_all_tracks_row,
                  NULL);
@@ -1309,26 +1467,36 @@ MENUITEM_SETTING(show_shuffle_albums_row,
 MAKE_MENU(extra_rows_menu, ID2P(LANG_EXTRA_ROWS), 0, Icon_NOICON,
           &show_all_tracks_row, &show_random_row, &show_shuffle_albums_row);
 
-MENUITEM_FUNCTION(music_menu_config_item, MENU_FUNC_CHECK_RETVAL,
-                  ID2P(LANG_MUSIC_MENU_SETTINGS),
-                  music_menu_config, NULL, Icon_NOICON);
+MENUITEM_FUNCTION_W_PARAM(music_menu_config_item, MENU_FUNC_CHECK_RETVAL,
+                          ID2P(LANG_MUSIC_MENU_SETTINGS),
+                          browser_db_layout_editor, (void *)0, NULL,
+                          Icon_NOICON);
 MENUITEM_SETTING(featured_artists, &global_settings.featured_artists, NULL);
 MENUITEM_SETTING(split_album_artists, &global_settings.split_album_artists,
                  NULL);
+/* The rows under Liner Notes, offered only while it is on */
+static int liner_notes_row(int action, const struct menu_item_ex *this_item,
+                           struct gui_synclist *this_list)
+{
+    (void)this_item;
+    (void)this_list;
+    if (action == ACTION_REQUEST_MENUITEM && !global_settings.liner_notes)
+        return ACTION_EXIT_MENUITEM;
+    return action;
+}
+
 MENUITEM_SETTING(liner_notes, &global_settings.liner_notes, NULL);
 MENUITEM_SETTING(liner_notes_colours, &global_settings.liner_notes_colours,
-                 NULL);
+                 liner_notes_row);
 /* Custom's rows, offered only while Custom is chosen */
 static int liner_notes_custom_callback(int action,
                                        const struct menu_item_ex *this_item,
                                        struct gui_synclist *this_list)
 {
-    (void)this_item;
-    (void)this_list;
     if (action == ACTION_REQUEST_MENUITEM
         && global_settings.liner_notes_colours != NOTES_COLOURS_CUSTOM)
         return ACTION_EXIT_MENUITEM;
-    return action;
+    return liner_notes_row(action, this_item, this_list);
 }
 MENUITEM_SETTING(liner_notes_text, &global_settings.liner_notes_text,
                  liner_notes_custom_callback);
@@ -1342,15 +1510,27 @@ MENUITEM_SETTING(liner_notes_heads, &global_settings.liner_notes_heads,
                  liner_notes_custom_callback);
 MENUITEM_SETTING(liner_notes_quote, &global_settings.liner_notes_quote,
                  liner_notes_custom_callback);
+#ifndef HAVE_LCD_SHADOW_GREY
 MENUITEM_SETTING(liner_notes_banners, &global_settings.liner_notes_banners,
-                 NULL);
+                 liner_notes_row);
+#endif
 MENUITEM_SETTING(liner_notes_progress, &global_settings.liner_notes_progress,
-                 NULL);
+                 liner_notes_row);
+MENUITEM_SETTING(liner_notes_subheadings,
+                 &global_settings.liner_notes_subheadings, liner_notes_row);
+MENUITEM_SETTING(liner_notes_open_at, &global_settings.liner_notes_open_at,
+                 liner_notes_row);
+MENUITEM_SETTING(liner_notes_when_playing,
+                 &global_settings.liner_notes_when_playing, liner_notes_row);
 MAKE_MENU(liner_notes_menu, ID2P(LANG_NOTES_SETTING), 0, Icon_NOICON,
           &liner_notes, &liner_notes_colours, &liner_notes_text,
           &liner_notes_links, &liner_notes_page, &liner_notes_dim,
-          &liner_notes_heads, &liner_notes_quote, &liner_notes_banners,
-          &liner_notes_progress);
+          &liner_notes_heads, &liner_notes_quote,
+#ifndef HAVE_LCD_SHADOW_GREY
+          &liner_notes_banners,
+#endif
+          &liner_notes_progress, &liner_notes_subheadings,
+          &liner_notes_open_at, &liner_notes_when_playing);
 MENUITEM_SETTING(segregate_audiobooks, &global_settings.segregate_audiobooks,
                  NULL);
 MENUITEM_SETTING(segregate_podcasts, &global_settings.segregate_podcasts,
@@ -1384,14 +1564,18 @@ MENUITEM_FUNCTION_W_PARAM(browse_langs, 0, ID2P(LANG_LANGUAGE),
 /* Everything about what words the player uses and how it reads them: the
    language it speaks, the voice that speaks it, and the character set it
    assumes for tags that do not say. */
+MENUITEM_SETTING(capitalise_words, &global_settings.capitalise_words, NULL);
+
 MAKE_MENU(language_menu, ID2P(LANG_LANGUAGE_AND_TEXT), 0, Icon_Language,
-          &browse_langs, &voice_settings_menu, &codepage_setting);
+          &browse_langs, &voice_settings_menu, &codepage_setting,
+          &capitalise_words);
 
 /* Library: everything about what music the player knows about and how it is
    presented -- as against Playback, which is about what happens when it is
    played. The viewers are here as well as under Appearance; they are opened
    from these browsers. */
 MAKE_MENU(library_menu, ID2P(LANG_LIBRARY), 0, Icon_Playlist,
+          &browser_default,
           &file_menu,
           &music_menu,
           &search_menu,
@@ -1407,10 +1591,16 @@ MAKE_MENU(library_menu, ID2P(LANG_LIBRARY), 0, Icon_Playlist,
 MAKE_MENU(system_menu, ID2P(LANG_SYSTEM),
           0, Icon_System_menu,
             &usb_menu,
-#ifndef FIIO_X5
+#ifdef HAVE_BLUETOOTH
+            &bluetooth_menu,
+#endif
+#ifdef HAVE_ACCESSORIES_MENU
             &accessories_menu,
 #endif
             &shortcuts_replaces_quickscreen,
+#if CONFIG_KEYPAD != EROSQ_PAD && CONFIG_KEYPAD != FIIO_X5_PAD
+            &menu_button,
+#endif
             &keyclick_menu,
             &limits_menu,
             &volume_adjust_mode,

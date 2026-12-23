@@ -116,13 +116,16 @@ void    iap_platform_control(struct IAPContext* iap_ctx, enum IAPPlatformControl
 IAPBool iap_platform_get_volume(struct IAPContext* iap_ctx, struct IAPPlatformVolumeStatus* status);
 IAPBool iap_platform_get_power_status(struct IAPContext* iap_ctx, struct IAPPlatformPowerStatus* status);
 IAPBool iap_platform_get_shuffle_setting(struct IAPContext* iap_ctx, uint8_t* status /* IAPIPodStateShuffleSettingState */);
-IAPBool iap_platform_set_shuffle_setting(struct IAPContext* iap_ctx, uint8_t status /* IAPIPodStateShuffleSettingState */);
+/* restore_on_exit: the accessory wants the previous setting back when it detaches */
+IAPBool iap_platform_set_shuffle_setting(struct IAPContext* iap_ctx, uint8_t status /* IAPIPodStateShuffleSettingState */, IAPBool restore_on_exit);
 IAPBool iap_platform_get_repeat_setting(struct IAPContext* iap_ctx, uint8_t* status /* IAPIPodStateRepeatSettingState */);
-IAPBool iap_platform_set_repeat_setting(struct IAPContext* iap_ctx, uint8_t status /* IAPIPodStateRepeatSettingState */);
+IAPBool iap_platform_set_repeat_setting(struct IAPContext* iap_ctx, uint8_t status /* IAPIPodStateRepeatSettingState */, IAPBool restore_on_exit);
 IAPBool iap_platform_get_date_time(struct IAPContext* iap_ctx, struct IAPDateTime* time);
 IAPBool iap_platform_get_backlight_level(struct IAPContext* iap_ctx, uint8_t* level);
 IAPBool iap_platform_get_hold_switch_state(struct IAPContext* iap_ctx, IAPBool* state);
 IAPBool iap_platform_get_lineout_usage(struct IAPContext* iap_ctx, IAPBool* used);
+/* the audiobook speed, an IAPIPodStateAudiobookSpeeed */
+uint8_t iap_platform_get_audiobook_speed(struct IAPContext* iap_ctx);
 /* the track position, while playing */
 IAPBool iap_platform_set_position(struct IAPContext* iap_ctx, uint32_t pos_ms);
 /* volume as IAPPlatformVolumeStatus's; muted, the volume is ignored */

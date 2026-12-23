@@ -164,6 +164,10 @@ int usb_audio_get_buffer_capacity(void);
 
 bool usb_audio_get_active(void);
 
+/* playback.c calls it each time the player's own music stops. Nothing waits
+ * for it here: the music is stopped before the stream can start. */
+static inline void usb_audio_local_stopped(void) {}
+
 /* Counts the connections, each of which has set the DSP to its own format */
 unsigned int usb_audio_get_dsp_claims(void);
 

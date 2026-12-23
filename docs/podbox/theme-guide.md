@@ -12,6 +12,10 @@ things that silently catch people out.
 It assumes you already write Rockbox skins. If you do not, start with the skin
 section of the [Rockbox manual](https://www.rockbox.org/manual.shtml).
 
+The [Theme IDE](https://anthonyfletcher.github.io/podbox/theme-ide/) is the
+quickest place to try anything here: it runs in a browser, edits your theme's
+folder, and shows each change on PodBox itself, beside the editor.
+
 **Themes written for this build will not work correctly on stock Rockbox.** The
 extra tags are not recognised there and the extra `.cfg` settings are ignored. A
 theme that only uses standard tags remains portable in both directions.
@@ -37,6 +41,12 @@ A few upstream tags parse but do nothing here — most visibly `%T` (touch
 regions), which this build has no parser for. `checkwps` will report "parsed OK"
 for them, because it checks syntax, not whether a tag draws.
 
+An `.fms`, named by `fms:` in your `.cfg`, draws the radio's tuner
+(**Playlists > Radio**). With no `fms:` line, an `.fms` of the same name as
+your `.wps` is used; without either the player draws its own. One made for a
+player with an FM tuner works as it is: its radio tags read the stations,
+which are generated playlists (see `custom-skin-tags.md`).
+
 ---
 
 ## 2. Settings that reset between themes
@@ -50,16 +60,16 @@ default, never whatever the previous theme chose.
 looks right only because the previous one set something, it will not look right
 on a clean player.
 
-The reset covers 74 settings:
+The reset covers these settings:
 
 | Group | Settings |
 |---|---|
-| The skins and fonts | `wps`, `sbs`, `font`, `font bold`, `font heading` |
+| The skins and fonts | `wps`, `sbs`, `fms`, `font`, `font bold`, `font heading`, `font small` |
 | Colours | `foreground color`, `background color`, the three `line selector …` colours, `list separator color` |
 | Chrome | `statusbar`, `scrollbar`, `scrollbar width`, `selector type`, `list separator height`, `show icons`, `volume display`, `battery display`, `ui viewport` |
 | Icons and files | `iconset`, `viewers iconset`, `filetype colours` |
 | Backdrop and USB | `backdrop`, `usb image` |
-| Artwork | `database album art`, `database artist art`, `database audiobook art`, `database author art`, `database art row height`, `dynamic colors`, `dynamic colors background` |
+| Artwork | `database album art`, `database artist art`, `database featured artist art`, `database audiobook art`, `database author art`, `database book art`, `database book author art`, `database podcast art`, `database art row height`, `dynamic colors`, `dynamic colors background` |
 | Dialogs | the whole `dialog …` block (§4), plus `progress bar radius` |
 | Carousel | `album covers background`, `album covers background color`, `album covers statusbar`, `album covers view mode`, `album covers show album name`, `album covers show year`, `album covers filter 1`–`3`, `album covers filter`, and the 3D and Flat geometry |
 | Scrolling | `scroll speed`, `scroll delay`, `scroll step`, `bidir limit`, `screen scroll step`, and the two main-menu scrolling switches |
@@ -151,6 +161,10 @@ bold face.
 pixels. Unset, the page takes the tallest font your skins load that sets text,
 which can be the wrong one; name it if your skins load a large display or
 numeral font.
+
+`font small` is the font for the artist under an album's name in Album Covers.
+Unset, it is your regular `font`; name it on a small
+screen, where two lines of the regular font crowd the covers.
 
 ---
 
@@ -343,6 +357,10 @@ dialog box shadow colour: 000000
 
 `dialog box shadow: 0` turns it off.
 
+A box that opens while a screen is still loading, such as "Loading..." over
+the menu it was opened from, is drawn square and without its shadow, so
+nothing of the next screen shows round it before that screen is ready.
+
 **These two ignore `dialog colours`** — unlike the nine below, they apply on
 `off`, `on` and `auto` alike, so you can style the shadow without taking over
 the whole palette to do it.
@@ -356,7 +374,7 @@ dialog colours: auto
 | Value | Meaning |
 |---|---|
 | `off` | Dialogs inherit your theme's colours, flat. |
-| `on` | The nine colours below are used exactly as written. |
+| `on` | The nine colours below, as written. |
 | `auto` | Derived from your foreground and background — or from the album's while album colours are running. **Default.** |
 
 `auto` is the right answer for most themes, and it is what keeps dialogs
@@ -378,6 +396,26 @@ dialog button border colour selected: ffffff
 
 The three `… selected` colours style the highlighted button; their defaults are
 the inverse of the plain one.
+
+Under `on`, any of these colours, and `dialog box shadow colour`, can be a
+palette word instead of `rrggbb` — the same `accent`, `dominant` and `vivid`,
+with a tone, shade, mix and fallback, that skins write (see *Palette colours*
+in `custom-skin-tags.md`). A word takes the album's colour each time a dialog
+draws; plain `rrggbb` stays as written. So a dialog can keep the theme's own
+colours and give only the selection the album's:
+
+```
+dialog colours: on
+dialog box foreground: 000000
+dialog box background: ffffff
+dialog box border colour: a8a8a8
+dialog button foreground: 000000
+dialog button background: ffffff
+dialog button border colour: a8a8a8
+dialog button foreground selected: ffffff
+dialog button background selected: vivid<50:186dbd
+dialog button border colour selected: vivid<50:186dbd
+```
 
 ---
 
@@ -740,6 +778,11 @@ owner still has to set a button to Theme Toggle. A `toggle` that names no good
 ---
 
 ## 9. Checking your theme
+
+The [Theme IDE](https://anthonyfletcher.github.io/podbox/theme-ide/) checks as
+you type: its **Problems** panel lists what would go wrong on an iPod in every
+screen of the theme, and its player shows the result, colours and lists
+included. Nothing to build or install.
 
 `checkwps` parses a skin and reports syntax errors and missing fonts or bitmaps.
 It is not in the player zip: build it on Linux with

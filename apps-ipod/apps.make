@@ -38,6 +38,9 @@ INCLUDES += -I$(APPSDIR)/api -I$(APPSDIR)
 # Gated on APP_TYPE so a hardware build sees no new flag at all.
 ifeq ($(APP_TYPE),sdl-sim)
 INCLUDES := -I$(APPSDIR)/sim/include $(INCLUDES)
+ifneq (,$(findstring emcc,$(CC)))
+include $(APPSDIR)/sim/codecs-wasm.make
+endif
 endif
 
 SRC += $(call preprocess, $(APPSDIR)/SOURCES)
@@ -78,5 +81,6 @@ $(BUILDDIR)/credits.raw credits.raw: $(DOCSDIR)/CREDITS $(APPSDIR)/plugins/credi
 	$(call PRINTS,Create credits.raw)perl $(APPSDIR)/plugins/credits.pl < $< > $(BUILDDIR)/$(@F)
 
 $(APPSBUILDDIR)/credits.o: $(BUILDDIR)/credits.raw
+GENERATED_HEADERS += $(BUILDDIR)/credits.raw
 
 ASMDEFS_SRC += $(APPSDIR)/system/core_asmdefs.c

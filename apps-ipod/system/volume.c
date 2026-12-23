@@ -27,10 +27,26 @@
 #ifdef IPOD_ACCESSORY_PROTOCOL
 #include "iap.h"
 #endif
+#include "loudness.h"
+#include "valve.h"
+#include "output_sound.h"
 #include "volume.h"
+#include "screens/settings/hearing_correction.h"
 
-/* check range, set volume and save settings */
-void setvol(void)
+int volume_limit_default(void)
+{
+    return sound_max(SOUND_VOLUME) < 0 ? sound_max(SOUND_VOLUME) : 0;
+}
+
+int volume_ceiling(void)
+{
+    int max = sound_max(SOUND_VOLUME);
+
+    return global_settings.volume_limit < max ? global_settings.volume_limit
+                                              : max;
+}
+
+static int volume_in_range(void)
 {
     const int min_vol = sound_min(SOUND_VOLUME);
     const int max_vol = sound_max(SOUND_VOLUME);
@@ -41,6 +57,126 @@ void setvol(void)
         volume = max_vol;
     if (volume > global_settings.volume_limit)
         volume = global_settings.volume_limit;
+    return volume;
+}
+
+/* Loudness Compensation follows the headphones' volume, in whole dB on both
+ * codecs, whichever way it is set: sound.c asks at every change. An
+ * external output plays at a level this volume does not set, so there it
+ * is off. It counts down from the reference or Maximum Volume Limit,
+ * whichever is lower, so the cut made up never lifts the analog volume past
+ * the limit. */
+static bool loudness_on;
+static int loudness_reference;
+
+static int loudness_follow(int volume)
+{
+    int under = 0;
+
+    if (loudness_on
+#ifdef HAVE_OUTPUT_SOUND
+        && output_sound_playing() == OUTPUT_TO_HEADPHONES
+#endif
+       )
+        under = MIN(loudness_reference, volume_ceiling()) - volume;
+    return dsp_loudness_set(under);
+}
+
+/* Valve Drive With Volume: the Valve Amp's curve as its preset at 12 dB
+ * under the ceiling and above, each 6 dB lower halving its second
+ * harmonic. The volume is in whole dB, as for Loudness. Elsewhere than the
+ * headphones the volume does not set the level, so there it is Fixed. */
+#define VALVE_DRIVE_UNDER 12
+static int valve_drive_mode;
+
+static void valve_follow(int volume)
+{
+    long g = 65536;
+
+    if (valve_drive_mode == VALVE_DRIVE_VOLUME
+#ifdef HAVE_OUTPUT_SOUND
+        && output_sound_playing() == OUTPUT_TO_HEADPHONES
+#endif
+       )
+    {
+        int under = volume_ceiling() - VALVE_DRIVE_UNDER - volume;
+        if (under > 0)
+            g = fp_factor(-((long)under << 16), 16);
+    }
+    dsp_valve_set_drive(g);
+}
+
+/* Hearing Correction's precut, made up by the analog volume as far as the
+ * ceiling leaves room after Loudness's, so that switching it on leaves the
+ * music where it was and only the boosts above it. As for Loudness, only on
+ * the headphones. */
+static int hearing_follow(int volume, int cut)
+{
+#ifdef HAVE_OUTPUT_SOUND
+    if (output_sound_playing() != OUTPUT_TO_HEADPHONES)
+        return 0;
+#endif
+    return MAX(0, MIN(hearing_precut(), (volume_ceiling() - volume) * 10 - cut));
+}
+
+/* The stages that follow the volume, through sound.c's one hook */
+static int dsp_cut;
+
+static int volume_follow(int volume)
+{
+    int cut;
+
+    valve_follow(volume);
+    cut = loudness_follow(volume);
+    dsp_cut = cut + hearing_follow(volume, cut);
+    return dsp_cut;
+}
+
+int volume_dsp_cut(void)
+{
+    return dsp_cut;
+}
+
+/* While the hearing test holds the codec's volume, the stages that follow
+ * the volume wait: the test sets its own and calls loudness_update() as it
+ * lets go */
+static bool volume_held;
+
+void volume_hold(bool held)
+{
+    volume_held = held;
+}
+
+void loudness_update(void)
+{
+    if (volume_held)
+        return;
+    sound_set_dsp_gain_fn(volume_follow);
+    sound_set_volume(volume_in_range());
+}
+
+void valve_set_drive(int mode)
+{
+    valve_drive_mode = mode;
+    loudness_update();
+}
+
+void loudness_enable(bool on)
+{
+    loudness_on = on;
+    loudness_update();
+}
+
+void loudness_set_reference(int reference)
+{
+    loudness_reference = reference;
+    loudness_update();
+}
+
+/* check range, set volume and save settings */
+void setvol(void)
+{
+    int volume = volume_in_range();
 
     sound_set_volume(volume);
 #ifdef IPOD_ACCESSORY_PROTOCOL
@@ -48,22 +184,27 @@ void setvol(void)
 #endif
     iap_on_volume(volume);
     global_status.last_volume_change = current_tick;
-    status_save(false);
+    /* soon after the wheel stops, as a setting is, so a reset keeps it; a
+       sleeping disk still waits for its idle */
+    settings_save();
 }
 
 static short norm_tab[MAX_NORM_VOLUME_STEPS+2];
 static int norm_tab_num_steps;
+static int norm_tab_max;
 static int norm_tab_size;
 
+/* The perceptual steps, spread up to the limit so that none is dead */
 static void update_norm_tab(void)
 {
     const int lim = global_settings.volume_adjust_norm_steps;
-    if (lim == norm_tab_num_steps)
+    const int max = volume_ceiling();
+    if (lim == norm_tab_num_steps && max == norm_tab_max)
         return;
     norm_tab_num_steps = lim;
+    norm_tab_max = max;
 
     const int min = sound_min(SOUND_VOLUME);
-    const int max = sound_max(SOUND_VOLUME);
     const int step = sound_steps(SOUND_VOLUME);
 
     /* Ensure the table contains the minimum volume */

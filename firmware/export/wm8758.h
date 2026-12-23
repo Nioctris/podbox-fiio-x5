@@ -41,6 +41,24 @@ AUDIOHW_SETTING(MIC_GAIN,    "dB", 1,  1,   0,  63,  16, ((val) * 15) / 2 - 120)
 
 void audiohw_enable_lineout(bool enable);
 
+/* wm8758-vmid.c: VMID's divider while playing, normal rather than the
+ * low-power one. The second is postinit's, and marks the codec powered. */
+void wm8758_set_vmid_normal(bool normal);
+int wm8758_playback_vmid(void);
+
+/* wm8758-standby.c: PWRMGMT1-3 and DACCTRL are written through the first
+ * only, which keeps what standby turns off off. postinit ends with the
+ * second; the close begins with the third. */
+#ifdef HAVE_DAC_STANDBY
+void wm8758_pwr_write(int reg, unsigned short val);
+void wm8758_standby_ready(void);
+void wm8758_standby_close(void);
+#else
+#define wm8758_pwr_write(reg, val) wmcodec_write(reg, val)
+#define wm8758_standby_ready()
+#define wm8758_standby_close()
+#endif
+
 #define RESET                   0x00
 #define RESET_RESET             0x0
 

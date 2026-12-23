@@ -40,8 +40,11 @@ DSP_PROC_DB_START
     DSP_PROC_DB_ITEM(TIMESTRETCH)   /* time-stretching */
 #endif
     DSP_PROC_DB_ITEM(RESAMPLE)      /* resampler providing output frequency */
+    DSP_PROC_DB_ITEM(VINYL)         /* a record on a turntable */
     DSP_PROC_DB_ITEM(CROSSFEED)     /* stereo crossfeed */
+    DSP_PROC_DB_ITEM(ROOM)          /* a room's early reflections */
     DSP_PROC_DB_ITEM(EQUALIZER)     /* n-band equalizer */
+    DSP_PROC_DB_ITEM(LOUDNESS)      /* loudness compensation */
 #ifdef HAVE_SW_TONE_CONTROLS
     DSP_PROC_DB_ITEM(TONE_CONTROLS) /* bass and treble */
 #endif
@@ -49,6 +52,8 @@ DSP_PROC_DB_START
     DSP_PROC_DB_ITEM(AFR)           /* auditory fatigue reduction */
     DSP_PROC_DB_ITEM(SURROUND)      /* haas surround */
     DSP_PROC_DB_ITEM(CHANNEL_MODE)  /* channel modes */
+    DSP_PROC_DB_ITEM(VALVE)         /* a valve power amplifier */
+    DSP_PROC_DB_ITEM(HEARING)       /* each ear's hearing correction */
     DSP_PROC_DB_ITEM(COMPRESSOR)    /* dynamic-range compressor */
 DSP_PROC_DB_STOP
 

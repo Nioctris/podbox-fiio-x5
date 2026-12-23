@@ -20,6 +20,10 @@
 #include "rbunicode.h"
 #include "sound.h"
 #include "powermgmt.h"
+#include "backlight.h"
+#ifdef HAVE_COMPOSITE_VIDEO_OUT
+#include "videoout.h"
+#endif
 #ifdef DEBUG
 #include "debug.h"
 #endif
@@ -33,6 +37,7 @@
 #include "draw/screen_access.h"
 #include "draw/line.h"
 #include "draw/round_rect.h"
+#include "draw/tilt.h"
 #include "playlist/playlist.h"
 #include "audio.h"
 #include "database/tagcache.h"
@@ -60,6 +65,8 @@
 #include "skin_albumart_color.h"
 #include "vinyl.h"
 #include "lcd-slide.h"
+#include "draw/grey_art.h"
+#include "skin_radio.h"                /* %pb on the FM screen */
 
 void skin_render(struct gui_wps *gwps, unsigned refresh_mode);
 
@@ -68,7 +75,7 @@ void skin_render(struct gui_wps *gwps, unsigned refresh_mode);
  * A full update will be done if required (skin_do_full_update() == true)
  */
 /* Set when a skin has been rendered into the framebuffer but not yet flushed.
- * Nothing in the skin engine pushes pixels to the LCD any more; whoever runs
+ * Nothing in the skin engine pushes pixels to the LCD; whoever runs
  * the update (normally GUI_EVENT_ACTIONUPDATE) asks here whether one is owed.
  * Reading the flag clears it -- the caller is taking responsibility for it.
  *
@@ -78,27 +85,34 @@ void skin_render(struct gui_wps *gwps, unsigned refresh_mode);
  * repaints one small viewport should not pay for the other 99% of the screen.
  * `whole` is the escape hatch for a caller that knows something changed but
  * not where; a full refresh takes it, since that repaints the ground between
- * viewports as well and there is nothing left to save. */
+ * viewports as well and there is nothing left to save. `opened` says the
+ * whole is a screen just opened, drawn ahead of the rows it will list. */
 static struct
 {
     bool whole;
+    bool opened;
     int  count;
     struct { int x1, y1, x2, y2; } r[SKIN_MAX_DIRTY_RECTS];  /* x2/y2 exclusive */
 } pending[NB_SCREENS];
 
-static bool flush_inhibited = false;
+/* A count, as skin_hold_scrolling()'s is: the holds nest */
+static int flush_inhibited = 0;
 
 /* Hold the flush off across an action that owns the screen itself -- a
  * progress splash, say, which the status bar would otherwise be redrawn over
- * and flushed on top of. Dirty flags survive, so the next update still paints. */
+ * and flushed on top of. Dirty flags survive, so the next update still paints.
+ * Every hold is released by a call with false. */
 void skin_inhibit_flush(bool inhibit)
 {
-    flush_inhibited = inhibit;
+    if (inhibit)
+        flush_inhibited++;
+    else if (flush_inhibited > 0)
+        flush_inhibited--;
 }
 
 bool skin_flush_inhibited(void)
 {
-    return flush_inhibited;
+    return flush_inhibited > 0;
 }
 
 /* A count, since a dialog can open another over itself */
@@ -116,6 +130,7 @@ bool skin_hold_scrolling(bool hold)
 static void pending_clear(enum screen_type screen)
 {
     pending[screen].whole = false;
+    pending[screen].opened = false;
     pending[screen].count = 0;
 }
 
@@ -129,6 +144,22 @@ bool skin_take_dirty(enum screen_type screen)
 void skin_mark_dirty(enum screen_type screen)
 {
     pending[screen].whole = true;
+}
+
+bool skin_owes_whole(enum screen_type screen)
+{
+    return pending[screen].whole;
+}
+
+void skin_mark_opened(enum screen_type screen)
+{
+    pending[screen].whole = true;
+    pending[screen].opened = true;
+}
+
+bool skin_owes_opened(enum screen_type screen)
+{
+    return pending[screen].opened;
 }
 
 /* Area a box would grow by to swallow another -- the cost of merging them. */
@@ -251,10 +282,6 @@ int skin_take_dirty_rects(enum screen_type screen,
     return n;
 }
 
-/* Flush whatever a skin render left in the framebuffer. Only for code that
- * draws outside the action loop and needs the result on screen now -- a
- * progress indicator advancing while its caller blocks, say. Everything else
- * should let GUI_EVENT_ACTIONUPDATE do it. */
 /* Cost of the UI redraw, accumulated since boot. A frame is a render -- walk
  * the skin or list and paint into the framebuffer -- followed by a flush, the
  * push of those pixels to the LCD. Splitting the two says whether a slow
@@ -280,6 +307,10 @@ void skin_note_flush(unsigned int usec)
     flush_count++;
 }
 
+/* Flush whatever a skin render left in the framebuffer. Only for code that
+ * draws outside the action loop and needs the result on screen now -- a
+ * progress indicator advancing while its caller blocks, say. Everything else
+ * should let GUI_EVENT_ACTIONUPDATE do it. */
 void skin_flush_dirty(void)
 {
     FOR_NB_SCREENS(i)
@@ -416,6 +447,7 @@ void draw_progressbar(struct gui_wps *gwps, struct skin_viewport* skin_viewport,
     struct mp3entry *id3 = state->id3;
     int x = pb->x, y = pb->y, width = pb->width, height = pb->height;
     unsigned long length, end;
+    unsigned long start = 0;    /* where the fill begins: 0 but for a thumb */
     int flags = HORIZONTAL;
 
     if (height < 0)
@@ -433,7 +465,7 @@ void draw_progressbar(struct gui_wps *gwps, struct skin_viewport* skin_viewport,
     if (pb->type == SKIN_TOKEN_VOLUMEBAR)
     {
         int minvol = sound_min(SOUND_VOLUME);
-        int maxvol = sound_max(SOUND_VOLUME);
+        int maxvol = volume_ceiling();
         length = 1000;
         end = to_normalized_volume(global_status.volume, minvol, maxvol, length);
     }
@@ -478,6 +510,31 @@ void draw_progressbar(struct gui_wps *gwps, struct skin_viewport* skin_viewport,
         length = playlist_amount();
         end = playlist_get_display_index();
     }
+    else if (pb->type == SKIN_TOKEN_LIST_SCROLLBAR && pb->thumb)
+    {
+        /* No shorter than a sixteenth of the screen, or half the bar: the
+         * page it stands for grows to that, placed so the thumb still runs
+         * from end to end of the bar */
+        const int len = (pb->horizontal ? width : height)
+                        - (pb->noborder ? 0 : 2);
+        const int least = MIN(LCD_HEIGHT / 16, len / 2);
+        int items, first, shown;
+
+        skinlist_get_scrollbar_page(&items, &first, &shown);
+        shown = MIN(shown, items - first);
+        if (len > 0 && shown < items
+            && (long long)shown * len < (long long)least * items)
+        {
+            const int grown = MIN(((long long)least * items + len - 1) / len,
+                                  items);
+
+            first = (long long)first * (items - grown) / (items - shown);
+            shown = grown;
+        }
+        length = items;
+        start = first;
+        end = first + shown;
+    }
     else if (pb->type == SKIN_TOKEN_LIST_SCROLLBAR)
     {
         int val, min, max;
@@ -492,6 +549,10 @@ void draw_progressbar(struct gui_wps *gwps, struct skin_viewport* skin_viewport,
         length = count - 1;
         end = val;
     }
+    else if (((pb->type == SKIN_TOKEN_PROGRESSBAR && !pb->track)
+              || pb->type == SKIN_TOKEN_TUNER_RSSI_BAR)
+             && radio_skin_bar(pb->type, &length, &end))
+        ;   /* the tuner's needle, or how near a station it is */
     else if (id3 && id3->length)
     {
         length = id3->length;
@@ -509,14 +570,14 @@ void draw_progressbar(struct gui_wps *gwps, struct skin_viewport* skin_viewport,
     if (length == 0)
     {
         length = 1;
+        start = 0;
         end = (pb->type == SKIN_TOKEN_LIST_SCROLLBAR);
     }
 
+    /* A bar fills upwards, which is technically inverted; a thumb reads
+     * down the list like the rows it stands for */
     if (!pb->horizontal)
-    {
-        /* we want to fill upwards which is technically inverted. */
-        flags = INVERTFILL;
-    }
+        flags = pb->thumb ? 0 : INVERTFILL;
 
     if (pb->invert_fill_direction)
     {
@@ -567,11 +628,11 @@ void draw_progressbar(struct gui_wps *gwps, struct skin_viewport* skin_viewport,
             img->bm.data = img_data;
             gui_bitmap_scrollbar_draw(display, &img->bm,
                                     x, y, width, height,
-                                    length, 0, end, flags);
+                                    length, start, end, flags);
         }
         else
             gui_scrollbar_draw(display, x, y, width, height,
-                               length, 0, end, flags);
+                               length, start, end, flags);
     }
 
     /* the held peak of a peak meter bar: a block hold_size pixels thick
@@ -637,14 +698,14 @@ void draw_progressbar(struct gui_wps *gwps, struct skin_viewport* skin_viewport,
         if (flags&HORIZONTAL)
         {
             w = img->bm.width;
-            xoff = width * end / length;
+            xoff = (int)((uint64_t)width * end / length);
             if (flags&INVERTFILL)
                 xoff = width - xoff;
         }
         else
         {
             h = img->bm.height;
-            yoff = height * end / length;
+            yoff = (int)((uint64_t)height * end / length);
             if (flags&INVERTFILL)
                 yoff = height - yoff;
         }
@@ -668,7 +729,7 @@ void draw_progressbar(struct gui_wps *gwps, struct skin_viewport* skin_viewport,
 /* clears the area where the image was shown */
 void clear_image_pos(struct gui_wps *gwps, struct gui_img *img)
 {
-    if(!gwps)
+    if(!gwps || !img)    /* img: an unresolved %xd label */
         return;
     gwps->display->set_drawmode(DRMODE_SOLID|DRMODE_INVERSEVID);
     gwps->display->fillrect(img->x, img->y, img->bm.width, img->subimage_height);
@@ -953,31 +1014,54 @@ void draw_peakmeters(struct gui_wps *gwps, int line_number,
     }
 }
 
-/* %Cd(...,reflect): the art's bottom rows upside down from the top of the
- * viewport, `strength` per cent opaque at the top and fading to nothing at its
- * foot. The fade is a 4bpp alpha mask, ordered-dithered so a short reflection
- * does not band, and it blends over whatever the rectangle clears to -- so it
+/* A reflection, %Cl's or %Cd's: the cover's bottom `rows` rows upside down
+ * at (x, y), `strength` per cent opaque at the top and fading to nothing at
+ * the foot. `height` is the cover's, so its last row is the first reflected.
+ * The fade is a 4bpp alpha mask, ordered-dithered so a short reflection does
+ * not band, and it blends over whatever the rectangle clears to -- so it
  * clears first, or a second draw would thicken the first. */
 static void draw_reflection(struct screen *display, const fb_data *pixels,
-                            int stride, int x, int width, int height,
-                            int strength, bool clear)
+                            int stride, int x, int y, int width, int height,
+                            int rows, int strength)
 {
     static const unsigned char bayer[4][4] = {
         {  0,  8,  2, 10 }, { 12,  4, 14,  6 },
         {  3, 11,  1,  9 }, { 15,  7, 13,  5 },
     };
     static unsigned char mask[LCD_WIDTH / 2];
-    int rows = MIN(display->getheight(), height);
 
     width = MIN(width, LCD_WIDTH);
 
     display->set_drawmode(DRMODE_SOLID|DRMODE_INVERSEVID);
-    display->fillrect(x, 0, width, rows);
+    display->fillrect(x, y, width, rows);
     display->set_drawmode(DRMODE_SOLID);
-    if (clear || rows <= 0)
+    if (rows <= 0)
         return;
 
     display->set_drawmode(DRMODE_FG);
+#ifdef HAVE_LCD_SHADOW_GREY
+    /* A grey panel snaps a blend to the nearer of its two colours, so a
+     * translucent fade would vanish: each pixel is the art or the ground
+     * instead, the art in the cover's own four greys, and the fade is how
+     * many pixels the ordered dither lets through. */
+    pixels = grey_art(pixels + (size_t)(height - rows) * stride, &stride,
+                      width, rows);
+    for (int r = 0; r < rows; r++)
+    {
+        int o = strength * 256 * (rows - r) / (100 * rows);
+        const unsigned char *dither = bayer[r & 3];
+
+        for (int i = 0; i < width; i += 2)
+        {
+            int m0 = o > dither[i & 3] * 16 + 8 ? 0 : 15;
+            int m1 = o > dither[(i + 1) & 3] * 16 + 8 ? 0 : 15;
+            mask[i >> 1] = m0 | (m1 << 4);
+        }
+        display->alpha_bitmap_part_img(pixels + (size_t)(rows - 1 - r) * stride,
+                                       mask, 0, 0, x, y + r, width, 1,
+                                       stride, ALIGN_UP(width, 2));
+    }
+#else
     for (int r = 0; r < rows; r++)
     {
         /* Opacity in sixteenths of a mask level, 240 being opaque */
@@ -992,10 +1076,70 @@ static void draw_reflection(struct screen *display, const fb_data *pixels,
             mask[i >> 1] = (15 - a0) | ((15 - a1) << 4);
         }
         display->alpha_bitmap_part_img(pixels + (size_t)(height - 1 - r) * stride,
-                                       mask, 0, 0, x, r, width, 1,
+                                       mask, 0, 0, x, y + r, width, 1,
                                        stride, ALIGN_UP(width, 2));
     }
+#endif
     display->set_drawmode(DRMODE_SOLID);
+}
+
+/* %Cl's angle: the turned cover and its reflection, worked out into the
+ * skin's tilt buffer once per art and blended from there over whatever the
+ * box clears to, through the %Cd window if there is one. */
+static void draw_tilted(struct screen *display, struct skin_albumart *aa,
+                        int handle_id, const fb_data *pixels,
+                        int src_w, int src_h,
+                        const struct skin_albumart_draw *win)
+{
+    const int w = aa->width, h = aa->box_height;
+    const unsigned gen = skin_albumart_gen(handle_id);
+    int x = 0, y = 0, dw = w, dh = h;
+
+    if (aa->tilt_handle <= 0)
+        return;
+    if (win && win->w > 0 && win->h > 0)
+    {
+        x = MAX(0, win->x - aa->x);
+        y = MAX(0, win->y - aa->y);
+        dw = MIN(w, win->x + win->w - aa->x) - x;
+        dh = MIN(h, win->y + win->h - aa->y) - y;
+        if (dw <= 0 || dh <= 0)
+            return;
+    }
+
+    core_pin(aa->tilt_handle);
+    fb_data *buf = core_get_data(aa->tilt_handle);
+
+    if (aa->tilted_art != handle_id || aa->tilted_gen != gen)
+    {
+        const int xa = (aa->xalign & WPS_ALBUMART_ALIGN_LEFT) ? -1
+                     : (aa->xalign & WPS_ALBUMART_ALIGN_RIGHT) ? 1 : 0;
+        const int ya = (aa->yalign & WPS_ALBUMART_ALIGN_TOP) ? -1
+                     : (aa->yalign & WPS_ALBUMART_ALIGN_BOTTOM) ? 1 : 0;
+
+        /* The slot may hold a larger cover than the turn needs: see
+         * playback_claim_aa_slot_covering() */
+        tilt_render(pixels, STRIDE(display->screen_type, src_w, src_h),
+                    src_w, src_h, tilt_fit(aa->angle, aa->width, aa->height),
+                    aa->angle, aa->reflect_height, aa->reflect_strength,
+                    xa, ya, buf, w, h);
+        aa->tilted_art = handle_id;
+        aa->tilted_gen = gen;
+    }
+
+    int stride = w;
+    const unsigned char *mask = (const unsigned char *)(buf + w * h);
+    const fb_data *pic = grey_art(buf, &stride, w, h);
+
+    /* The blend reads the screen, so it clears first or a second draw would
+     * thicken the edges and the reflection */
+    display->set_drawmode(DRMODE_SOLID|DRMODE_INVERSEVID);
+    display->fillrect(aa->x + x, aa->y + y, dw, dh);
+    display->set_drawmode(DRMODE_FG);
+    display->alpha_bitmap_part_img(pic, mask, x, y, aa->x + x, aa->y + y,
+                                   dw, dh, stride, ALIGN_UP(w, 2));
+    display->set_drawmode(DRMODE_SOLID);
+    core_unpin(aa->tilt_handle);
 }
 
 /* Draw the album art bitmap from the given handle ID onto the given WPS.
@@ -1003,7 +1147,7 @@ static void draw_reflection(struct screen *display, const fb_data *pixels,
 void draw_album_art(struct gui_wps *gwps, struct skin_albumart *aa,
                     int handle_id, bool clear)
 {
-    if (!gwps || !gwps->data || !gwps->display || handle_id < 0 || !aa)
+    if (!gwps || !gwps->data || !gwps->display || !aa)
         return;
 
 #ifdef HAVE_LIST_ANIMATION
@@ -1034,6 +1178,37 @@ void draw_album_art(struct gui_wps *gwps, struct skin_albumart *aa,
     }
 
     struct wps_data *data = gwps->data;
+    struct skin_albumart_draw *win =
+            SKINOFFSETTOPTR(get_skin_buffer(data), aa->draw_win);
+
+    /* What is on screen may be another track's art, and the playing track
+     * may have none, so a clear takes the whole box, reflection and all, or
+     * the %Cd window's part of it, when the box's size is known. A %Cd
+     * reflection's height is the art's own, so it still needs the bitmap. */
+    if (clear && aa->width > 0 && aa->height > 0 && !(win && win->reflect))
+    {
+        int x = aa->x, y = aa->y, w = aa->width, h = aa->box_height;
+
+        if (win && win->w > 0 && win->h > 0)
+        {
+            int x2 = MIN(x + w, win->x + win->w);
+            int y2 = MIN(y + h, win->y + win->h);
+            x = MAX(x, win->x);
+            y = MAX(y, win->y);
+            w = x2 - x;
+            h = y2 - y;
+        }
+        if (w > 0 && h > 0)
+        {
+            gwps->display->set_drawmode(DRMODE_SOLID|DRMODE_INVERSEVID);
+            gwps->display->fillrect(x, y, w, h);
+            gwps->display->set_drawmode(DRMODE_SOLID);
+        }
+        return;
+    }
+
+    if (handle_id < 0)
+        return;
 
     /* A blurring chain has already rendered this track's art into the skin's
      * own buffer, at its own size; everything else drew, or will draw, from
@@ -1041,7 +1216,7 @@ void draw_album_art(struct gui_wps *gwps, struct skin_albumart *aa,
      * alignment below are the same either way. */
     const bool blurred = aa->filter_handle > 0
                       && aa->filtered_art == handle_id
-                      && aa->filtered_gen == skin_albumart_gen();
+                      && aa->filtered_gen == skin_albumart_gen(handle_id);
     const fb_data *pixels;
     struct bitmap *bmp;
     short src_w, src_h;
@@ -1061,6 +1236,14 @@ void draw_album_art(struct gui_wps *gwps, struct skin_albumart *aa,
         src_h = bmp->height;
     }
 
+    if (aa->angle)
+    {
+        if (!clear)
+            draw_tilted(gwps->display, aa, handle_id, pixels, src_w, src_h,
+                        win);
+        return;
+    }
+
     short x = aa->x;
     short y = aa->y;
     short width = src_w;
@@ -1078,16 +1261,24 @@ void draw_album_art(struct gui_wps *gwps, struct skin_albumart *aa,
             x += (aa->width - width) / 2;
     }
 
+    /* The reflection's rows, sized from the cover as drawn, so a wide cover
+     * gets a shorter one. The two are aligned in the box as one picture. */
+    short refl = aa->reflect_height ? (height * aa->reflect_height + 50) / 100
+                                    : 0;
+
     if (aa->height > 0)
     {
         /* Crop if the bitmap is too high */
         height = MIN(src_h, aa->height);
+        if (aa->reflect_height)
+            refl = MIN((height * aa->reflect_height + 50) / 100,
+                       aa->box_height - height);
 
         /* Align */
         if (aa->yalign & WPS_ALBUMART_ALIGN_BOTTOM)
-            y += aa->height - height;
+            y += aa->box_height - height - refl;
         else if (aa->yalign & WPS_ALBUMART_ALIGN_CENTER)
-            y += (aa->height - height) / 2;
+            y += (aa->box_height - height - refl) / 2;
     }
 
     /* A %Cd may ask for a window: a rectangle of the viewport to reveal
@@ -1096,20 +1287,32 @@ void draw_album_art(struct gui_wps *gwps, struct skin_albumart *aa,
      * what lets one buffered bitmap serve several cut-outs. Clipped to the
      * art on both axes; a window that misses it entirely draws nothing. */
     short sx = 0, sy = 0;
-    struct skin_albumart_draw *win =
-            SKINOFFSETTOPTR(get_skin_buffer(data), aa->draw_win);
 
+    /* The older reflection, %Cd(...,reflect): the art's bottom rows from the
+     * top of the %Cd's own viewport, as tall as that viewport. Goes when
+     * parse_albumart_display() stops accepting it. */
     if (win && win->reflect)
     {
-        draw_reflection(gwps->display, pixels,
-                        STRIDE(gwps->display->screen_type, src_w, src_h),
-                        x, width, height, win->reflect, clear);
+        int rows = MIN(gwps->display->getheight(), height);
+
+        if (clear)
+        {
+            gwps->display->set_drawmode(DRMODE_SOLID|DRMODE_INVERSEVID);
+            gwps->display->fillrect(x, 0, MIN(width, LCD_WIDTH), rows);
+            gwps->display->set_drawmode(DRMODE_SOLID);
+        }
+        else
+            draw_reflection(gwps->display, pixels,
+                            STRIDE(gwps->display->screen_type, src_w, src_h),
+                            x, 0, width, height, rows, win->reflect);
         return;
     }
 
     if (win && win->w > 0 && win->h > 0)
     {
         int dx = win->x, dy = win->y, dw = win->w, dh = win->h;
+
+        refl = 0;                       /* a window opens onto the cover only */
 
         sx = dx - x;
         sy = dy - y;
@@ -1126,6 +1329,8 @@ void draw_album_art(struct gui_wps *gwps, struct skin_albumart *aa,
     if (!clear)
     {
         int stride = STRIDE(gwps->display->screen_type, src_w, src_h);
+        const fb_data *pic = grey_art(pixels + (size_t)sy * stride + sx,
+                                      &stride, width, height);
 
         if (aa->radius)
         {
@@ -1139,23 +1344,28 @@ void draw_album_art(struct gui_wps *gwps, struct skin_albumart *aa,
             /* No source offset in this one, so walk the pointer instead. The
              * radius rounds whatever rectangle is drawn, so a window gets
              * rounded corners of its own. */
-            bitmap_part_round(gwps->display,
-                              pixels + (size_t)sy * stride + sx, stride,
+            bitmap_part_round(gwps->display, pic, stride,
                               x, y, width, height, aa->radius, mask);
             gwps->display->set_drawmode(DRMODE_SOLID);
         }
         else
         {
             /* Draw the bitmap */
-            gwps->display->bitmap_part(pixels, sx, sy, stride,
+            gwps->display->bitmap_part(pic, 0, 0, stride,
                                        x, y, width, height);
         }
+
+        if (refl > 0)
+            draw_reflection(gwps->display, pixels,
+                            STRIDE(gwps->display->screen_type, src_w, src_h),
+                            x, y + height, width, height, refl,
+                            aa->reflect_strength);
     }
     else
     {
         /* Clear the bitmap */
         gwps->display->set_drawmode(DRMODE_SOLID|DRMODE_INVERSEVID);
-        gwps->display->fillrect(x, y, width, height);
+        gwps->display->fillrect(x, y, width, height + refl);
         gwps->display->set_drawmode(DRMODE_SOLID);
     }
 }
@@ -1175,6 +1385,15 @@ bool skin_has_sbs(struct gui_wps *gwps)
 /* do the button loop as often as required for the peak meters to update
  * with a good refresh rate.
  */
+bool skin_screen_seen(void)
+{
+#ifdef HAVE_COMPOSITE_VIDEO_OUT
+    if (videoout_active())
+        return true;
+#endif
+    return lcd_active() && is_backlight_on(false);
+}
+
 int skin_wait_for_action(enum skinnable_screens skin, int context, int timeout)
 {
     int button = ACTION_NONE;
@@ -1202,8 +1421,11 @@ int skin_wait_for_action(enum skinnable_screens skin, int context, int timeout)
     bool pending = dynamic_colors_pending();
 
     /* None of the fast refreshes below is visible with the LCD asleep, and
-     * the spectrum's filters alone cost a fifth of an unboosted 5G. */
-    if (!lcd_active())
+     * the spectrum's filters alone cost a fifth of an unboosted 5G. A panel
+     * that reads unlit (the photo, the 4G) stays awake with its light off, so
+     * they stop then too and the screen holds its last frame; a backlight set
+     * always off counts as lit. */
+    if (!skin_screen_seen())
         pm = sb = tb = recolouring = pending = false;
 
     bool turning = false;

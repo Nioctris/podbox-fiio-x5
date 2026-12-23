@@ -69,6 +69,11 @@ struct menu_func {
  * setting keeps its own name everywhere else (Quick Screen, %Sx, .cfg). */
 #define MENU_SETTING_LABEL 0x400
 
+/* Shown only while Settings Mode is Standard: a flat copy of a row that
+ * Everything shows inside a submenu, so Standard has no submenu of one row.
+ * The settings walk skips it, so each setting keeps one path. */
+#define MENU_STANDARD_ONLY 0x800
+
 #define MENU_COUNT_MASK 0xFFF
 #define MENU_COUNT_SHIFT 12
 #define MENU_ITEM_COUNT(c) ((c&MENU_COUNT_MASK)<<MENU_COUNT_SHIFT)
@@ -128,6 +133,16 @@ void do_setting_from_menu_standalone(const struct menu_item_ex *item,
  * anything above it away. Consumed once. For a menu that deliberately opens
  * past its own first row; see the definition. */
 void menu_set_pending_top_item(int item);
+
+/* The row `menu` was last left on, under Remember List Positions. False when
+ * the setting is off or the menu has not been opened since power-on. */
+bool menu_recall(const struct menu_item_ex *menu, int *selected);
+
+/* For a static menu laid out by a layout whose own callback takes the hold:
+ * the row (index in its submenus) the cursor is on, and a word that it has
+ * turned one off, so the list is built again */
+int menu_selected_row(struct gui_synclist *lists);
+void menu_rows_changed(void);
 
 /* Rows its owner lets be hidden from a context menu -- a menu flagged
  * MENU_EXITAFTERTHISMENU, and no other. Installed while the owner's menu is

@@ -30,6 +30,7 @@ a symbol that was merely missing:
 | `screens/browse/browser.h` | `getcwd()` takes an `int` on Windows and mingw's own declaration must not be contradicted. Upstream's `#ifdef WIN32` restored — only the Windows build cares |
 | `audio/codecs.c` | the codec header check compares `hdr->load_addr` against `codecbuf`, which only means anything when the codec was loaded *into* `codecbuf`. Upstream's `PLATFORM_NATIVE` guard restored — see below |
 | `settings/settings_list.c` | `DEFAULT_BACKLIGHT_TIMEOUT` is 0 in a sim, as upstream has it. There is no battery to save, and a blanked window looks exactly like a crash |
+| `system/output_sound.h` | the simulator has no USB DAC and no dock, so USB DAC Sound and Dock and Car Sound would not exist there at all. `HAVE_OUTPUT_SOUND_DAC` and `_DOCK` take `SIMULATOR` too, and **Debug > Pretend output** stands in for the outputs |
 | `metadata/art_cache.c` | `storage_disk_is_active()` is a firmware macro, `0` under `HAVE_HOSTFS`, so no shim can answer it, and 0 there means "asleep": a track-change offer held until the disk spins up would never be made. `aa_disk_asleep()` takes hosted storage as never asleep |
 
 Two of those were found by running it, and both are worth knowing about because
@@ -188,3 +189,21 @@ DLL beside it.
 Either way, follow the build with `make zip` and the three `bundle-*.sh` scripts
 and unzip the result into `simdisk/`, or the sim boots themeless with the 6x8
 fallback iconset — which looks exactly like a rendering bug and is not one.
+
+## In a browser: the Theme IDE's player
+
+`tools/theme-ide/build.sh player` configures with `--emscripten` and builds the
+iPod Video simulator as WebAssembly. Four files here are its, all empty in any
+other build:
+
+| File | What it does |
+| --- | --- |
+| `theme_ide.c` | What the page calls: load a theme or a few settings, play a folder, open the radio's tuner, and read the loaded skin's viewports as JSON. The first four post `SYS_THEME_IDE`, which `system/shutdown.c` hands to `theme_ide_event()` on the UI thread |
+| `load_code-emscripten.c` | `wav.codec` opened from the binary itself: a browser cannot load a shared object |
+| `codecs-wasm.make` | Builds the WAV codec into the binary, its exported names prefixed `wavcodec_` so none meets the core's; `apps.make` includes it when `CC` is `emcc` |
+| `wasmcodec_lib.c` | The two codec helpers WAV needs. `codeclib.c` cannot be linked into the core: it defines `memcpy` and its kin |
+
+The player starts with no database, and its first build must finish before
+anything plays: playback holds the memory the commit needs, and the commit is
+put off until a restart that never comes. The page waits for the `library`
+field of `theme_ide_viewports()` before it plays.

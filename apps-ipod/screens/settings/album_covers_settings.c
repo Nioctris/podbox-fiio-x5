@@ -60,8 +60,13 @@ MENUITEM_SETTING(album_covers_pile_offset, &global_settings.album_covers_pile_of
 MENUITEM_SETTING(album_covers_center_margin, &global_settings.album_covers_center_margin, tilt_only_callback);
 MENUITEM_SETTING(album_covers_slide_tuck, &global_settings.album_covers_slide_tuck, tilt_only_callback);
 MENUITEM_SETTING(album_covers_parallel_slides, &global_settings.album_covers_parallel_slides, tilt_only_callback);
+MENUITEM_SETTING(album_covers_reflection, &global_settings.album_covers_reflection, NULL);
 MENUITEM_SETTING(album_covers_scroll_speed, &global_settings.album_covers_scroll_speed, NULL);
 MENUITEM_SETTING(album_covers_random_spin, &global_settings.album_covers_random_spin, NULL);
+/* Glide reads where a finger is on a touch wheel */
+#ifdef HAVE_WHEEL_POSITION
+MENUITEM_SETTING(album_covers_wheel_glide, &global_settings.album_covers_wheel_glide, NULL);
+#endif
 MENUITEM_SETTING(album_covers_transition_speed, &global_settings.album_covers_transition_speed, tilt_only_callback);
 MENUITEM_SETTING(album_covers_show_album_name, &global_settings.album_covers_show_album_name, NULL);
 MENUITEM_SETTING(album_covers_on_select, &global_settings.album_covers_on_select, NULL);
@@ -97,9 +102,23 @@ MAKE_MENU(album_covers_sort_menu, ID2P(LANG_SORT_MENU), NULL, Icon_NOICON,
             &album_covers_sort_albums_by,
             &album_covers_sort_artists_by,
             &album_covers_sort_ignore_articles);
-MENUITEM_SETTING(album_covers_show_year, &global_settings.album_covers_show_year, NULL);
+/* The year is part of the caption, so it goes with it */
+static int show_year_callback(int action, const struct menu_item_ex *this_item,
+                              struct gui_synclist *this_list)
+{
+    (void)this_item;
+    (void)this_list;
+    if (action == ACTION_REQUEST_MENUITEM &&
+        global_settings.album_covers_show_album_name == ALBUM_NAME_HIDE)
+        return ACTION_EXIT_MENUITEM;
+    return action;
+}
+MENUITEM_SETTING(album_covers_show_year, &global_settings.album_covers_show_year,
+                 show_year_callback);
 /* Custom needs a colour, so moving to it opens the picker, and the Custom
- * Colour row under it, shown only then, changes the colour afterwards. */
+ * Colour row under it, shown only then, changes the colour afterwards. A grey
+ * panel has no Custom. */
+#ifndef HAVE_LCD_SHADOW_GREY
 static int pick_custom_colour(void)
 {
     int old = global_settings.album_covers_custom_color;
@@ -154,6 +173,10 @@ MENUITEM_SETTING(album_covers_background,
 MENUITEM_FUNCTION(album_covers_custom_color_item, MENU_FUNC_CHECK_RETVAL,
                   ID2P(LANG_CAROUSEL_CUSTOM_COLOR), pick_custom_colour,
                   custom_colour_callback, Icon_NOICON);
+#else
+MENUITEM_SETTING(album_covers_background,
+                 &global_settings.album_covers_background, NULL);
+#endif
 MENUITEM_SETTING(album_covers_statusbar, &global_settings.album_covers_statusbar, NULL);
 
 /* Rebuilding and updating the cache are not here any more: they sit with every
@@ -209,10 +232,29 @@ MAKE_MENU(art_cache_menu, ID2P(LANG_ART_CACHE_MENU), NULL, Icon_NOICON,
 MENUITEM_SETTING(album_covers_filter_1, &global_settings.album_covers_filter[0], NULL);
 MENUITEM_SETTING(album_covers_filter_2, &global_settings.album_covers_filter[1], NULL);
 MENUITEM_SETTING(album_covers_filter_3, &global_settings.album_covers_filter[2], NULL);
-MAKE_MENU(album_covers_filter_menu, ID2P(LANG_ARTWORK_FILTER), NULL, Icon_NOICON,
+/* A theme's own chain replaces the three slots, so they are hidden with it */
+static int filter_menu_callback(int action,
+                                const struct menu_item_ex *this_item,
+                                struct gui_synclist *this_list)
+{
+    (void)this_item;
+    (void)this_list;
+    if (action == ACTION_REQUEST_MENUITEM &&
+        global_settings.album_covers_filter_chain[0])
+        return ACTION_EXIT_MENUITEM;
+    return action;
+}
+MAKE_MENU(album_covers_filter_menu, ID2P(LANG_ARTWORK_FILTER),
+          filter_menu_callback, Icon_NOICON,
             &album_covers_filter_1,
             &album_covers_filter_2,
             &album_covers_filter_3);
+
+#ifdef HAVE_LCD_SHADOW_GREY
+#define CAROUSEL_CUSTOM_COLOUR_ITEM
+#else
+#define CAROUSEL_CUSTOM_COLOUR_ITEM &album_covers_custom_color_item,
+#endif
 
 /* How the carousel looks: one list under two names, Appearance > Carousel and
  * Appearance inside Library > Carousel. */
@@ -220,8 +262,9 @@ MAKE_MENU(album_covers_filter_menu, ID2P(LANG_ARTWORK_FILTER), NULL, Icon_NOICON
             &album_covers_show_album_name,                              \
             &album_covers_show_year,                                    \
             &album_covers_background,                                   \
-            &album_covers_custom_color_item,                            \
+            CAROUSEL_CUSTOM_COLOUR_ITEM                                 \
             &album_covers_statusbar,                                    \
+            &album_covers_reflection,                                   \
             &album_covers_view_mode,                                    \
             /* Whichever mode is selected, its own settings follow it. */ \
             &album_covers_center_margin,                                \
@@ -240,5 +283,8 @@ MAKE_MENU(album_covers_menu, ID2P(LANG_CAROUSEL_SETTINGS), NULL, Icon_NOICON,
             &album_covers_sort_menu,
             &album_covers_on_select,
             &album_covers_scroll_speed,
+#ifdef HAVE_WHEEL_POSITION
+            &album_covers_wheel_glide,
+#endif
             &album_covers_random_spin,
             &carousel_appearance_link);

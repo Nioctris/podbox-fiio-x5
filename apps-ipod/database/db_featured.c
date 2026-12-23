@@ -70,9 +70,15 @@ static int pair_ct;
 
 static int titles_scanned;
 static bool truncated;
+/* While a build fills the table, which yields: the UI thread and the art
+ * cache's pass both build it. db_featured_ensure() on the other thread waits
+ * for it; every other reader is told the table is empty. */
+static bool building;
+static unsigned int builder;        /* the thread building, while 'building' */
 
-/* The build runs on the UI thread and, from RAM, never blocks; this hands
- * the processor round every HZ/25 so playback and the screen keep up. */
+/* The build runs on the UI thread or in the art cache's pass and, from RAM,
+ * never blocks; this hands the processor round every HZ/25 so playback and
+ * the screen keep up. */
 static void timed_yield(void)
 {
     static long next;
@@ -367,8 +373,8 @@ static void add_artist_tracks(int32_t seek,
  *
  * The search state here and in add_artist_tracks() is static, as
  * db_spoken.c's is: the two are open at once, which is some two and a half
- * kilobytes of the UI thread's stack. Only the UI thread builds, so one
- * build runs at a time. */
+ * kilobytes of a thread's stack. Two threads build (see 'building'), and
+ * that flag lets one build run at a time, so the state is never shared. */
 static void scan_track_artists(void)
 {
     static struct tagcache_search tcs;
@@ -459,11 +465,15 @@ static void discard(void)
 
 bool db_featured_build(void)
 {
+    if (building)
+        return false;           /* the other thread's, under way */
     discard();
 
     if (!global_settings.featured_artists || !tagcache_is_in_ram())
         return false;
 
+    building = true;
+    builder = thread_self();
     cpu_boost(true);
 
     /* The user's names first: the set is capped, and the album artists
@@ -477,6 +487,7 @@ bool db_featured_build(void)
     resolve_artist_seeks();
 
     cpu_boost(false);
+    building = false;
 
     return true;
 }
@@ -490,6 +501,8 @@ void db_featured_ensure(void)
 {
     struct tagcache_marks now;
 
+    while (building && builder != thread_self())
+        sleep(1);               /* the other thread's build, under way */
     if (!global_settings.featured_artists)
     {
         /* The setting can go off while the table is standing, and the rows
@@ -528,9 +541,21 @@ void db_featured_ensure(void)
     }
 }
 
+bool db_featured_active(void)
+{
+    struct tagcache_marks now;
+
+    if (!global_settings.featured_artists || !built || building
+        || !tagcache_is_in_ram())
+        return false;
+    tagcache_get_marks(&now);
+    return now.commitid == built_marks.commitid
+           && now.generation == built_marks.generation;
+}
+
 int db_featured_count(void)
 {
-    return guest_ct;
+    return building ? 0 : guest_ct;
 }
 
 const char *db_featured_name(int n)
@@ -568,16 +593,35 @@ static int collect(int g, uint32_t not_owner, int32_t *out, int max)
 
 int db_featured_track_ids(int n, int32_t *out, int max)
 {
-    return collect(n, 0, out, max);
+    return building ? 0 : collect(n, 0, out, max);
 }
 
 int db_featured_guest_tracks(const char *artist, int32_t *out, int max)
 {
     int len = (int)strlen(artist);
     uint32_t key = name_hash(artist, len);
-    int g = guest_find(artist, len, key);
+    int g = building ? -1 : guest_find(artist, len, key);
 
     return g < 0 ? 0 : collect(g, key, out, max);
+}
+
+int db_featured_track_guests(int32_t idx_id, int *out, int max)
+{
+    int ct = 0;
+
+    for (int i = 0; i < pair_ct && ct < max && !building; i++)
+    {
+        int g = pairs[i].guest, k;
+
+        if (pairs[i].idx_id != idx_id || pairs[i].owner == guests[g].key)
+            continue;
+        for (k = 0; k < ct && out[k] != g; k++)
+            ;
+        if (k == ct)
+            out[ct++] = g;
+    }
+
+    return ct;
 }
 
 /* Under Split Album Artists a guest who is one of a joint album artist's

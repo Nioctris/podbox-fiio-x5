@@ -46,8 +46,10 @@
 #include "kernel.h"           /* threads, mutex, queue, current_tick */
 #include "core_alloc.h"       /* buflib types for buf_ctx (see init()) */
 #include "database/tagcache.h"
+#include "system/collate.h"
 #include "database/db_summary.h"   /* the album/artist index, and playing one */
 #include "database/db_spoken.h"    /* whether the track playing is a book */
+#include "database/db_names.h"     /* a joint album artist: shown, sorted */
 #include "playlist/playlist.h"
 #include "playlist/catalog.h"
 #include "settings/settings.h"
@@ -81,7 +83,6 @@
 #include "draw/bmp.h"              /* read_bmp_file */
 #include "draw/jpeg_load.h"        /* read_jpeg_file */
 #include "power.h"
-#include "backlight.h"        /* backlight_set_timeout(_plugged) */
 #include "cpu.h"
 #include "skin/skin_engine.h"  /* skin_inhibit_flush */
 #include "skin/skin_albumart_color.h" /* dynamic_colors_resolve */
@@ -115,20 +116,6 @@
  * album index (id3_get_index()) and to look up album art (retrieve_id3()).
  */
 static struct mp3entry id3;
-
-enum ePFS{ePFS_ARTIST = 0, ePFS_ALBUM};
-
-/*
- * States: pf_idle <-> pf_scrolling (browsing covers); SELECT on a cover
- * jumps straight into the core database's track list for that album (see
- * browser_db_enter_artist_album_tracks_on_next_load(), called from
- * album_covers_loop()). There is no in-house cover-zoom or track-list
- * browsing state; the database browser is the track list.
- */
-enum pf_states {
-    pf_idle = 0,
-    pf_scrolling
-};
 
 /* struct carousel_model (the engine<->data seam) is declared in carousel.h. */
 
@@ -232,7 +219,7 @@ const char *carousel_sort_name(const char *name)
 
 /* The first letter of the name a slide sorts by, which is what the letter
  * jumps compare. */
-static char get_slide_initial(const int slide_index, bool artist)
+static int get_slide_initial(const int slide_index, bool artist)
 {
     char name[TAGCACHE_BUFSZ];
 
@@ -240,7 +227,7 @@ static char get_slide_initial(const int slide_index, bool artist)
         get_album_artist(slide_index, name, sizeof(name));
     else
         get_album_name(slide_index, name, sizeof(name));
-    return carousel_sort_name(name)[0];
+    return collate_initial(carousel_sort_name(name));
 }
 
 /* Whether the slides run in year order alone, which is what the jumps step
@@ -279,7 +266,7 @@ static int jmp_idx_prev(void)
     else
     {
         bool by_artist = carousel_album_order() != SORT_BY_NAME;
-        char initial = get_slide_initial(i, by_artist);
+        int initial = get_slide_initial(i, by_artist);
 
         while (i > 0 && get_slide_initial(i - 1, by_artist) == initial)
             i--;
@@ -300,7 +287,7 @@ static int jmp_idx_next(void)
     else
     {
         bool by_artist = carousel_album_order() != SORT_BY_NAME;
-        char current_selection = get_slide_initial(center_index, by_artist);
+        int current_selection = get_slide_initial(center_index, by_artist);
         for (int i = center_index + 1; i < carousel_idx.album_ct; i++ )
             if(get_slide_initial(i, by_artist) != current_selection)
                 return i;
@@ -413,7 +400,7 @@ static int name_order(int tag, long a, long b)
     if (a == b || !carousel_skips_articles())
         return (int)(a - b);
 
-    int res = strcasecmp(
+    int res = collate_cmp(
         tagcache_skip_article(db_summary_name(&carousel_idx, tag, a,
                                               an, sizeof(an))),
         tagcache_skip_article(db_summary_name(&carousel_idx, tag, b,
@@ -421,10 +408,27 @@ static int name_order(int tag, long a, long b)
     return res != 0 ? res : (int)(a - b);
 }
 
+/* Whether Split Album Artists' table was in use when this sort began */
+static bool sort_split;
+
+/* The artist an album sorts under: under Split Album Artists, a joint
+ * string's first artist, so "A; B" falls among A's own albums. A first
+ * artist with no album of their own keeps the joint string. */
+static long artist_group(long seek)
+{
+    int first;
+    long own;
+
+    if (!sort_split || db_names_joint_parts(seek, &first, 1) == 0)
+        return seek;
+    own = db_names_own_seek(first);
+    return own >= 0 ? own : seek;
+}
+
 static int compare_albums(const void *a_v, const void *b_v)
 {
-    long artist_a = ((struct album_data *)a_v)->artist_seek;
-    long artist_b = ((struct album_data *)b_v)->artist_seek;
+    long artist_a = artist_group(((struct album_data *)a_v)->artist_seek);
+    long artist_b = artist_group(((struct album_data *)b_v)->artist_seek);
 
     long album_a = ((struct album_data *)a_v)->seek;
     long album_b = ((struct album_data *)b_v)->seek;
@@ -480,8 +484,11 @@ static int album_build_index(void)
                                     carousel_idx.buf_sz);
 
     if (res >= SUCCESS)
+    {
+        sort_split = db_names_ensure();
         qsort(carousel_idx.album_index, carousel_idx.album_ct,
               sizeof(struct album_data), compare_albums);
+    }
 
     return res;
 }
@@ -675,19 +682,24 @@ static void draw_album_text(void)
         if (carousel_idx.album_index[center_index].seek
             != carousel_idx.album_untagged_seek)
             lcd_putsxy(albumtxt_x, albumtxt_y, album_line);
-        /* Restored before the artist line: render_all_slides()/the FPS
-         * overlay/etc all assume pf_vp's font is the real UI font, and the
-         * artist name itself is never bold. screens[SCREEN_MAIN].getuifont(),
-         * not the FONT_UI constant -- see init()'s comment on pf_bold_font. */
-        lcd_setfont(screens[SCREEN_MAIN].getuifont());
+        /* The artist line is never bold: it takes the theme's small font,
+         * which is the UI font when the theme names none */
+        lcd_setfont(font_get_ui_small());
+
+        static char joint[TAGCACHE_BUFSZ];  /* off the stack */
 
         get_album_artist(center_index, artisttxt, sizeof(artisttxt));
-        artist_line = carousel_caption_fit(artisttxt, artist_fit,
-                                           sizeof(artist_fit));
+        artist_line = carousel_caption_fit(db_names_display(artisttxt, joint,
+                                                            sizeof(joint)),
+                                           artist_fit, sizeof(artist_fit));
         if (album_changed)
             set_scroll_line(artist_line, PF_SCROLL_ARTIST);
         artisttxt_x = get_scroll_line_offset(PF_SCROLL_ARTIST);
         lcd_putsxy(artisttxt_x, cap.y2, artist_line);
+        /* render_all_slides(), the FPS overlay and the rest assume pf_vp's
+         * font is the real UI font: screens[SCREEN_MAIN].getuifont(), not the
+         * FONT_UI constant -- see init()'s comment on pf_bold_font */
+        lcd_setfont(screens[SCREEN_MAIN].getuifont());
     }
     else
     {
@@ -727,8 +739,7 @@ static bool reinit(void)
 /* carousel_model.enter for the album model: either drill into the selected
  * album's track list or play it, per "On album select". Identifies the album by
  * its own tagcache seek, not by name -- browser_db.c and db_summary.c both
- * filter directly on this, so there's no name/sort matching involved (the
- * earlier, much more fragile design that this replaced).
+ * filter directly on this, so there's no name/sort matching involved.
  *
  * Playing does not happen here. It needs the app buffer to put the album in
  * order, and this screen is still holding a claim on it -- so the album is
@@ -791,10 +802,7 @@ int carousel_settings_menu(void)
 
 /* carousel_model.on_menu: open the shared Carousel settings menu and apply
  * whatever changed on the way out. Returns a GO_TO_* to exit the carousel, or a
- * CAROUSEL_MENU_* sentinel to stay (the engine loop restores the display).
- *
- * (The old hand-rolled menu's navigation items are gone: Go-To-WPS is the Play
- * button, and Go-To-Last-Album was dropped.) */
+ * CAROUSEL_MENU_* sentinel to stay (the engine loop restores the display). */
 static int album_on_menu(void)
 {
     /* Snapshot the settings whose change needs more than a cheap layout redraw. */
@@ -803,6 +811,7 @@ static int album_on_menu(void)
     int old_show_name  = global_settings.album_covers_show_album_name;
     int old_cache_ver  = pf_cfg.cache_version;
     bool old_statusbar = global_settings.album_covers_statusbar;
+    int old_reflection = global_settings.album_covers_reflection;
     int old_filter[CAROUSEL_FILTER_SLOTS];
     char old_chain[CAROUSEL_FILTER_MAX];
 
@@ -813,13 +822,14 @@ static int album_on_menu(void)
     if (carousel_settings_menu() == MENU_ATTACHED_USB)
         return GO_TO_ROOT;
 
-    /* A cache rebuild/update (those items bump cache_version), a caption-layout
-     * change or a status-bar change needs a full rebuild -- init() recomputes
-     * the text margin and the viewport and, when the cache was invalidated,
-     * regenerates the index. */
+    /* A caption-layout change, a status-bar change or a reflection change
+     * needs a full rebuild -- init() recomputes the text margin and the
+     * viewport. So does a cache_version change, a cache rebuild requested
+     * through album_covers_task, after which init() regenerates the index. */
     if (pf_cfg.cache_version != old_cache_ver
         || global_settings.album_covers_show_album_name != old_show_name
-        || global_settings.album_covers_statusbar != old_statusbar)
+        || global_settings.album_covers_statusbar != old_statusbar
+        || global_settings.album_covers_reflection != old_reflection)
     {
         if (!reinit())
             return GO_TO_PREVIOUS;
@@ -932,9 +942,10 @@ static int cover_go_to_artist(void)
 {
     char name[TAGCACHE_BUFSZ];
     long seek = cover_album.artist_seek;
+    bool to_root;
 
-    if (!context_menu_pick_artist(&seek))
-        return ONPLAY_OK;
+    if (!context_menu_pick_artist(&seek, &to_root))
+        return to_root ? ONPLAY_MAINMENU : ONPLAY_OK;
     if (!tagcache_seek_string(tag_albumartist, seek, name, sizeof(name)))
         name[0] = '\0';
     browser_db_enter_artist_albums_on_next_load(seek, name);

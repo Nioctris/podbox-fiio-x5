@@ -39,6 +39,10 @@
 #define NATIVE(name) int n_##name(struct vm *vm, struct value *a, int argc, \
                                   struct value *out)
 #define FAR (1 << 20)
+/* The camera's reach: far enough past FAR that whatever it leaves off the
+ * target stays off, and near enough that a coordinate less the camera
+ * stays clear of +-2^31 */
+#define CAM_FAR (1 << 30)
 /* Near the surface: within this of its corner, the fast paths' arithmetic
  * fits in 32 bits */
 #define NEAR32 8192
@@ -74,9 +78,12 @@ static const uint16_t *xlat_of(struct draw *d)
         for (int c = 0; c < 256; c++) {
             d->xlat[c] = d->transparent[c >> 3] & (1 << (c & 7))
                          ? XLAT_CLEAR : d->dpal[c];
-            plain &= d->xlat[c] == c;
+            if (c)
+                plain &= d->xlat[c] == c;
         }
-        d->xlat_plain = (uint8_t)plain;
+        /* 0 ORs to nothing, drawn or clear */
+        d->xlat_or_plain = (uint8_t)plain;
+        d->xlat_plain = (uint8_t)(plain && d->xlat[0] == 0);
         d->xlat_stale = 0;
     }
     return d->xlat;
@@ -149,6 +156,14 @@ static const uint8_t *palette_at(const struct vm *vm, uint32_t n,
     return palette_in(vm->pals, vm->pals_len, n, count);
 }
 
+/* Palette n, or on a screen of greys its mono stand-in where it has one */
+static uint32_t palette_shown(const struct vm *vm, uint32_t n)
+{
+    if (vm->greys && n < vm->mono_len && vm->mono[n])
+        return vm->mono[n] - 1u;
+    return n;
+}
+
 /* A cart's logo, read without loading the cart: the LOGO chunk's picture
  * in the colours of its first palette (PALS, or PodBox's sixteen without
  * one), 0xRRGGBB a pixel into rgb. 1 when it fitted in cap pixels whole. */
@@ -186,13 +201,33 @@ static void use_palette(struct vm *vm, const uint8_t *rgb, uint32_t k)
     reshow(&vm->d);
 }
 
+/* MAPS left in the cart file, read whole into the arena's top while the
+ * directory is made from it */
+static const uint8_t *maps_from_file(struct vm *vm)
+{
+    const struct lazy *c = &vm->maps_left;
+    uint32_t top = (vm->size - c->len) & ~7u;
+    if (c->len > vm->size || top < vm->perm) {
+        vm_fail(vm, "not enough memory for this game", "", "");
+        return NULL;
+    }
+    return lazy_read(vm, c, MEM(vm, top)) ? MEM(vm, top) : NULL;
+}
+
 /* The map directory; *cap is the most cells any map needs */
 static int read_maps(struct vm *vm, uint32_t *cap)
 {
     *cap = MAP_W * MAP_H;
-    if (!vm->maps)
+    /* objects read as their map becomes active, when MAPS is not kept */
+    int left = vm->maps_left.len != 0;
+    const uint8_t *p = left ? maps_from_file(vm) : vm->maps;
+    if (left && !p)
+        return 0;
+    if (!p)
         return 1;
-    const uint8_t *p = vm->maps, *end = p + vm->maps_len;
+    const uint8_t *start = p, *end = p + (left ? vm->maps_left.len
+                                                : vm->maps_len);
+    uint32_t most = 0, most_obj = 0;
     if (end - p < 2)
         return damaged(vm, "maps");
     uint32_t n = le16(p);
@@ -201,6 +236,8 @@ static int read_maps(struct vm *vm, uint32_t *cap)
     if (!at)
         return 0;
     vm->mapdir = MEM(vm, at);
+    if (left && vm->mem + vm->perm > start)
+        return vm_fail(vm, "not enough memory for this game", "", "");
     for (uint32_t i = 0; i < n; i++) {
         struct mapinfo *m = &vm->mapdir[i];
         if (end - p < 8)
@@ -228,12 +265,16 @@ static int read_maps(struct vm *vm, uint32_t *cap)
             return damaged(vm, "maps");
         m->nobj = (uint16_t)le16(p);
         p += 2;
-        at = perm_alloc(vm, m->nobj * sizeof(uint8_t *) + 8);
-        if (!at)
-            return 0;
-        m->obj = MEM(vm, at);
+        const uint8_t *first = p;
+        if (!left) {
+            at = perm_alloc(vm, m->nobj * sizeof(uint8_t *) + 8);
+            if (!at)
+                return 0;
+            m->obj = MEM(vm, at);
+        }
         for (uint32_t o = 0; o < m->nobj; o++) {
-            m->obj[o] = p;
+            if (!left)
+                m->obj[o] = p;
             if (end - p < 10)
                 return damaged(vm, "map objects");
             uint32_t props = p[9];
@@ -249,10 +290,48 @@ static int read_maps(struct vm *vm, uint32_t *cap)
                 p += type ? 2 : 4;
             }
         }
+        if (left) {
+            m->objs.at = vm->maps_left.at + (uint32_t)(first - start);
+            m->objs.len = (uint32_t)(p - first);
+            m->objs.crc = cart_crc(first, m->objs.len);
+            if (m->objs.len > most)
+                most = m->objs.len;
+            if (m->nobj > most_obj)
+                most_obj = m->nobj;
+        }
         if ((uint32_t)m->w * m->h > *cap)
             *cap = (uint32_t)m->w * m->h;
     }
     vm->nmaps = n;
+    if (left) {
+        /* the arena's top is free again: the one table every map shares */
+        const uint8_t **obj;
+        if (!(at = perm_alloc(vm, most + 8)))
+            return 0;
+        vm->objbuf = MEM(vm, at);
+        if (!(at = perm_alloc(vm, most_obj * sizeof(uint8_t *) + 8)))
+            return 0;
+        obj = MEM(vm, at);
+        for (uint32_t i = 0; i < n; i++)
+            vm->mapdir[i].obj = obj;
+    }
+    return 1;
+}
+
+/* A map's object records read from the cart file into objbuf, and its
+ * table pointed at them: they were checked as the directory was made */
+static int map_objects(struct vm *vm, const struct mapinfo *m)
+{
+    if (!lazy_read(vm, &m->objs, vm->objbuf))
+        return 0;
+    const uint8_t *p = vm->objbuf;
+    for (uint32_t o = 0; o < m->nobj; o++) {
+        m->obj[o] = p;
+        uint32_t props = p[9];
+        p += 10;
+        for (uint32_t k = 0; k < props; k++)
+            p += 3 + (p[2] ? 2 : 4);
+    }
     return 1;
 }
 
@@ -273,7 +352,8 @@ static int use_map(struct vm *vm, uint32_t n)
 {
     const struct mapinfo *m = &vm->mapdir[n];
     uint32_t cells = (uint32_t)m->w * m->h;
-    if (!map_cells(vm, m, MEM(vm, vm->map), cells))
+    if (!map_cells(vm, m, MEM(vm, vm->map), cells) ||
+        (m->objs.len && !map_objects(vm, m)))
         return 0;
     vm->map_w = m->w;
     vm->map_h = m->h;
@@ -405,13 +485,21 @@ int core_draw_init(struct vm *vm)
         for (uint32_t i = 0; i < vm->pals[0]; i++)
             if (!palette_at(vm, i, &k))
                 return damaged(vm, "palettes");
+        for (uint32_t i = 0; i < vm->mono_len; i++)
+            if (vm->mono[i] > vm->pals[0])
+                return damaged(vm, "palettes");
         const uint8_t *first = palette_at(vm, 0, &k);
         use_palette(vm, first, k);
     }
-    /* Every map is checked by unpacking it; the first is then active */
-    for (uint32_t i = vm->nmaps; i-- > 0;)
-        if (!use_map(vm, i))
+    /* Every map's cells are checked by unpacking them; the first is then
+     * active. Objects were checked as the directory was made. */
+    for (uint32_t i = vm->nmaps; i-- > 1;) {
+        const struct mapinfo *m = &vm->mapdir[i];
+        if (!map_cells(vm, m, MEM(vm, vm->map), (uint32_t)m->w * m->h))
             return 0;
+    }
+    if (vm->nmaps && !use_map(vm, 0))
+        return 0;
     if (!read_sheet(vm) || !read_images(vm))
         return 0;
     full_clip(vm);
@@ -498,6 +586,8 @@ ARG_INLINE int colour(struct vm *vm, struct value *a, int argc, int i,
 #define PER16_TILE     6
 #define PER16_COPY     5
 #define PLAIN256       13   /* a plain copy's pixels, per 256 */
+#define OR256          26   /* blit.or's plain pixels, a word at a time */
+#define PER16_OR       8    /* or_row's: read, look up and write back */
 #define PER16_SMALL    9    /* small_sprite's pixels */
 #define PER16_SCALED   16
 #define PER16_DOT      18
@@ -553,6 +643,7 @@ struct pen
     int32_t lo, hi;
     int32_t xlo, xhi;               /* the columns drawn, as area_touched */
     int wide;                       /* columns unknown: a row_touched */
+    int merge;                      /* copy_rect ORs, as blit.or */
     const struct draw *d;
     const uint16_t *xl;
 };
@@ -585,6 +676,7 @@ static void begin(struct vm *vm, struct pen *p, uint32_t c, int patterned)
     p->xlo = 0x7fffffff;
     p->xhi = -1;
     p->wide = 0;
+    p->merge = 0;
     p->d = d;
     p->xl = xlat_of(d);
 }
@@ -3615,6 +3707,41 @@ static uint32_t copy_row(uint8_t *d, const uint8_t *s, int32_t n, int32_t dir,
     return k;
 }
 
+/* copy_row for blit.or: each colour ORed into the one under it */
+__attribute__((optimize("O2")))
+static uint32_t or_row(uint8_t *d, const uint8_t *s, int32_t n,
+                       const uint16_t *xl)
+{
+    uint32_t k = 0;
+    for (int32_t i = 0; i < n; i++) {
+        uint32_t c = xl[s[i]];
+        if (!(c & XLAT_CLEAR)) {
+            d[i] |= (uint8_t)c;
+            k++;
+        }
+    }
+    return k;
+}
+
+/* or_row with every colour itself: a word at a time where the two rows
+ * line up on a word, else a byte */
+__attribute__((optimize("O2")))
+static void or_words(uint8_t *d, const uint8_t *s, int32_t n)
+{
+    if (!(((uintptr_t)d ^ (uintptr_t)s) & 3)) {
+        for (; n > 0 && ((uintptr_t)d & 3); n--)
+            *d++ |= *s++;
+        uint32_t *dw = (uint32_t *)(void *)d;
+        const uint32_t *sw = (const uint32_t *)(const void *)s;
+        for (; n >= 4; n -= 4)
+            *dw++ |= *sw++;
+        d = (uint8_t *)dw;
+        s = (const uint8_t *)sw;
+    }
+    for (; n > 0; n--)
+        *d++ |= *s++;
+}
+
 #ifdef ARCADE_ASM
 uint32_t copy_row_arm(uint8_t *d, const uint8_t *s, int32_t n,
                       const uint16_t *xl);
@@ -3673,14 +3800,12 @@ static void copy_rect(struct pen *p, const uint8_t *src, int32_t sw_img,
             if (u0 < sx + w - sw_img) u0 = sx + w - sw_img;
             if (u1 > sx + w) u1 = sx + w;
         }
-        if (u0 >= u1)
+        if (u0 >= u1 || v0 >= v1)
             return;
-        /* the pen's own table, every colour itself and none clear, and
-         * not flipped: rows copied whole */
-        const int plain = xl == p->d->xlat && p->d->xlat_plain && !fx;
-        if (v1 > v0)
-            p->cost += (uint32_t)((v1 - v0) * (u1 - u0)) *
-                       (plain ? PLAIN256 : PER16_COPY * 16) / 256;
+        /* the pen's own table, every colour itself and none clear (for
+         * blit.or, 0 as it likes), and not flipped: rows copied whole */
+        const int plain = xl == p->d->xlat && !fx &&
+                          (p->merge ? p->d->xlat_or_plain : p->d->xlat_plain);
         int32_t ua = (int32_t)u0, ub = (int32_t)u1;
         /* A surface copied onto itself: each row read whole before it is
          * written, and the rows taken from the bottom when the copy moves
@@ -3688,6 +3813,15 @@ static void copy_rect(struct pen *p, const uint8_t *src, int32_t sw_img,
         static uint8_t bounce[IMG_MAX];
         const int self = src == p->s.px;
         const int up = self && !fy && dy > sy;
+        /* or_words goes a word at a time when every row pair lines up on
+         * one: both surfaces start on a word, so whole-word strides and
+         * columns a whole number of words apart */
+        const int words = plain && p->merge && !self &&
+                          !((stride | sw_img) & 3) && !((dx - sx) & 3);
+        p->cost += (uint32_t)((v1 - v0) * (u1 - u0)) *
+                   (!plain ? (p->merge ? PER16_OR : PER16_COPY) * 16
+                    : !p->merge ? PLAIN256
+                    : words ? OR256 : PER16_COPY * 16) / 256;
         for (int32_t k = (int32_t)v0; k < (int32_t)v1; k++) {
             int32_t v = up ? (int32_t)v1 - 1 - (k - (int32_t)v0) : k;
             int32_t yy = (int32_t)sy + (fy ? (int32_t)h - 1 - v : v);
@@ -3700,7 +3834,12 @@ static void copy_rect(struct pen *p, const uint8_t *src, int32_t sw_img,
             }
             uint8_t *drow = p->s.px + ((int32_t)dy + v) * stride + (int32_t)dx;
             uint32_t n;
-            if (fx)
+            if (p->merge && plain) {
+                or_words(drow + ua, srow + (int32_t)sx + ua, ub - ua);
+                n = (uint32_t)(ub - ua);
+            } else if (p->merge)
+                n = or_row(drow + ua, srow + (int32_t)sx + ua, ub - ua, xl);
+            else if (fx)
                 n = copy_row(drow + ua, srow + (int32_t)sx + (int32_t)w - 1 -
                              ua, ub - ua, -1, xl);
             else if (plain) {
@@ -4083,6 +4222,26 @@ NATIVE(blit)
     return 1;
 }
 
+/* blit.or(i, x, y): image i's colours ORed into the target's, so images
+ * drawn in separate bits of the colour number combine */
+NATIVE(blit_or)
+{
+    (void)out;
+    struct surf s;
+    if (!surf_of(vm, a[0], &s, "blit.or"))
+        return 0;
+    WHOLE(1, 0, x, "blit.or");
+    WHOLE(2, 0, y, "blit.or");
+    turn_box(&vm->d, &x, &y, s.w, s.h);
+    struct pen p;
+    begin(vm, &p, 0, 0);
+    p.per256 = 0;                    /* copy_rect charges what it reads */
+    p.merge = 1;
+    copy_rect(&p, s.px, s.w, s.h, 0, 0, s.w, s.h, x, y, s.w, s.h, 0, 0);
+    finish(vm, &p);
+    return 1;
+}
+
 /* blitpart(i, sx, sy, w, h, x, y, [flip]) */
 NATIVE(blitpart)
 {
@@ -4319,6 +4478,13 @@ NATIVE(map)
     int64_t j0 = cy < 0 ? -(int64_t)cy : 0, i0 = cx < 0 ? -(int64_t)cx : 0;
     int64_t j1 = (int64_t)mh - cy < ch ? (int64_t)mh - cy : ch;
     int64_t i1 = (int64_t)mw - cx < cw ? (int64_t)mw - cx : cw;
+    /* only the rows and columns whose tiles reach the clip: the cart's
+     * cells may run far past it */
+    int64_t by = (int64_t)sy + p.oy, bx = (int64_t)sx + p.ox;
+    if (j0 < (p.cy0 - by) >> 3) j0 = (p.cy0 - by) >> 3;
+    if (j1 > (p.cy1 - by + 7) >> 3) j1 = (p.cy1 - by + 7) >> 3;
+    if (i0 < (p.cx0 - bx) >> 3) i0 = (p.cx0 - bx) >> 3;
+    if (i1 > (p.cx1 - bx + 7) >> 3) i1 = (p.cx1 - bx + 7) >> 3;
     if (j0 >= j1 || i0 >= i1) {
         finish(vm, &p);
         return 1;
@@ -4534,8 +4700,8 @@ NATIVE(camera)
     WHOLE(0, 0, x, "camera");
     WHOLE(1, 0, y, "camera");
     struct draw *d = &vm->d;
-    d->cam_x = x;
-    d->cam_y = y;
+    d->cam_x = x < -CAM_FAR ? -CAM_FAR : x > CAM_FAR ? CAM_FAR : x;
+    d->cam_y = y < -CAM_FAR ? -CAM_FAR : y > CAM_FAR ? CAM_FAR : y;
     d->cam_turn = argc > 2 && is_num(a[2])
                   ? (int32_t)(wrap32(scaled(a[2])) & 0xffff) : 0;
     struct surf s;
@@ -4630,12 +4796,23 @@ NATIVE(pal)
     return 1;
 }
 
+void arcade_set_greys(struct vm *vm, int greys)
+{
+    uint32_t k, n;
+    vm->greys = (uint8_t)(greys < 0 ? 0 : greys > 255 ? 255 : greys);
+    if (!vm->pals || (n = palette_shown(vm, 0)) == 0)
+        return;
+    const uint8_t *rgb = palette_at(vm, n, &k);
+    use_palette(vm, rgb, k);
+}
+
 NATIVE(loadpal)
 {
     (void)out;
     WHOLE(0, 0, n, "loadpal");
     uint32_t k;
-    const uint8_t *rgb = n < 0 ? NULL : palette_at(vm, (uint32_t)n, &k);
+    const uint8_t *rgb = n < 0 || !palette_at(vm, (uint32_t)n, &k) ? NULL
+                         : palette_at(vm, palette_shown(vm, (uint32_t)n), &k);
     if (!rgb)
         return vm_fail(vm, "loadpal() needs one of the cart's palettes, "
                        "PAL.name", "", "");

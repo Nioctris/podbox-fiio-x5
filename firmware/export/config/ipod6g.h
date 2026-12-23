@@ -10,7 +10,7 @@
 #define MODEL_NAME   "Apple iPod Classic/6G"
 
 /* define this if you use an ATA controller */
-#define CONFIG_STORAGE STORAGE_ATA
+#define CONFIG_STORAGE STORAGE(0, ATA)
 
 #define STORAGE_NEEDS_BOUNCE_BUFFER
 
@@ -22,7 +22,7 @@
 #define HAVE_LBA48
 
 /* Recording support removed for this DAP-only fork. */
-//#define HAVE_RECORDING
+/* #define HAVE_RECORDING */
 //#define HAVE_AGC
 //#define HAVE_HISTOGRAM
 
@@ -60,7 +60,7 @@
 
 /* S5L8702 VPU-B hardware H.264 decoder. */
 #ifndef SIMULATOR
-#define HAVE_HW_H264
+#define HAVE_HW_VIDEO_DECODER (VIDEO_H264)
 #endif
 
 /* define this if you can invert the colours on your LCD */
@@ -104,6 +104,8 @@
 #ifndef BOOTLOADER
 #define HAVE_LCD_SLEEP
 #define HAVE_LCD_SLEEP_SETTING
+/* Screen Colour: Night and Black and White (lcd-colour.h) */
+#define HAVE_LCD_COLOUR_MODE
 #endif
 
 #define CONFIG_KEYPAD IPOD_4G_PAD
@@ -143,6 +145,19 @@
 
 /* Define this if you have a software controlled poweroff */
 #define HAVE_SW_POWEROFF
+
+#ifndef BOOTLOADER
+/* Idle, a held Play and the Sleep Timer sleep instead of powering off
+   (idle_sleep.c) */
+#define HAVE_IDLE_SLEEP
+#ifndef SIMULATOR
+/* The CS42L55 in PDN_CODEC while asleep with no PCM (cs42l55-standby.c) */
+#define HAVE_DAC_STANDBY
+#endif
+/* Battery current asleep, for Turn Off After Sleep's Auto: a run-down
+   at 27 MHz with the codec powered down, against 6.6 mA awake and paused */
+#define SLEEP_CURRENT_UA 3500
+#endif
 
 /* Buffer for plugins and codecs. */
 #define PLUGIN_BUFFER_SIZE  0x300000 /* 3 MiB */

@@ -37,6 +37,8 @@ static inline void dc_unlock_cache(void)
 
 void * dc_cache_probe(IF_MV(int volume,) sector_t secnum,
                       unsigned int *flags);
+void * dc_cache_find(IF_MV(int volume,) sector_t secnum);
+void dc_demote_buf(void *buf);
 void dc_dirty_buf(void *buf);
 void dc_discard_buf(void *buf);
 void dc_commit_all(IF_MV_NONVOID(int volume));
@@ -47,6 +49,9 @@ void dc_init(void) INIT_ATTR;
 /* in addition to filling, writeback is implemented by the client */
 extern void dc_writeback_callback(IF_MV(int volume, ) sector_t sector,
                                   void *buf);
+/* true for a sector the client wants on the disk ahead of any other of its
+   volume: each commit and each eviction of another writes those first */
+extern bool dc_writeback_first(IF_MV(int volume, ) sector_t sector);
 
 
 /** These synchronize and can be called by anyone **/

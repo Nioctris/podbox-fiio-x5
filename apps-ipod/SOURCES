@@ -26,6 +26,7 @@ audio/rbcodec_helpers.c
 audio/voice_thread.c
 #ifndef HAVE_HARDWARE_BEEP
 audio/beep.c
+audio/hearing_tone.c
 #endif
 #if INPUT_SRC_CAPS != 0
 audio/audio_path.c
@@ -41,6 +42,13 @@ database/sound_mix.c
 database/sound_mood.c
 database/sound_cal.c
 playlist/mood_screen.c
+playlist/on_repeat.c
+playlist/decade_genre.c
+playlist/stations.c
+playlist/station_silence.c
+playlist/mix_menu.c
+audio/radio_static.c
+screens/playback/radio_tuner.c
 database/db_featured.c
 database/db_featured_parse.c
 database/db_names.c
@@ -72,6 +80,9 @@ metadata/tag_trim.c
 #ifdef HAVE_ALBUMART
 metadata/albumart.c
 metadata/art_cache.c
+#ifdef CPU_ARM
+metadata/art_cache_arm.S
+#endif
 metadata/art_banner.c
 metadata/name_index.c
 metadata/art_name.c
@@ -83,16 +94,24 @@ draw/bmp.c
 draw/card_paint.c
 draw/card_row.c
 draw/card_text.c
+#ifdef HAVE_LCD_SHADOW_GREY
+draw/grey_art.c
+#endif
 draw/icon.c
 draw/icon_bitmaps.c
 draw/img_filter.c
+#ifdef CPU_ARM
+draw/img_filter_arm.S
+#endif
 draw/line.c
+draw/palette_extract.c
 draw/progress_bar.c
 draw/round_rect.c
 draw/screen_access.c
 draw/scrollbar.c
 draw/text_shadow.c
 draw/text_wrap.c
+draw/tilt.c
 draw/transition.c
 draw/viewport.c
 #if defined(HAVE_ALBUMART) || defined(HAVE_JPEG)
@@ -113,16 +132,19 @@ draw/webp_arm.S
 #endif
 
 widgets/dialog.c
+widgets/dialog_halo.c
 widgets/dialog_prose.c
 widgets/edit_line.c
 widgets/keyboard.c
 widgets/list.c
 widgets/list_anim.c
+widgets/list_memory.c
 widgets/list_render.c
 widgets/list_skinned.c
 widgets/list_select.c
 widgets/menu.c
 widgets/option_select.c
+widgets/choice_card.c
 widgets/rating_dialog.c
 audio/peak_meter.c
 audio/spectrum_meter.c
@@ -154,13 +176,24 @@ screens/system/about.c
 screens/system/art_health.c
 screens/system/art_check.c
 screens/system/bg_task_info.c
+screens/system/info_cards.c
+screens/system/signal_path.c
+screens/system/system_info.c
 screens/system/db_search.c
 screens/system/file_search.c
 screens/system/playlist_search.c
 screens/system/beat_debug.c
 screens/system/probe_debug.c
+#ifdef HAVE_LCD_SHADOW_GREY
+screens/system/lcd_lab.c
+#endif
+#ifdef HAVE_LCD_PHOTO_LAB
+screens/system/photo_lab.c
+#endif
+#if defined(HAVE_ATA_POWER_OFF) && (CONFIG_PLATFORM & PLATFORM_NATIVE)
+screens/system/wake_test.c
+#endif
 #if NUM_CORES > 1 && (CONFIG_PLATFORM & PLATFORM_NATIVE)
-screens/system/eq_cop_check.c
 screens/system/codec_cop_check.c
 #endif
 screens/system/sound_scan.c
@@ -196,6 +229,9 @@ screens/system/fiiox5_usb_ui.c
 screens/system/fiiox5_usb_files.c
 screens/system/fiiox5_look.c
 #endif
+#ifdef HAVE_HOTSWAP_STORAGE_AS_MAIN
+screens/system/card_screen.c
+#endif
 #endif
 
 /* Core-linked "Album covers" screen, ported from the pictureflow plugin.
@@ -207,6 +243,8 @@ screens/covers/artist_portraits.c
 screens/covers/carousel.c
 #endif
 
+/* HAVE_ARCADE in input/pad.h: the pad the carts are played on */
+#if (CONFIG_KEYPAD == IPOD_4G_PAD) || (CONFIG_KEYPAD == FIIO_X5_PAD)
 games/arcade/music_bar.c
 games/arcade/music_clock.c
 games/arcade/music_mood.c
@@ -214,6 +252,7 @@ games/arcade/shell.c
 games/arcade/shell_tracks.c
 games/arcade/shell_score.c
 games/arcade/shell_table.c
+games/arcade/fit.c
 games/arcade/shell_opts.c
 games/arcade/shell_suspend.c
 games/arcade/shell_store.c
@@ -251,15 +290,26 @@ games/arcade/cells_arm.S
 games/arcade/draw_arm.S
 games/arcade/links_arm.S
 #endif
+#if defined(CPU_ARM) && LCD_WIDTH == 220 && LCD_PIXELFORMAT == RGB565
+games/arcade/fit_arm.S
+#endif
+#endif /* the Arcade */
 
 screens/settings/display_settings.c
 screens/settings/eq_settings.c
 screens/settings/eq_editor.c
 screens/settings/eq_curve.c
+screens/settings/eq_correction.c
+screens/settings/eq_fit.c
+screens/settings/hearing_fit.c
+screens/settings/hearing_correction.c
+screens/settings/hearing_test.c
+#ifdef CPU_ARM
+screens/settings/eq_fit_arm.S
+#endif
 screens/main_menu.c
 screens/main_menu_config.c
 screens/context_menu_config.c
-screens/music_menu_config.c
 screens/settings/common_settings.c
 screens/settings/settings_walk.c
 screens/settings/settings_search.c
@@ -270,6 +320,7 @@ screens/settings/playback_settings.c
 screens/settings/playlist_settings.c
 screens/settings/general_settings.c
 screens/settings/sound_settings.c
+screens/settings/sound_profiles.c
 screens/settings/text_viewer_settings.c
 screens/settings/lyric_viewer_settings.c
 screens/settings/theme_settings.c
@@ -359,6 +410,7 @@ skin/skin_backdrops.c
 skin/skin_display.c
 skin/skin_engine.c
 skin/skin_parser.c
+skin/skin_radio.c
 skin/skin_render.c
 skin/skin_tokens.c
 skin/vinyl.c
@@ -377,18 +429,19 @@ skin/skin_albumart_color.c
 settings/settings.c
 settings/settings_list.c
 settings/settings_tags.c
+settings/menu_layout.c
 
 input/action.c
 input/core_keymap.c
 #ifdef USB_ENABLE_HID
 input/usb_keymaps.c
 #endif
-#if (CONFIG_KEYPAD == IPOD_4G_PAD)
+#if (CONFIG_KEYPAD == IPOD_4G_PAD) || (CONFIG_KEYPAD == EROSQ_PAD)
 input/keymap_ipod.c
 #elif (CONFIG_KEYPAD == FIIO_X5_PAD)
 input/keymap_x5.c
 #else
-#error "Unsupported CONFIG_KEYPAD for this fork (expected IPOD_4G_PAD)"
+#error "Unsupported CONFIG_KEYPAD for this fork"
 #endif
 
 speech/announce.c
@@ -419,13 +472,21 @@ draw/color.c
 audio/sound_feedback.c
 system/format_time.c
 system/shutdown.c
+system/rolo_screen.c
 system/output_pause.c
+#ifdef HAVE_LCD_COLOUR_MODE
+system/screen_colour.c
+#endif
+system/output_sound.c
+system/collate.c
 system/strutil.c
+system/text_match.c
+system/text_pinyin.c
 system/volume.c
 
 /* -- boundaries ------------------------------------------------------- */
 
-#ifdef IPOD_ACCESSORY_PROTOCOL
+#if defined(USB_ENABLE_IAP) || defined(IPOD_ACCESSORY_PROTOCOL)
 iap/iap-core.c
 iap/iap-artwork.c
 iap/iap-lingo0.c
@@ -439,6 +500,15 @@ iap/iap-chapters.c
 iap/iap-library.c
 #endif
 
+#ifdef HAVE_BLUETOOTH
+bluetooth/bt.c
+bluetooth/hfp_at.c
+bluetooth/codecs/sbc.c
+bluetooth/codecs/ldac.c
+bluetooth/codecs/aptx.c
+bluetooth/codecs/aptx_hd.c
+#endif
+
 /* Simulator shims -- symbols a sim build has no hardware or firmware for.
  * See sim/README.md. Nothing here reaches a hardware build. */
 #ifdef SIMULATOR
@@ -447,4 +517,6 @@ sim/shim-buffer.c
 sim/shim-dircache.c
 sim/shim-fs.c
 sim/shim-usb.c
+sim/theme_ide.c
+sim/load_code-emscripten.c
 #endif

@@ -33,16 +33,18 @@ struct usb_host_audio_status {
     int channels, subslot, bits;
     uint32_t rate_set, rate_read;
     uint32_t ctrl_status;   /* controller status of a failed step, raw */
-    int gain_cb;            /* volume applied, centibels */
-    int dac_cb;             /* the part of it the DAC does itself */
+    int gain_cb;            /* the player's volume, centibels */
+    bool dac_volume;        /* the DAC's own volume follows it */
+    int dac_cb;             /* what the DAC's volume gives, centibels */
+    int sample_cb;          /* what the samples are scaled by, centibels */
 };
 
 bool usb_host_audio_start(void);
 void usb_host_audio_stop(void);
-#ifdef FIIO_X5
-/* Hands the player's volume on to the DAC */
+/* USB thread: set the DAC's volume to the player's */
 void usb_host_audio_volume(void);
-/* Its range in 1/256 dB, and whether it follows the player's */
+#ifdef FIIO_X5
+/* The DAC's own range in 1/256 dB, and whether it follows the player's */
 void usb_host_audio_volume_range(int *min, int *max, int *res, bool *follows);
 #endif
 const struct usb_host_audio_status *usb_host_audio_get_status(void);

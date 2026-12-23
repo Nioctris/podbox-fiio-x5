@@ -84,7 +84,7 @@ bool do_screendump_instead_of_usb = false;
 #if !defined(SIMULATOR) && !defined(USB_NONE)
 /* We assume that the USB cable is extracted */
 static int usb_state = USB_EXTRACTED;
-#if (CONFIG_STORAGE & STORAGE_MMC) && defined(USB_FULL_INIT) && !defined(HAVE_USBSTACK)
+#if CONFIG_STORAGE_HAS(MMC) && defined(USB_FULL_INIT) && !defined(HAVE_USBSTACK)
 static int usb_mmc_countdown = 0;
 #endif
 #if defined(HAVE_USB_POWER) || defined(HAVE_USB_ADB)
@@ -477,7 +477,7 @@ static inline void usb_stack_enable(bool enable)
 #ifdef HAVE_HOTSWAP
 static inline void usb_handle_hotswap(long id)
 {
-#if (CONFIG_STORAGE & STORAGE_MMC)
+#if CONFIG_STORAGE_HAS(MMC)
     switch(id)
     {
     case SYS_HOTSWAP_INSERTED:
@@ -792,10 +792,10 @@ static void NORETURN_ATTR usb_thread(void)
 #ifdef HAVE_HOTSWAP
         case SYS_HOTSWAP_INSERTED:
         case SYS_HOTSWAP_EXTRACTED:
-#if (CONFIG_STORAGE & STORAGE_MMC)
+#if CONFIG_STORAGE_HAS(MMC)
         case USB_REENABLE:
 #endif
-#if (CONFIG_STORAGE & STORAGE_USB)
+#if CONFIG_STORAGE_HAS(USB)
             if (ev.data == NUM_DRIVES - 1)
                 break;      /* the drive on this very socket */
 #endif
@@ -972,7 +972,7 @@ static void usb_tick(void)
             }
         }
     }
-#if (CONFIG_STORAGE & STORAGE_MMC)
+#if CONFIG_STORAGE_HAS(MMC)
     if(usb_mmc_countdown > 0)
     {
         usb_mmc_countdown--;

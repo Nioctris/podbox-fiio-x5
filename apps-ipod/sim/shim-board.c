@@ -20,8 +20,11 @@
 #include "i2c.h"
 #include "power.h"
 #include "powermgmt.h"
+#include "tick.h"
 #include "serial.h"
+#ifdef HAVE_HARDWARE_CLICK
 #include "piezo.h"
+#endif
 #include "button.h"
 #include "iap.h"
 #include "audio.h"
@@ -38,21 +41,29 @@ void adc_init(void)
 /* A simulator runs on whatever the host is plugged into, and has no battery
  * to flatten. Saying so matters because work that refuses to start on battery
  * -- the library sound analysis -- would otherwise refuse here, where the
- * reason for the rule does not exist. powermgmt-sim.c only ever sets this
- * when its simulated battery runs down, so without this it reads NO_CHARGER
- * from startup. */
-void power_init(void)
+ * reason for the rule does not exist. powermgmt-sim.c reads NO_CHARGER from
+ * startup, and its simulated battery unplugs the charger again each time it
+ * finishes charging, so this holds it plugged every tick. */
+static void stay_plugged(void)
 {
     charger_input_state = CHARGER_PLUGGED;
+}
+
+void power_init(void)
+{
+    stay_plugged();
+    tick_add_task(stay_plugged);
 }
 
 void serial_setup(void)
 {
 }
 
+#ifdef HAVE_HARDWARE_CLICK
 void piezo_init(void)
 {
 }
+#endif
 
 #ifdef HAVE_MIKEY_REMOTE
 /* No headphone jack to read a remote from. settings_apply() sets this on
@@ -102,11 +113,13 @@ bool videoout_requested(void)
 
 /* The keyclick beep. misc.c calls this when keyclick_hardware is set; the
  * sim's own SOUND_KEYCLICK path covers the audible half. */
+#ifdef HAVE_HARDWARE_CLICK
 void piezo_button_beep(bool beep, bool force)
 {
     (void)beep;
     (void)force;
 }
+#endif
 
 #ifndef HAS_BUTTON_HOLD
 /* The FiiO X5 has no hold switch */
@@ -165,7 +178,21 @@ void audiohw_idle_powerup(void)
 void audiohw_idle_powerdown(void)
 {
 }
+
+/* The headphone amplifier's supply setting; there is no amplifier */
+void cs42l55_set_hp_supply_full(bool full)
+{
+    (void)full;
+}
 #endif /* HAVE_CS42L55 */
+
+#ifdef HAVE_WM8758
+/* The 5G codec's reference setting; there is no codec */
+void wm8758_set_vmid_normal(bool normal)
+{
+    (void)normal;
+}
+#endif
 
 /* The audio path. Both are target driver entry points, reached from
  * audio_set_source(); the sim has one fixed path and nothing to switch. */

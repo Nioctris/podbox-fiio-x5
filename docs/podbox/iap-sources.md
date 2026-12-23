@@ -21,6 +21,7 @@ so the facts that came through RockPod rest on it at one remove.
 | Paul Sauro's Rockbox Gerrit changes [7900](https://gerrit.rockbox.org/r/c/rockbox/+/7900), [7906](https://gerrit.rockbox.org/r/c/rockbox/+/7906), [7938](https://gerrit.rockbox.org/r/c/rockbox/+/7938), [7940](https://gerrit.rockbox.org/r/c/rockbox/+/7940) | GPLv2: code taken | USB: a new rate held until the dock has it, silence while the mixer changes, docks in charge-only mode, seeking from a held remote button and the seek commands |
 | Rockbox's serial iAP code and its tables of each command's layout | GPLv2, already in the tree | The layouts of the chapter, artwork and model number commands; the track capability bits; over USB, the volume and accessory-info questions an older-style dock is sent |
 | [libiap](https://github.com/mojyack/libiap) by mojyack | MIT, already in Rockbox | The USB iAP core this work extends |
+| [RodBox](https://github.com/RodrigoM09/RodBox) by RodrigoM09, a fork of PodBox | GPLv2: code taken | USB: the TrackUniqueID and TrackCapsChanged notifications, the new-track notification sent without waiting for the cover, a rate acknowledgement matched to its announcement's transaction ID, a second Play refused while one is held, and libiap's multi-byte writes made safe at any alignment |
 | [ipod-gadget](https://github.com/oandrew/ipod-gadget) and [ipod](https://github.com/oandrew/ipod) by Andrew Onyshchuk | MIT: facts only | How cars behave when they never set a rate or never authenticate; the iPhone 4's product ID and model number; Apple's product ID list |
 | USB Audio Class 1.0 | USB-IF standard | Setting the stream's rate |
 
@@ -49,6 +50,9 @@ so the facts that came through RockPod rest on it at one remove.
 | Product IDs: iPod Video `0x1209`, iPod Classic `0x1261`, iPhone 4 `0x1297` | Rockbox's target headers; ipod-gadget's product ID list |
 | iPod Classic model `0x00130200`, "MC293" | Rockbox's serial iAP code |
 | iPhone 4 model `0x00111349`, "MC676" | ipod |
+| iPod Video model `0x000B0010` | Rockbox's first serial iAP code (2008), which sent it for every player |
+| "MA002" is the 30 GB iPod Video 5G's part number | Apple's iPod model list |
+| iPhone 5 and later: product ID `0x12a8`; "MD297" is an iPhone 5 part number, sent with the iPhone 4's model ID (unverified) | Linux's usbmuxd and libimobiledevice product lists |
 | The model number reply carries a 4-byte model ID before the string | Rockbox's serial iAP code |
 
 ### Serial

@@ -65,9 +65,13 @@
 #include "metadata/art_cache.h"
 #include "hang_catch.h"
 #include "system/output_pause.h"
+#include "system/screen_colour.h"
+#include "system/output_sound.h"
 #include "files/file_index.h"
 #include "metadata/name_index.h"
 #include "system/bg_task.h"
+#include "screens/settings/eq_correction.h"
+#include "screens/settings/hearing_correction.h"
 #include "screens/browse/browser_db.h"
 #include "lang.h"
 #include "string.h"
@@ -101,7 +105,9 @@
 
 
 
+#ifdef HAVE_HARDWARE_CLICK
 #include "piezo.h"
+#endif
 #include "dsp_core.h"
 #include "rbunicode.h"
 
@@ -119,6 +125,11 @@
 #undef main
 #endif
 #endif /* PLATFORM_SDL */
+
+/* Without it tags go into the database as read, and it sorts differently */
+#if MEMORYSIZE > 4 && !defined(HAVE_UTF8_NORMALIZE)
+#error HAVE_UTF8_NORMALIZE is not defined (tools/root.make)
+#endif
 
 /*#define AUTOROCK*/ /* define this to check for "autostart.rock" on boot */
 
@@ -151,7 +162,10 @@ int main(void)
      * The album's colours, not the theme's, where the last session left a
      * resume point: seeding here is what lets the first screen appear already
      * carrying them, and the colours have to be resolved for the clear below
-     * or the theme's background shows through until something repaints. */
+     * or the theme's background shows through until something repaints.
+     *
+     * The clear is not sent to the panel: the boot screen stays up until the
+     * first screen's own full update replaces it, rather than a blank one. */
     dynamic_colors_seed_resume();
     unsigned int boot_fg = dynamic_colors_resolve(global_settings.fg_color);
     unsigned int boot_bg = dynamic_colors_resolve(global_settings.bg_color);
@@ -160,7 +174,6 @@ int main(void)
         screens[i].set_foreground(boot_fg);
         screens[i].set_background(boot_bg);
         screens[i].clear_display();
-        screens[i].update();
     }
     list_init();
     browser_init();
@@ -216,8 +229,8 @@ int main(void)
  *
  * Captions are sticky: pass NULL to leave the current one up. They draw in the
  * built-in fixed font, so they need neither the disk nor the theme and are
- * available from the first paint; the earliest stages simply have nothing to
- * say yet and pass NULL.
+ * available from the first paint. Stages too quick to read share a caption,
+ * so each one names a wait the owner can actually see.
  *
  * Boot only. INIT_ATTR memory is reclaimed once root_menu() starts, so calling
  * this after that point jumps into whatever was laid over it. Errors keep
@@ -239,7 +252,9 @@ int main(void)
  * against `bg`, and `accent` has to survive being only seven pixels tall.
  *
  * All the backgrounds are dark on purpose: boot often happens in the dark,
- * and a screen that lights up white is unpleasant to be handed. */
+ * and a screen that lights up white is unpleasant to be handed. A grey panel
+ * is the exception: it dithers any colour that is not one of its four greys,
+ * and it reads black on white, so it has the one set in those. */
 struct boot_palette
 {
     unsigned bg;
@@ -255,6 +270,9 @@ struct boot_palette
 
 static const struct boot_palette boot_palettes[] =
 {
+#ifdef HAVE_LCD_SHADOW_GREY
+    BOOT_PAL(0xffffff, 0x000000, 0x000000),     /* the panel's own */
+#else
     BOOT_PAL(0x031835, 0xfff2f9, 0xc78dbe),     /* podbox blue     */
     BOOT_PAL(0x1e0d0a, 0xffe9df, 0xff7a45),     /* ember           */
     BOOT_PAL(0x0a1a12, 0xe7f5ec, 0x5fbf8a),     /* moss            */
@@ -267,6 +285,7 @@ static const struct boot_palette boot_palettes[] =
     BOOT_PAL(0x0b0f2a, 0xe8e9ff, 0x6c7bff),     /* indigo          */
     BOOT_PAL(0x16060f, 0xffe9f6, 0xff5fc8),     /* magenta         */
     BOOT_PAL(0x101014, 0xe9ecf1, 0x9aa8b8),     /* steel           */
+#endif
 };
 
 /* Picked once, on the first paint, and held for the whole of boot. The clock
@@ -329,6 +348,25 @@ static const unsigned char boot_weight[BOOT_STAGE_COUNT] =
 };
 
 static const char *boot_caption;  /* NULL until a stage sets one */
+
+/* A caption in the system font, which stops at Latin-1: a translation with
+ * any character past it would draw as boxes, so it falls back to English. */
+static const char *boot_text(int lang_id) INIT_ATTR;
+static const char *boot_text(int lang_id)
+{
+    const struct font *pf = font_get(FONT_SYSFIXED);
+    const unsigned char *p = (const unsigned char *)str(lang_id);
+    ucschar_t ch;
+
+    while (*p)
+    {
+        p = utf8decode(p, &ch);
+        if (ch < (ucschar_t)pf->firstchar
+            || ch >= (ucschar_t)(pf->firstchar + pf->size))
+            return lang_id_to_english(lang_id);
+    }
+    return str(lang_id);
+}
 
 /* A database commit is worth its own step count, so one commit step moves the
  * bar exactly one chunk. */
@@ -472,14 +510,16 @@ static void library_progress(int done, int total)
 static void init_library_files(void) INIT_ATTR;
 static void init_library_files(void)
 {
+    const char *caption = boot_caption;
+
     if (!library_files_need_upgrade())
     {
         library_files_init(NULL);
         return;
     }
-    boot_progress(BOOT_LIBRARY, 0, 0, str(LANG_LIBRARY_UPGRADE));
+    boot_progress(BOOT_LIBRARY, 0, 0, boot_text(LANG_LIBRARY_UPGRADE));
     library_files_init(library_progress);
-    boot_caption = NULL;
+    boot_caption = caption;
 }
 
 /* dircache_wait() blocks, which would leave the bar dead for the length of a
@@ -509,7 +549,8 @@ static void dircache_boot_wait(void)
             boot_progress_bar(BOOT_DIRCACHE, (int)info.size,
                               (int)info.last_size);
 
-        sleep(HZ/4);
+        /* The end of the scan is seen within 50 ms */
+        sleep(HZ/20);
     }
 
     dircache_wait();    /* it is done; reap the thread */
@@ -532,7 +573,8 @@ static int INIT_ATTR init_dircache(bool preinit)
         {
             if (result > 0)
             {
-                boot_progress(BOOT_DIRCACHE, 0, 0, str(LANG_SCANNING_DISK));
+                boot_progress(BOOT_DIRCACHE, 0, 0,
+                              boot_text(LANG_SCANNING_DISK));
                 dircache_boot_wait();
                 backlight_on();
             }
@@ -555,7 +597,8 @@ static void init_tagcache(void)
 {
     bool committed = false;
 
-    boot_progress(BOOT_TAGCACHE, 0, 0, str(LANG_WAIT));
+    /* Again, in case Scanning disk replaced it */
+    boot_progress(BOOT_TAGCACHE, 0, 0, boot_text(LANG_BOOT_LIBRARY));
 
     tagcache_init();
     file_index_init();
@@ -563,6 +606,8 @@ static void init_tagcache(void)
     art_cache_init();
     book_resume_idle_init();
     bg_task_start();
+    eq_correction_start();  /* a fit asked for while settings loaded */
+    hearing_start();        /* likewise, Hearing Correction's */
 
     while (!tagcache_is_initialized())
     {
@@ -578,10 +623,12 @@ static void init_tagcache(void)
                 boot_progress_bar(BOOT_TAGCACHE, ret, max);
             else
                 boot_progress(BOOT_TAGCACHE, ret, max,
-                              str(LANG_TAGCACHE_INIT));
+                              boot_text(LANG_TAGCACHE_INIT));
             committed = true;
         }
-        sleep(HZ/4);
+        /* A load alone is over in less than a slow poll would wait; a commit
+         * takes seconds and repaints the bar each time */
+        sleep(committed ? HZ/4 : HZ/50);
     }
     browser_db_init();
 
@@ -591,17 +638,38 @@ static void init_tagcache(void)
 
 
 #include "errno.h"
+#ifdef HAVE_BLUETOOTH
+#include "bluetooth/bt.h"
+#endif
+
+#ifndef SIMULATOR
+/* The main stack sits directly above the thread table, so an overflow
+ * corrupts other threads silently. crt0 fills it with 0xdeadbeef: name the
+ * fault once the fill is eaten to within 256 bytes of the bottom. */
+static void main_stack_guard(void)
+{
+    extern uintptr_t stackbegin[];
+    static bool fired;
+    if (!fired && stackbegin[256 / sizeof(uintptr_t)] != 0xdeadbeef)
+    {
+        fired = true;
+        panicf("Main stack overflow");
+    }
+}
+#endif
 
 
 static void init(void) INIT_ATTR;
 static void init(void)
 {
     int rc;
-    bool mounted = false;
 
     system_init();
     core_allocator_init();
     kernel_init();
+#ifndef SIMULATOR
+    tick_add_task(main_stack_guard);
+#endif
 
 
 
@@ -609,6 +677,7 @@ static void init(void)
     filesystem_init();
 
     set_cpu_frequency(CPUFREQ_NORMAL);
+    /* Held through the theme and the first screen's draw; action.c lets go */
     cpu_boost(true);
 
     i2c_init();
@@ -616,7 +685,9 @@ static void init(void)
     power_init();
 
     enable_irq();
+#ifdef CPU_ARM
     enable_fiq();
+#endif
     /* current_tick should be ticking by now */
     CHART("ticking");
 
@@ -636,19 +707,17 @@ static void init(void)
     /* Before the first paint: the boot palette is chosen from the clock. */
     rtc_init();
 
-    /* Bare, and as early as possible. Nothing can be written under the bar
-     * yet -- not for want of a font, since the caption uses the built-in one,
-     * but because language_strings[] is not filled in until lang_init() below.
-     * The first caption goes up at the stage after that. */
-    CHART(">show_boot_screen");
-    boot_progress(BOOT_STORAGE, 0, 0, NULL);
-    CHART("<show_boot_screen");
+    /* As early as possible. The caption is the built-in English: the owner's
+     * language is not loaded until settings_apply(). */
     lang_init(core_language_builtin, language_strings,
               LANG_LAST_INDEX_IN_ARRAY);
+    CHART(">show_boot_screen");
+    boot_progress(BOOT_STORAGE, 0, 0, boot_text(LANG_BOOT_STARTING));
+    CHART("<show_boot_screen");
 
 #ifdef DEBUG
     debug_init();
-#else
+#elif defined(HAVE_SERIAL)
     serial_setup();
 #endif
 
@@ -673,7 +742,9 @@ static void init(void)
 
     prng_init();  /* After RTC */
 
+#ifdef HAVE_HARDWARE_CLICK
     piezo_init();
+#endif
 
     /* Keep the order of this 3 (viewportmanager handles statusbars)
      * Must be done before any code uses the multi-screen API */
@@ -700,66 +771,65 @@ static void init(void)
         lcd_puts(0, 3, "Press button to debug");
         lcd_update();
         while(!(button_get(true) & BUTTON_REL)); /* DO NOT CHANGE TO ACTION SYSTEM */
+#ifdef HAVE_DBG_PORTS
         dbg_ports();
+#endif
         panicf("ata: %d", rc);
     }
 
 
 
-    if (!mounted)
+    boot_progress(BOOT_MOUNT, 0, 0, NULL);
+    CHART(">disk_mount_all");
+    rc = disk_mount_all();
+    CHART("<disk_mount_all");
+    if (rc<=0)
     {
-        boot_progress(BOOT_MOUNT, 0, 0, NULL);
-        CHART(">disk_mount_all");
-        rc = disk_mount_all();
-        CHART("<disk_mount_all");
-        if (rc<=0)
-        {
-            int line=0;
-            lcd_clear_display();
-            lcd_putsf(0, line++, "No partition found (%d).", rc);
-            lcd_puts(0, line++, "Insert USB cable");
-            lcd_puts(0, line++, "and fix it.");
-            lcd_puts(0, line++, rbversion);
+        int line=0;
+        lcd_clear_display();
+        lcd_putsf(0, line++, "No partition found (%d).", rc);
+        lcd_puts(0, line++, "Insert USB cable");
+        lcd_puts(0, line++, "and fix it.");
+        lcd_puts(0, line++, rbversion);
 
-            struct storage_info sinfo;
-            storage_get_info(0, &sinfo);
+        struct storage_info sinfo;
+        storage_get_info(0, &sinfo);
 #ifdef MAX_PHYS_SECTOR_SIZE
-            lcd_putsf(0, line++, "id: '%s' s:%u*%u", sinfo.product, sinfo.sector_size, sinfo.phys_sector_mult);
+        lcd_putsf(0, line++, "id: '%s' s:%u*%u", sinfo.product, sinfo.sector_size, sinfo.phys_sector_mult);
 #else
-            lcd_putsf(0, line++, "id: '%s' s:%u", sinfo.product, sinfo.sector_size);
+        lcd_putsf(0, line++, "id: '%s' s:%u", sinfo.product, sinfo.sector_size);
 #endif
-            struct partinfo pinfo;
-            for (int i = 0 ; i < NUM_VOLUMES ; i++) {
-                disk_partinfo(i, &pinfo);
-                if (pinfo.type)
-                    lcd_putsf(0, line++, "P%d T%02x S%llx",
-                              i, pinfo.type, (unsigned long long)pinfo.size);
-            }
-            lcd_update();
+        struct partinfo pinfo;
+        for (int i = 0 ; i < NUM_VOLUMES ; i++) {
+            disk_partinfo(i, &pinfo);
+            if (pinfo.type)
+                lcd_putsf(0, line++, "P%d T%02x S%llx",
+                          i, pinfo.type, (unsigned long long)pinfo.size);
+        }
+        lcd_update();
 
 #if defined(MAX_VIRT_SECTOR_SIZE) && defined(DEFAULT_VIRT_SECTOR_SIZE)
-                disk_set_sector_multiplier(IF_MD(i,) DEFAULT_VIRT_SECTOR_SIZE/SECTOR_SIZE);
+            disk_set_sector_multiplier(IF_MD(i,) DEFAULT_VIRT_SECTOR_SIZE/SECTOR_SIZE);
 #endif
 
 #ifdef FIIO_X5_USB_MODE_SELECTOR
-            usb_set_mode(USB_MODE_MASS_STORAGE);
+        usb_set_mode(USB_MODE_MASS_STORAGE);
 #endif
-            usb_start_monitoring();
-            while(button_get(true) != SYS_USB_CONNECTED) {};
-            gui_usb_screen_run(true, button_get_data());
+        usb_start_monitoring();
+        while(button_get(true) != SYS_USB_CONNECTED) {};
+        gui_usb_screen_run(true, button_get_data());
 
-#if !defined(DEBUG) && !(CONFIG_STORAGE & STORAGE_RAMDISK)
-            system_reboot();
+#if !defined(DEBUG) && !CONFIG_STORAGE_HAS(RAMDISK)
+        system_reboot();
 #else
-            rc = disk_mount_all();
-            if (rc <= 0) {
-                lcd_putsf(0, 4, "Error mounting: %08x", rc);
-                lcd_update();
-                sleep(HZ*5);
-                system_reboot();
-            }
-#endif
+        rc = disk_mount_all();
+        if (rc <= 0) {
+            lcd_putsf(0, 4, "Error mounting: %08x", rc);
+            lcd_update();
+            sleep(HZ*5);
+            system_reboot();
         }
+#endif
     }
 
 #if !defined(FIIO_X5) || defined(SIMULATOR)
@@ -786,7 +856,7 @@ static void init(void)
     CHART(">settings_apply(true)");
     settings_apply(true);
     CHART("<settings_apply(true)");
-    boot_progress(BOOT_DIRCACHE, 0, 0, NULL);
+    boot_progress(BOOT_DIRCACHE, 0, 0, boot_text(LANG_BOOT_LIBRARY));
     CHART(">init_dircache(false)");
     init_dircache(false);
     CHART("<init_dircache(false)");
@@ -820,37 +890,60 @@ static void init(void)
 #endif
 #endif
 
-    boot_progress(BOOT_AUDIO, 0, 0, str(LANG_WAIT));
+    boot_progress(BOOT_AUDIO, 0, 0, boot_text(LANG_BOOT_AUDIO));
     CHART(">audio_init");
     audio_init();
     CHART("<audio_init");
     talk_announce_voice_invalid(); /* notify user w/ voice prompt if voice file invalid */
 
 
-    /* runtime database has to be initialized after audio_init() */
-    cpu_boost(false);
-
     car_adapter_mode_init();
     announce_init();
     output_pause_init();
+#ifdef HAVE_LCD_COLOUR_MODE
+    screen_colour_init();
+#endif
+    output_sound_init();
+#ifdef IPOD_ACCESSORY_PROTOCOL
     iap_setup(global_settings.serial_bitrate);
+#endif
 #ifdef HAVE_USBSTACK
     usb_log_file_init();
 #endif
     battery_log_init();
+#ifdef HAVE_ACCESSORY_SUPPLY
     accessory_supply_set(global_settings.accessory_supply);
+#endif
+#ifdef HAVE_CODEC_SUPPLY_LEVEL
+    codec_supply_set(global_settings.codec_supply_full);
+#endif
+    /* Kept until the codec's postinit, which may not have run yet */
+#ifdef HAVE_WM8758
+    wm8758_set_vmid_normal(global_settings.codec_reference == 1);
+#endif
+#ifdef HAVE_CS42L55
+    cs42l55_set_hp_supply_full(global_settings.hp_amp_supply == 1);
+#endif
+#ifdef HAVE_LINEOUT_POWEROFF
     lineout_set(global_settings.lineout_active);
+#endif
     /* The last stage, and a slow one -- parsing the WPS and SBS, then loading
      * their backdrops, bitmaps and fonts. It gets its own caption because the
-     * bar sits nearly full for the whole of it, and LANG_WAIT left over from
-     * audio_init() does not explain the pause. */
-    boot_progress(BOOT_SKINS, 0, 0, str(LANG_APPLYING_THEME));
+     * bar sits nearly full for the whole of it. */
+    boot_progress(BOOT_SKINS, 0, 0, boot_text(LANG_APPLYING_THEME));
     CHART("<settings_apply_skins");
     settings_apply_skins();
     CHART(">settings_apply_skins");
     tagcache_boot_finished();
+#if defined(HAVE_HOTSWAP_STORAGE_AS_MAIN) && defined(BOOTFILE)
+    /* The firmware file as booted, for the card's return to compare with */
+    check_bootfile(false);
+#endif
 #if defined(CPU_PP502x) || CONFIG_CPU == S5L8702
     hang_catch_init();
+#endif
+#ifdef HAVE_BLUETOOTH
+    bt_init();  /* Enable on Startup runs in its own thread */
 #endif
 }
 

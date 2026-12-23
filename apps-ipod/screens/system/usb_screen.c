@@ -7,13 +7,15 @@
  * The USB connection screen shown while the device is mounted: the theme's
  * "usb image" with the message under it, or without one a plain message box
  * over whatever was on screen; plus HID keypad handling, and the wheel as
- * volume while the player is a sound card.
+ * volume while the player is a sound card, with a meter in the message
+ * showing it.
  *
  * The skin never draws this screen. See usb_screen_fix_viewports().
  ****************************************************************************/
 
 #include <stdio.h>
 #include <stdbool.h>
+#include <limits.h>
 #include "kernel.h"
 #include "input/action.h"
 #include "font.h"
@@ -27,6 +29,7 @@
 #include "system/appevents.h"
 #include "usb_screen.h"
 #include "draw/viewport.h"
+#include "draw/progress_bar.h"
 #include "draw/transition.h"
 #include "skin/skin_engine.h"   /* skin_inhibit_flush, skin_flush_dirty */
 #include "playlist/playlist.h"
@@ -34,15 +37,24 @@
 #include "system/shutdown.h"
 #include "widgets/splash.h"
 #include "system/volume.h"      /* adjust_volume */
+#include "sound.h"              /* sound_min, sound_max */
 #include "system/app_util.h"    /* core_load_bmp */
 #include "system/debug_log.h"
 #include "core_alloc.h"
-#include "skin/skin_albumart_color.h" /* dynamic_colors_resolve */
+#include "skin/skin_albumart_color.h" /* dynamic_colors_screen */
+#include "viewers/text_viewer/text_viewer.h" /* text_viewer_places_changed */
+#include "screens/shortcuts.h"  /* shortcuts_file_changed */
+#include "database/sound_index.h" /* sound_index_file_changed */
 
 int usb_keypad_mode;
 static bool usb_hid;
 #ifdef FIIO_X5_USB_MODE_SELECTOR
 #include "fiiox5_usb_ui.h"
+#endif
+/* The message carries a volume meter while the player is a sound card. The X5
+ * has a screen of its own for that, and none of the message. */
+#if defined(USB_ENABLE_AUDIO) && !defined(FIIO_X5_USB_MODE_SELECTOR)
+#define USB_VOLUME_METER
 #endif
 
 /* The theme's image, loaded with the theme because the disk is the host's
@@ -70,6 +82,48 @@ void usb_screen_image_init(void)
         usb_image = core_free(usb_image);
     }
 }
+
+#ifdef USB_VOLUME_METER
+/* While the computer has the sound card's stream open, a meter at the foot
+ * of the message shows the volume, empty while it is muted. Polled from the
+ * event loop, so a change made on the computer shows within half a second. */
+#define VOLUME_NONE  INT_MIN        /* no meter */
+static int volume_shown = VOLUME_NONE;
+
+/* Where usb_image_draw() put the meter, so a step redraws it alone */
+static struct { int x, y, w, h; } meter_rect[NB_SCREENS];
+
+/* The meter under the image's lines, its ground filled first so a lower
+ * level clears what a higher one drew */
+static void image_meter_draw(struct screen *screen)
+{
+    const int min = sound_min(SOUND_VOLUME);
+    const int s = screen->screen_type;
+    struct viewport vp, *last;
+    struct screen_palette pal;
+
+    vp.buffer = NULL;
+    vp.flags  = VP_DEFAULT_FLAGS;
+    viewport_set_fullscreen(&vp, s);
+    last = screen->set_viewport(&vp);
+
+    dynamic_colors_screen(&pal);
+    screen->set_drawmode(DRMODE_SOLID);
+    screen->set_foreground(pal.bg);
+    screen->fillrect(meter_rect[s].x, meter_rect[s].y,
+                     meter_rect[s].w, meter_rect[s].h);
+    screen->set_foreground(pal.fg);
+    progress_bar_draw(screen, meter_rect[s].x, meter_rect[s].y,
+                      meter_rect[s].w, meter_rect[s].h, volume_shown - min,
+                      volume_ceiling() - min,
+                      global_settings.progress_bar_radius);
+    screen->update_viewport_rect(meter_rect[s].x, meter_rect[s].y,
+                                 meter_rect[s].w, meter_rect[s].h);
+    screen->set_viewport(last);
+}
+
+static void volume_bar_update(void);
+#endif
 
 static int handle_usb_events(void)
 {
@@ -121,7 +175,7 @@ static int handle_usb_events(void)
                 cancel_shutdown();
                 break;
 #endif
-#if defined(USB_ENABLE_AUDIO) && !defined(FIIO_X5)
+#ifdef USB_VOLUME_METER
             /* The player is the computer's sound card: the wheel sets the
              * codec's volume, as the host's own volume requests do; while
              * the host has it muted, the volume unmuting brings back. */
@@ -140,25 +194,18 @@ static int handle_usb_events(void)
                 break;
 #endif
         }
+#ifdef USB_VOLUME_METER
+        volume_bar_update();
+#endif
 
     }
 
     return 0;
 }
 
-#define MODE_NAME_LEN 32
-
-struct usb_screen_vps_t
-{
-    struct viewport parent;
-    struct viewport title;
-};
-
 static void usb_screen_fix_viewports(struct screen *screen,
-        struct usb_screen_vps_t *usb_screen_vps)
+                                     struct viewport *parent)
 {
-    struct viewport *parent = &usb_screen_vps->parent;
-
     /* No theme for the whole USB session: full screen, no SBS, no backdrop, and
      * no skin update at any point. The message below is plain fill and text
      * drawing, which is all this screen does.
@@ -175,31 +222,35 @@ static void usb_screen_fix_viewports(struct screen *screen,
 
     if (usb_hid)
     {
-        struct viewport *title = &usb_screen_vps->title;
-        *title = *parent;
-        title->height = font_get(parent->font)->height;
-
-        int i =0, langid = LANG_USB_KEYPAD_MODE;
-        while (langid >= 0) /* ensure the USB mode strings get cached */
-        {
-            font_getstringsize(str(langid), NULL, NULL, title->font);
-            langid = keypad_mode_name_get(i++);
-        }
+        /* Every mode's name is drawn after the fonts close, so its glyphs
+         * are cached now */
+        int i = 0, langid;
+        while ((langid = keypad_mode_name_get(i++)) >= 0)
+            font_getstringsize(str(langid), NULL, NULL, parent->font);
     }
 }
 
 #ifndef FIIO_X5_USB_MODE_SELECTOR /* which has a screen of its own */
-/* The image centred on a screen filled with the background, the message's two
+/* With USB HID on, the keypad mode's name, the message's third line */
+static const char *usb_mode_name(void)
+{
+    int langid = usb_hid ? keypad_mode_name_get(usb_keypad_mode) : -1;
+    return langid >= 0 ? str(langid) : NULL;
+}
+
+/* The image centred on a screen filled with the background, the message's
  * lines under it, and its dark pixels in the foreground: both colours as the
  * dynamic colours give them. The whole screen is sent, where a splash sends
  * only its box. */
 static void usb_image_draw(struct screen *screen)
 {
-    static const int lines[] = { LANG_USB_CONNECTED,
-                                 LANG_USB_EJECT_BEFORE_DISCONNECT,
-    };
+    const char *lines[] = { str(LANG_USB_CONNECTED),
+                            str(LANG_USB_EJECT_BEFORE_DISCONNECT),
+                            usb_mode_name() };
+    unsigned nlines = lines[2] ? 3 : 2;
     struct viewport vp, *last;
-    int w, h, y;
+    struct screen_palette pal;
+    int w, h, y, text_w = 0, meter_h = 0;
 
     /* Trap: viewport_set_fullscreen() reads buffer before setting it */
     vp.buffer = NULL;                   /* the default framebuffer */
@@ -207,36 +258,102 @@ static void usb_image_draw(struct screen *screen)
     viewport_set_fullscreen(&vp, screen->screen_type);
     last = screen->set_viewport(&vp);
     h = font_get(vp.font)->height;
+#ifdef USB_VOLUME_METER
+    if (volume_shown != VOLUME_NONE)
+        meter_h = h / 2 + h;        /* a meter a line high, half a line down */
+#endif
 
+    dynamic_colors_screen(&pal);
     screen->set_drawmode(DRMODE_SOLID);
-    screen->set_foreground(dynamic_colors_resolve(global_settings.bg_color));
+    screen->set_foreground(pal.bg);
     screen->fillrect(0, 0, vp.width, vp.height);
-    screen->set_foreground(dynamic_colors_resolve(global_settings.fg_color));
+    screen->set_foreground(pal.fg);
     screen->set_drawmode(DRMODE_FG);
 
-    y = MAX(0, (vp.height - usb_image_bm.height - h / 2
-                - (int)ARRAYLEN(lines) * h) / 2);
+    y = MAX(0, (vp.height - usb_image_bm.height - h / 2 - (int)nlines * h
+                - meter_h) / 2);
     screen->mono_bitmap(core_get_data(usb_image),
                         (vp.width - usb_image_bm.width) / 2, y,
                         usb_image_bm.width, usb_image_bm.height);
     y += usb_image_bm.height + h / 2;
-    for (unsigned i = 0; i < ARRAYLEN(lines); i++, y += h)
+    for (unsigned i = 0; i < nlines; i++, y += h)
     {
-        const char *s = str(lines[i]);
-
-        font_getstringsize(s, &w, NULL, vp.font);
-        screen->putsxy((vp.width - w) / 2, y, s);
+        font_getstringsize(lines[i], &w, NULL, vp.font);
+        screen->putsxy((vp.width - w) / 2, y, lines[i]);
+        text_w = MAX(text_w, w);
     }
+#ifdef USB_VOLUME_METER
+    if (meter_h)
+    {
+        /* as wide as the widest line */
+        const int s = screen->screen_type;
+        meter_rect[s].x = (vp.width - text_w) / 2;
+        meter_rect[s].y = y + h / 2;
+        meter_rect[s].w = text_w;
+        meter_rect[s].h = h;
+        image_meter_draw(screen);
+    }
+#endif
 
     screen->set_drawmode(DRMODE_SOLID);
     screen->update();
     screen->set_viewport(last);
 }
+
+/* The screen filled with the background, then sent whole once the box is on
+ * it. Trap: the box alone over the screen it came from shows a band of
+ * cleared ground round it -- the theme is off, so the framebuffer no longer
+ * holds what the LCD still shows. */
+static void usb_ground(bool send)
+{
+    FOR_NB_SCREENS(i)
+    {
+        struct screen *screen = &screens[i];
+        struct viewport vp, *last;
+        struct screen_palette pal;
+
+        vp.buffer = NULL;
+        vp.flags  = VP_DEFAULT_FLAGS;
+        viewport_set_fullscreen(&vp, screen->screen_type);
+        last = screen->set_viewport(&vp);
+        if (send)
+            screen->update();
+        else
+        {
+            dynamic_colors_screen(&pal);
+            screen->set_drawmode(DRMODE_SOLID);
+            screen->set_foreground(pal.bg);
+            screen->fillrect(0, 0, vp.width, vp.height);
+        }
+        screen->set_viewport(last);
+    }
+}
+
+/* The message's box, with the volume meter at its foot while there is one.
+ * Drawn over itself, it sends only the box. */
+static void usb_message(void)
+{
+    int current = 0, total = 0;
+
+#ifdef USB_VOLUME_METER
+    if (volume_shown != VOLUME_NONE)
+    {
+        const int min = sound_min(SOUND_VOLUME);
+        current = volume_shown - min;
+        total = volume_ceiling() - min;
+    }
 #endif
+    if (usb_mode_name())
+        splash_meter(current, total, "%s\n%s\n%s", str(LANG_USB_CONNECTED),
+                     str(LANG_USB_EJECT_BEFORE_DISCONNECT), usb_mode_name());
+    else
+        splash_meter(current, total, "%s\n%s", str(LANG_USB_CONNECTED),
+                     str(LANG_USB_EJECT_BEFORE_DISCONNECT));
+}
+#endif /* !FIIO_X5_USB_MODE_SELECTOR */
 
 /* Without an image, the message in a centred box, the same one every other
- * modal in the UI uses, drawn over whatever was on screen: a device left
- * plugged in wakes with fragments of the screen it came from around it.
+ * modal in the UI uses, on the background.
  *
  * Plain fill, bitmap and text drawing, never the skin engine or the disk, so
  * this is safe to repeat after the storage handover. */
@@ -249,20 +366,43 @@ static void usb_screens_draw(void)
     fiiox5_usb_files_open();
 #else
     if (usb_image > 0)
-    {
         FOR_NB_SCREENS(i)
             usb_image_draw(&screens[i]);
-    }
     else
-        splashf(0, "%s\n%s", str(LANG_USB_CONNECTED),
-                             str(LANG_USB_EJECT_BEFORE_DISCONNECT));
+    {
+        usb_ground(false);
+        usb_message();
+        usb_ground(true);
+    }
 #endif
 }
+
+#ifdef USB_VOLUME_METER
+static void volume_bar_update(void)
+{
+    bool was_shown = volume_shown != VOLUME_NONE;
+    int level = !usb_audio_get_active() ? VOLUME_NONE
+              : usb_audio_get_muted()   ? sound_min(SOUND_VOLUME)
+              : global_status.volume;
+
+    if (level == volume_shown)
+        return;
+    volume_shown = level;
+
+    if ((level != VOLUME_NONE) != was_shown)
+        usb_screens_draw();     /* the message gains or loses a line */
+    else if (usb_image > 0)
+        FOR_NB_SCREENS(i)
+            image_meter_draw(&screens[i]);
+    else
+        usb_message();
+}
+#endif
 
 void gui_usb_screen_run(bool early_usb, intptr_t seqnum)
 {
 
-    struct usb_screen_vps_t usb_screen_vps_ar[NB_SCREENS];
+    struct viewport usb_screen_vps_ar[NB_SCREENS];
 
     /* Shown at once: nothing here waits in get_action() to slide to it */
     transition_cancel();
@@ -274,6 +414,9 @@ void gui_usb_screen_run(bool early_usb, intptr_t seqnum)
     usb_hid = global_settings.usb_hid;
 #endif
     usb_keypad_mode = global_settings.usb_keypad_mode;
+#ifdef USB_VOLUME_METER
+    volume_shown = VOLUME_NONE;
+#endif
 
     FOR_NB_SCREENS(i)
     {
@@ -321,14 +464,6 @@ void gui_usb_screen_run(bool early_usb, intptr_t seqnum)
         usb_screens_draw();
     }
 
-    FOR_NB_SCREENS(i)
-    {
-        const struct viewport* vp = NULL;
-
-        vp = usb_hid ? &usb_screen_vps_ar[i].title : NULL;
-        if (vp)
-            screens[i].scroll_stop_viewport(vp);
-    }
     if (global_settings.usb_keypad_mode != usb_keypad_mode)
     {
         global_settings.usb_keypad_mode = usb_keypad_mode;
@@ -346,6 +481,9 @@ void gui_usb_screen_run(bool early_usb, intptr_t seqnum)
      * "Loading..." splash, which draws and flushes directly and still shows. */
     skin_inhibit_flush(true);
 
+    text_viewer_places_changed();
+    shortcuts_file_changed();
+    sound_index_file_changed();
     if(!early_usb)
     {
         font_enable_all();

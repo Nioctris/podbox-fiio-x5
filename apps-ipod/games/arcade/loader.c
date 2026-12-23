@@ -4,7 +4,9 @@
  * Arcade: loading a cart into the arena.
  *
  * Parts: the perm allocator; string keys (ids, the content hash); reading
- * the chunks, each CRC-checked, SRC_ and unknown chunks skipped unread;
+ * the chunks, each CRC-checked, SRC_ and unknown chunks skipped unread,
+ * LINE and a format 3 cart's MAPS left in the cart file when the host can
+ * read it there;
  * building the tables from them; the error's source position from LINE;
  * arcade_load() itself.
  *
@@ -162,12 +164,17 @@ static void crc_init(void)
     }
 }
 
-static uint32_t crc32(const uint8_t *b, uint32_t n)
+/* c carried on over n more bytes; a CRC starts and ends inverted */
+static uint32_t crc_more(uint32_t c, const uint8_t *b, uint32_t n)
 {
-    uint32_t c = 0xffffffffu;
     while (n--)
         c = crc_table[(c ^ *b++) & 0xff] ^ (c >> 8);
-    return c ^ 0xffffffffu;
+    return c;
+}
+
+static uint32_t crc32(const uint8_t *b, uint32_t n)
+{
+    return crc_more(0xffffffffu, b, n) ^ 0xffffffffu;
 }
 
 /* Lazy chunk c, read from the cart file through the host and checked,
@@ -177,10 +184,6 @@ static uint32_t crc32(const uint8_t *b, uint32_t n)
 int lazy_unpack(struct vm *vm, const struct lazy *c, uint8_t *dst,
                 uint32_t size)
 {
-    const struct arcade_host *h = vm->host;
-    if (!h || !h->cart_read)
-        return vm_fail(vm, "this player cannot read the game's maps and "
-                       "images as it plays", "", "");
     uint32_t held = 0;
     uint8_t *buf;
     if (vm->heap_hi) {
@@ -195,17 +198,36 @@ int lazy_unpack(struct vm *vm, const struct lazy *c, uint8_t *dst,
             return vm_fail(vm, "not enough memory for this game", "", "");
         buf = MEM(vm, top);
     }
-    crc_init();
-    int ok = h->cart_read(h->ctx, c->at, buf, c->len) == c->len &&
-             crc32(buf, c->len) == c->crc &&
-             (!dst || lz4_decode(buf, c->len, dst, size));
+    int ok = lazy_read(vm, c, buf);
+    if (ok && dst && !lz4_decode(buf, c->len, dst, size))
+        ok = vm_fail(vm, "the game file has changed or is damaged", "", "");
     if (held)
         gc_scratch_end(vm, held);
+    return ok;
+}
+
+/* Lazy chunk c, or a piece of one, read from the cart file into dst as it
+ * is and checked: 1, or 0 with the error set */
+int lazy_read(struct vm *vm, const struct lazy *c, uint8_t *dst)
+{
+    const struct arcade_host *h = vm->host;
+    if (!h || !h->cart_read)
+        return vm_fail(vm, "this player cannot read the game's maps and "
+                       "images as it plays", "", "");
+    crc_init();
+    int ok = h->cart_read(h->ctx, c->at, dst, c->len) == c->len &&
+             crc32(dst, c->len) == c->crc;
     /* measured on the ARM rig (lzcost): about 41 cycles a packed byte,
      * read, checked and unpacked; the unpacked bytes are the caller's */
     vm_charge(vm, c->len);
     return ok ? 1 : vm_fail(vm, "the game file has changed or is damaged",
                             "", "");
+}
+
+uint32_t cart_crc(const uint8_t *b, uint32_t n)
+{
+    crc_init();
+    return crc32(b, n);
 }
 
 static uint32_t rd16(const uint8_t *p) { return p[0] | (p[1] << 8); }
@@ -653,12 +675,27 @@ static int load_runtime(struct vm *vm)
 
 /* ---- arcade_load() ----------------------------------------------------- */
 
+/* A chunk of len bytes left in the cart file: passes over it, reads its
+ * checksum into *crc and folds that into cart_hash; 1, or 0 with the error
+ * set */
+static int leave_chunk(struct vm *vm, arcade_read_fn read, void *ctx,
+                       uint32_t len, uint32_t *crc)
+{
+    uint8_t sum[4];
+    if (read(ctx, NULL, len) != len || read(ctx, sum, 4) != 4)
+        return bad(vm, "truncated");
+    *crc = rd_le32(sum);
+    vm->cart_hash = (vm->cart_hash << 5 | vm->cart_hash >> 27) ^ *crc;
+    return 1;
+}
+
 static int read_chunks(struct vm *vm, arcade_read_fn read, void *ctx)
 {
     uint8_t hd[8];
     static const char tags[][5] = { "PBG1", "CODE", "CNST", "GLOB", "LINE",
                                     "PALS", "SHET", "MAPS", "IMGS", "SFX_",
-                                    "BORD", "OPTN", "DATA", "ACHV", "FONT" };
+                                    "BORD", "OPTN", "DATA", "ACHV", "FONT",
+                                    "MONO" };
     enum { CHUNKS = sizeof(tags) / sizeof(tags[0]) };
     const uint8_t *chunk[CHUNKS] = { 0 };
     uint32_t clen[CHUNKS] = { 0 };
@@ -715,6 +752,24 @@ static int read_chunks(struct vm *vm, arcade_read_fn read, void *ctx)
                 return bad(vm, "truncated");
             continue;
         }
+        /* the line table left in the file, read only for an error */
+        if (want == 4 && vm->host && vm->host->cart_read) {
+            if (!leave_chunk(vm, read, ctx, len, &vm->lines_crc))
+                return 0;
+            vm->lines_at = pos + 8;
+            vm->lines_len = len;
+            continue;
+        }
+        /* a format 3 cart's maps left there too: core_draw.c reads them,
+         * and holds only the active map's objects */
+        if (want == 7 && clen[0] >= 2 && rd16(chunk[0]) >= 3 &&
+            vm->host && vm->host->cart_read) {
+            if (!leave_chunk(vm, read, ctx, len, &vm->maps_left.crc))
+                return 0;
+            vm->maps_left.at = pos + 8;
+            vm->maps_left.len = len;
+            continue;
+        }
         uint32_t off = perm_alloc(vm, len + 4);
         if (!off)
             return vm_fail(vm, "not enough memory for this game", "", "");
@@ -736,10 +791,14 @@ static int read_chunks(struct vm *vm, arcade_read_fn read, void *ctx)
     for (int i = 0; i < 4; i++)
         if (!chunk[i])
             return bad(vm, "a chunk is missing");
-    vm->lines = chunk[4];
-    vm->lines_len = clen[4];
+    if (chunk[4]) {
+        vm->lines = chunk[4];
+        vm->lines_len = clen[4];
+    }
     vm->pals = chunk[5];
     vm->pals_len = clen[5];
+    vm->mono = chunk[15];
+    vm->mono_len = clen[15];
     vm->shet = chunk[6];
     vm->shet_len = clen[6];
     vm->maps = chunk[7];
@@ -807,53 +866,140 @@ struct where
     int line;
 };
 
-static void copy_name(char *dst, uint32_t cap, const uint8_t *b, uint32_t n)
+/* A cursor over LINE, in the arena or in the cart file. From the file it
+ * reads a window at a time into a static buffer: the arena may be full,
+ * as it is for "out of memory". */
+struct lcur
 {
-    if (n >= cap)
-        n = cap - 1;
-    memcpy(dst, b, n);
-    dst[n] = 0;
+    const struct vm *vm;
+    uint32_t pos;               /* in the chunk */
+    uint32_t win_at, win_n;     /* the window's place in the chunk, its size */
+    int bad;
+};
+
+static uint8_t lwin[1024];
+
+/* n bytes at the cursor into dst, or passed over without dst */
+static void lget(struct lcur *c, uint8_t *dst, uint32_t n)
+{
+    const struct vm *vm = c->vm;
+    if (c->bad || vm->lines_len - c->pos < n) {
+        c->bad = 1;
+        return;
+    }
+    if (!dst || vm->lines) {
+        if (dst)
+            memcpy(dst, vm->lines + c->pos, n);
+        c->pos += n;
+        return;
+    }
+    while (n) {
+        if (c->pos < c->win_at || c->pos >= c->win_at + c->win_n) {
+            uint32_t want = vm->lines_len - c->pos;
+            if (want > sizeof(lwin))
+                want = sizeof(lwin);
+            c->win_at = c->pos;
+            c->win_n = vm->host->cart_read(vm->host->ctx,
+                                           vm->lines_at + c->pos, lwin, want);
+            if (c->win_n != want) {
+                c->win_n = 0;
+                c->bad = 1;
+                return;
+            }
+        }
+        uint32_t k = c->win_at + c->win_n - c->pos;
+        if (k > n)
+            k = n;
+        memcpy(dst, lwin + (c->pos - c->win_at), k);
+        dst += k;
+        c->pos += k;
+        n -= k;
+    }
+}
+
+static uint32_t l8(struct lcur *c)
+{
+    uint8_t b[1] = { 0 };
+    lget(c, b, 1);
+    return b[0];
+}
+
+static uint32_t l16(struct lcur *c)
+{
+    uint8_t b[2] = { 0, 0 };
+    lget(c, b, 2);
+    return rd16(b);
+}
+
+/* A name of n bytes at the cursor into dst, cut to fit */
+static void lname(struct lcur *c, char *dst, uint32_t cap, uint32_t n)
+{
+    uint32_t k = n < cap ? n : cap - 1;
+    lget(c, (uint8_t *)dst, k);
+    lget(c, NULL, n - k);
+    dst[c->bad ? 0 : k] = 0;
+}
+
+/* Whether LINE left in the cart file still matches its checksum; the one
+ * in the arena was checked as it loaded */
+static int lines_sound(const struct vm *vm)
+{
+    uint32_t c = 0xffffffffu;
+    for (uint32_t at = 0; at < vm->lines_len; ) {
+        uint32_t n = vm->lines_len - at;
+        if (n > sizeof(lwin))
+            n = sizeof(lwin);
+        if (vm->host->cart_read(vm->host->ctx, vm->lines_at + at, lwin,
+                                n) != n)
+            return 0;
+        c = crc_more(c, lwin, n);
+        at += n;
+    }
+    return (c ^ 0xffffffffu) == vm->lines_crc;
 }
 
 /* Fills w from LINE for err_fn and err_pc; returns 0 when unknown. */
 static int find_where(const struct vm *vm, struct where *w)
 {
-    if (!vm->lines || !vm->err_where)
+    if ((!vm->lines && !vm->lines_at) || !vm->err_where)
         return 0;
-    struct cur c = { vm->lines, vm->lines + vm->lines_len, 0 };
-    const uint8_t *files[64];
-    uint32_t flen[64];
-    uint32_t nfiles = c16(&c), i, n;
+    if (!vm->lines && !lines_sound(vm))
+        return 0;
+    struct lcur c = { vm, 0, 0, 0, 0 };
+    uint32_t files[64], flen[64];
+    uint32_t nfiles = l16(&c), i, n;
     for (i = 0; i < nfiles; i++) {
-        n = c16(&c);
-        const uint8_t *b = take(&c, n);
+        n = l16(&c);
         if (i < 64) {
-            files[i] = b;
+            files[i] = c.pos;
             flen[i] = n;
         }
+        lget(&c, NULL, n);
     }
-    for (i = c16(&c); i > 0; i--)
-        take(&c, c16(&c));
+    for (i = l16(&c); i > 0 && !c.bad; i--)
+        lget(&c, NULL, l16(&c));
     for (uint32_t f = 0; f < vm->nfns && !c.bad; f++) {
-        n = c16(&c);
-        const uint8_t *name = take(&c, n);
-        uint32_t file = c8(&c);
-        uint32_t pairs = c16(&c);
+        n = l16(&c);
         if (f != vm->err_fn) {
-            take(&c, pairs * 4);
+            lget(&c, NULL, n + 1);
+            lget(&c, NULL, l16(&c) * 4);
             continue;
+        }
+        lname(&c, w->fn, sizeof(w->fn), n);
+        uint32_t file = l8(&c);
+        uint32_t pairs = l16(&c);
+        w->line = 0;
+        for (i = 0; i < pairs && !c.bad; i++) {
+            uint32_t pc = l16(&c), line = l16(&c);
+            if (pc <= vm->err_pc)
+                w->line = (int)line;
         }
         if (c.bad)
             return 0;
-        copy_name(w->fn, sizeof(w->fn), name, n);
         w->file[0] = 0;
-        if (file < nfiles && file < 64)
-            copy_name(w->file, sizeof(w->file), files[file], flen[file]);
-        w->line = 0;
-        for (i = 0; i < pairs; i++) {
-            uint32_t pc = c16(&c), line = c16(&c);
-            if (pc <= vm->err_pc)
-                w->line = (int)line;
+        if (file < nfiles && file < 64) {
+            c.pos = files[file];
+            lname(&c, w->file, sizeof(w->file), flen[file]);
         }
         return !c.bad;
     }
@@ -866,6 +1012,8 @@ const char *arcade_error(const struct vm *vm, const char **file, int *line,
     static struct where w;
     if (!vm->err)
         return NULL;
+    if (!file && !line && !fn)
+        return vm->msg;
     if (find_where(vm, &w)) {
         if (file) *file = w.file;
         if (line) *line = w.line;

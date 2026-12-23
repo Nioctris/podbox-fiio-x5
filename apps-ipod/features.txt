@@ -8,6 +8,18 @@
 accessory_supply
 #endif
 
+#if defined(HAVE_CODEC_SUPPLY_LEVEL)
+codec_supply
+#endif
+
+#if defined(HAVE_WM8758)
+codec_reference
+#endif
+
+#if defined(HAVE_CS42L55)
+hp_amp_supply
+#endif
+
 #if defined(HAVE_AGC)
 agc
 #endif
@@ -69,6 +81,14 @@ lcd_invert
 
 #if defined(HAVE_LCD_SLEEP) || defined(FIIO_X5_PODBOX_STUBS)
 lcd_sleep
+#endif
+
+#if defined(HAVE_LCD_SHADOW_GREY)
+lcd_shadow_grey
+#endif
+
+#if defined(HAVE_LCD_COLOUR_MODE)
+lcd_colour_mode
 #endif
 
 #if defined(HAVE_MORSE_INPUT)
@@ -188,7 +208,7 @@ backlight_fade_int
 disk_storage
 #endif
 
-#if (CONFIG_STORAGE & STORAGE_SD)
+#if CONFIG_STORAGE_HAS(SD)
 sd_storage
 #endif
 
@@ -274,4 +294,12 @@ usb_host_audio
 
 #if defined(USB_ENABLE_AUDIO)
 usbdac
+#endif
+
+#if defined(HAVE_HOTSWAP_STORAGE_AS_MAIN)
+card_as_main
+#endif
+
+#if defined(HAVE_BLUETOOTH)
+bluetooth
 #endif

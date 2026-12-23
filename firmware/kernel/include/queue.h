@@ -72,6 +72,7 @@
 #define SYS_USB_DAC_OFF           MAKE_SYS_EVENT(SYS_EVENT_CLS_PLUG, 9)
 #define SYS_ACCESSORY_CONNECTED   MAKE_SYS_EVENT(SYS_EVENT_CLS_PLUG, 10)
 #define SYS_OUTPUT_RESUME         MAKE_SYS_EVENT(SYS_EVENT_CLS_PLUG, 11)
+#define SYS_OUTPUT_CHANGED        MAKE_SYS_EVENT(SYS_EVENT_CLS_PLUG, 12)
 #define SYS_CAR_ADAPTER_RESUME    MAKE_SYS_EVENT(SYS_EVENT_CLS_MISC, 0)
 #define SYS_CALL_INCOMING         MAKE_SYS_EVENT(SYS_EVENT_CLS_MISC, 3)
 #define SYS_CALL_HUNG_UP          MAKE_SYS_EVENT(SYS_EVENT_CLS_MISC, 4)
@@ -142,6 +143,10 @@ extern void queue_wait(struct event_queue *q, struct queue_event *ev);
 extern void queue_wait_w_tmo(struct event_queue *q, struct queue_event *ev,
                              int ticks);
 extern void queue_post(struct event_queue *q, long id, intptr_t data);
+extern bool queue_post_behind(struct event_queue *q, long behind, long id,
+                              intptr_t data);
+extern bool queue_post_unless_last(struct event_queue *q, long id,
+                                   intptr_t data);
 #ifdef HAVE_EXTENDED_MESSAGING_AND_NAME
 extern void queue_enable_queue_send(struct event_queue *q,
                                     struct queue_sender_list *send,

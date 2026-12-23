@@ -90,6 +90,12 @@
 #define MIN_BUFFER_SIZE     (BYTERATE * 3)
 /* 1 seconds of buffer is low data */
 #define LOW_DATA            DATA_LEVEL(4)
+/* After a manual skip, where the wait is heard: the decoder fills faster than
+   it plays, so the rest of LOW_DATA follows while it does */
+#define QUICK_START_DATA    DATA_LEVEL(2)
+/* A station tuned in: a quarter of a second, the rest following while it
+   plays, with the codec's priority raised as a fill that low raises it */
+#define TUNE_START_DATA     DATA_LEVEL(1)
 
 /* Describes each audio packet - keep it small since there are many of them */
 struct chunkdesc
@@ -116,6 +122,8 @@ static unsigned int position_key = 1;
 static unsigned int pcmbuf_sampr = 0;
 
 static size_t chunk_ridx;
+/* pcmbuf_chunks_played(), counted by the PCM interrupt */
+static volatile unsigned int chunks_played;
 static size_t chunk_widx;
 
 static size_t pcmbuf_bytes_waiting;
@@ -125,6 +133,10 @@ static size_t chunk_transidx;
 static size_t pcmbuf_watermark = 0;
 
 static bool low_latency_mode = false;
+/* A manual skip's track starts at QUICK_START_DATA rather than LOW_DATA,
+   and a tuned station's at TUNE_START_DATA */
+static bool quick_start = false;
+static bool tune_start = false;
 
 static bool pcmbuf_sync_position = false;
 
@@ -199,6 +211,7 @@ extern void audio_pcmbuf_position_callback(unsigned long elapsed,
 extern void audio_pcmbuf_track_change(bool pcmbuf);
 extern bool audio_pcmbuf_may_play(void);
 extern void audio_pcmbuf_sync_position(void);
+extern void audio_pcmbuf_data_written(void);
 
 
 /** Index arithmetic and fill state **/
@@ -495,11 +508,25 @@ void * pcmbuf_request_buffer(int *count)
     }
     else    /* !playing */
     {
+        /* Low latency keeps its quarter second while paused too -- after a
+           pause's fade, which stops the channel, or while playback may not
+           start -- so a change made then is heard as soon as it plays. */
+        if (low_latency_mode && remaining > DATA_LEVEL(1)
+            && (fade_out_complete || !audio_pcmbuf_may_play()))
+            return NULL;
+
         /* Boost CPU for pre-buffer */
         trigger_cpu_boost();
 
+        /* After a manual skip the silence lasts until this fill is done:
+           the codec takes the CPU from the screen meanwhile */
+        if (quick_start)
+            boost_codec_thread(0);
+
         /* If pre-buffered to the watermark, start playback */
-        if (!pcmbuf_data_critical())
+        if (pcmbuf_unplayed_bytes() >=
+            (tune_start ? TUNE_START_DATA :
+             quick_start ? QUICK_START_DATA : LOW_DATA))
             start_audio_playback();
     }
 
@@ -540,6 +567,7 @@ void pcmbuf_write_complete(int count, unsigned long elapsed, off_t offset)
 
     /* Revert to position updates by PCM */
     pcmbuf_sync_position = false;
+    audio_pcmbuf_data_written();
 }
 
 
@@ -768,6 +796,7 @@ void pcmbuf_start_track_change(enum pcm_track_change_type type)
         /* Discard old data; caller needs no transition notification */
         logf("manual track change");
         pcmbuf_play_stop();
+        quick_start = true;
     }
 }
 
@@ -809,6 +838,7 @@ static void pcmbuf_pcm_callback(const void **start, size_t *size)
     /*- Process the new one -*/
     if (index != chunk_widx && !fade_out_complete)
     {
+        chunks_played++;
         current_desc = desc = index_chunkdesc(index);
 
         *start = index_buffer(index);
@@ -846,12 +876,18 @@ void pcmbuf_play_start(void)
             .sampr_changed = pcmbuf_sampr_callback,
         };
         mixer_channel_play_data(PCM_MIXER_CHAN_PLAYBACK, &cbs, NULL, 0);
+        quick_start = tune_start = false;
 #if defined(HAVE_CS42L55)
         /* Power up codec DAC after I2S/MCLK is running —
          * CS42L55 needs MCLK to properly exit PDN_CODEC */
         audiohw_idle_powerup();
 #endif
     }
+}
+
+void pcmbuf_quick_start(void)
+{
+    quick_start = tune_start = true;
 }
 
 /* Stop channel, empty and reset buffer */
@@ -1303,6 +1339,11 @@ size_t pcmbuf_get_bufsize(void)
     return pcmbuf_size;
 }
 
+unsigned int pcmbuf_chunks_played(void)
+{
+    return chunks_played;
+}
+
 /* Number of committed descriptors */
 int pcmbuf_used_descs(void)
 {
@@ -1375,8 +1416,8 @@ unsigned int pcmbuf_peek_lead_ms(size_t index)
     /* pcmbuf_peek_valid(), not index_committed(): a cursor that has caught up
      * sits *on* chunk_widx, which is not committed data but is the position
      * furthest ahead a reader can legitimately hold -- and is where a reader
-     * keeping up with the codec spends nearly all its time. Testing
-     * committedness here answered zero for the steady state. */
+     * keeping up with the codec spends nearly all its time, so a test of
+     * committedness would answer zero for the steady state. */
     if (!pcmbuf_peek_valid(index))
         return 0;
 

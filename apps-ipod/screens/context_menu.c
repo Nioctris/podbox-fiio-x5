@@ -34,6 +34,7 @@
  *     rows in slots of its own
  *   - context_menu_show(), which runs the browser's and Now Playing's
  ****************************************************************************/
+#include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -62,6 +63,7 @@
 #include "settings/settings.h"
 #include "settings/settings_list.h"
 #include "widgets/rating_dialog.h"
+#include "widgets/choice_card.h"
 #include "playlist/viewer.h"
 #include "speech/talk.h"
 #include "context_menu.h"
@@ -80,6 +82,7 @@
 #include "widgets/yesno.h"
 #include "system/bg_task.h"         /* tagcache_task: Update after a delete */
 #include "screens/settings/exported_settings.h"
+#include "screens/settings/sound_profiles.h"
 #include "draw/icon_bitmaps.h"
 #include "playlist/save_screen.h"
 #include "playlist/catalog.h"
@@ -88,12 +91,14 @@
 #include "metadata/book_resume.h"
 #include "metadata/book_marks.h"
 #include "audio/spoken_speed.h"    /* spoken_speed_playing */
+#include "widgets/option_select.h" /* option_screen, a hotkey's speed */
 #include "audio/playback.h"        /* audio_pause_at_chapter_end */
 #include "screens/browse/listen_progress.h"
 #include "database/tagcache.h"
 #include "database/db_spoken.h"
 #include "database/db_featured.h"  /* DB_FEATURED_MAX_GUESTS */
 #include "database/db_names.h"
+#include "screens/browse/featured_artists.h"
 #include "widgets/list.h"          /* simplelist */
 #include "metadata/cuesheet.h"
 #include "skin/statusbar_skinned.h"
@@ -110,6 +115,7 @@
 #include "storage.h"
 #include "string-extra.h"
 #include "dir.h"
+#include "playlist/stations.h"
 
 static int context_menu_result = ONPLAY_OK;
 
@@ -890,7 +896,7 @@ static int sound_album_run(void)
 
 /* Trap: ATTR_DIRECTORY does not mean "a folder on disk". The database browser
  * sets it on every row that is not a track -- artist, album and genre alike
- * (browser_db.c:4909) -- and under CONTEXT_ID3DB the path beside it is that
+ * -- and under CONTEXT_ID3DB the path beside it is that
  * row's display name with a slash put in front, which opendir() cannot open.
  * So the two contexts are told apart and read their tracks differently,
  * rather than one path being made to serve both. */
@@ -917,8 +923,21 @@ static int sound_album_callback(int action,
 MENUITEM_FUNCTION(sound_album_item, MENU_FUNC_CHECK_RETVAL,
                   ID2P(LANG_SOUND_ALBUM),
                   sound_album_run, sound_album_callback, Icon_Audio);
+/* In a list's menu too, while there is music playing or paused */
+static int current_playlist_callback(int action,
+                                     const struct menu_item_ex *this_item,
+                                     struct gui_synclist *this_list)
+{
+    (void)this_item;
+    (void)this_list;
+    if (action == ACTION_REQUEST_MENUITEM
+        && !(audio_status() & AUDIO_STATUS_PLAY))
+        return ACTION_EXIT_MENUITEM;
+    return action;
+}
+
 MAKE_ONPLAYMENU( wps_playlist_menu, ID2P(LANG_CURRENT_PLAYLIST),
-                 NULL, Icon_Playlist,
+                 current_playlist_callback, Icon_Playlist,
                  &wps_view_cur_playlist_item, &playlist_save_item,
                  &search_playlist_item, &reshuffle_item, &playing_time_item
                );
@@ -927,6 +946,8 @@ MAKE_ONPLAYMENU( wps_playlist_menu, ID2P(LANG_CURRENT_PLAYLIST),
 #define PL_NONE    0x00
 #define PL_QUEUE   0x01
 #define PL_REPLACE 0x02
+/* starts its own selection at once, whatever Keep Current Track says */
+#define PL_START_NEW 0x04
 struct add_to_pl_param
 {
     int8_t position;
@@ -945,6 +966,8 @@ static struct add_to_pl_param addtopl_queue_last       = {PLAYLIST_INSERT_LAST, 
 
 static struct add_to_pl_param addtopl_replace          = {PLAYLIST_INSERT, PL_REPLACE};
 static struct add_to_pl_param addtopl_replace_shuffled = {PLAYLIST_INSERT_LAST_SHUFFLED, PL_REPLACE};
+static struct add_to_pl_param addtopl_shuffle_songs =
+    {PLAYLIST_INSERT_LAST_SHUFFLED, PL_REPLACE | PL_START_NEW};
 
 static void op_playlist_insert_selected(int position, bool queue)
 {
@@ -996,7 +1019,8 @@ static int add_to_playlist(void* arg)
 
     splash(0, ID2P(LANG_WAIT));
 
-    if (new_playlist && global_settings.keep_current_track_on_replace_playlist)
+    if (new_playlist && !(param->flags & PL_START_NEW)
+        && global_settings.keep_current_track_on_replace_playlist)
     {
         if (audio_status() & AUDIO_STATUS_PLAY)
         {
@@ -1038,7 +1062,7 @@ static int add_to_playlist(void* arg)
         /* nothing is currently playing so begin playing what we just
            inserted; a book plays in order whatever Shuffle says */
         if (global_settings.playlist_shuffle && !ctx_in_order)
-            playlist_shuffle(current_tick, -1);
+            playlist_shuffle(0, -1);
         playlist_start(0, 0, 0);
         context_menu_result = ONPLAY_START_PLAY;
     }
@@ -1251,7 +1275,9 @@ int context_menu_show_playlist(const char* path, int attr, void (*playlist_inser
     ctx_go_to = false;
     push_current_activity(ACTIVITY_CONTEXTMENU);
     hiding_begin();
-    do_menu(&browser_playlist_menu, NULL, NULL, false);
+    if (do_menu(&browser_playlist_menu, NULL, NULL, false)
+        == MENU_ATTACHED_USB)
+        context_menu_result = ONPLAY_MAINMENU;
     hiding_end();
     if (get_current_activity() == ACTIVITY_CONTEXTMENU)
         pop_current_activity();
@@ -1398,12 +1424,22 @@ static int clipboard_paste_many(void)
                         O_WRONLY | O_CREAT | O_TRUNC, 0666);
         if (rest >= 0)
         {
-            while (read_line(fd, name, sizeof(name)) > 0)
-                if (i++ >= done && name[0])
-                    fdprintf(rest, "%s\n", name);
-            close(rest);
-            remove(CLIPBOARD_LIST);
-            rename(CLIPBOARD_LIST ".tmp", CLIPBOARD_LIST);
+            /* A short write keeps the whole list rather than part of it */
+            bool ok = true;
+
+            while (ok && read_line(fd, name, sizeof(name)) > 0)
+                if (i++ >= done && name[0]
+                    && fdprintf(rest, "%s\n", name) != (int)strlen(name) + 1)
+                    ok = false;
+            if (close(rest) < 0)
+                ok = false;
+            if (ok)
+            {
+                remove(CLIPBOARD_LIST);
+                rename(CLIPBOARD_LIST ".tmp", CLIPBOARD_LIST);
+            }
+            else
+                remove(CLIPBOARD_LIST ".tmp");
         }
         if (fd >= 0)
             close(fd);
@@ -1600,7 +1636,7 @@ static void show_result(int rc, int lang_what)
     if (rc < FORC_SUCCESS) {
         splash_failed(lang_what, rc);
     } else if (rc == FORC_CANCELLED) {
-        /* splash_cancelled(); kbd_input() splashes it */
+        /* splash_cancelled(); dialog_input() splashes it */
     } else if (rc == FORC_SUCCESS) {
         context_menu_result = ONPLAY_RELOAD_DIR;
     }
@@ -1760,48 +1796,137 @@ static int go_to_album(void)
     return 0;
 }
 
-/* The artists of a split album artist (db_names.h), for Go to Artist to ask
- * which */
+/* Go to Artist's rows: the album artist, or the artists of a split one
+ * (db_names.h), then the guests the track credits (db_featured.h) */
 static int split_parts[DB_FEATURED_MAX_GUESTS];
+static int picker_artists;
+static char solo_name[MAX_PATH];
+static int guest_rows[DB_FEATURED_MAX_GUESTS];
 
-static const char *split_part_name(int selected_item, void *data,
+/* The album's artist 'i': a split one's part, or the solo string */
+static const char *album_artist_row(int i, int split_ct)
+{
+    return split_ct ? db_names_name(split_parts[i]) : solo_name;
+}
+
+static const char *artist_row_name(int selected_item, void *data,
                                    char *buffer, size_t buffer_len)
 {
-    (void)data;
-    strmemccpy(buffer, db_names_name(split_parts[selected_item]), buffer_len);
+    int split_ct = (intptr_t)data;
+
+    /* A guest's name is read from the table, which a rebuild rewrites */
+    if (selected_item >= picker_artists)
+        snprintf(buffer, buffer_len, str(LANG_GO_TO_FEATURED_GUEST),
+                 db_featured_active() ? db_featured_name(
+                     guest_rows[selected_item - picker_artists]) : "");
+    else
+        strmemccpy(buffer, album_artist_row(selected_item, split_ct),
+                   buffer_len);
     return buffer;
 }
 
-bool context_menu_pick_artist(long *seek)
+/* Drops the guests already listed as one of the album's artists */
+static int drop_listed_guests(int split_ct, int guest_ct)
+{
+    int kept = 0;
+
+    for (int g = 0; g < guest_ct; g++)
+    {
+        const char *name = db_featured_name(guest_rows[g]);
+        bool listed = false;
+
+        for (int i = 0; i < picker_artists && !listed; i++)
+        {
+            const char *a = album_artist_row(i, split_ct);
+            listed = db_featured_name_eq(a, (int)strlen(a), name,
+                                          (int)strlen(name));
+        }
+        if (!listed)
+            guest_rows[kept++] = guest_rows[g];
+    }
+    return kept;
+}
+
+/* context_menu_pick_artist(), offering 'guest_ct' guests from guest_rows[]
+ * after the album's artists. A guest chosen comes back in *guest, a table
+ * index, with *seek untouched; otherwise *guest is -1. */
+static bool pick_artist(long *seek, int guest_ct, int *guest, bool *to_root)
 {
     struct simplelist_info info;
+    struct tagcache_marks before, after;
     int check[DB_FEATURED_MAX_GUESTS];
+    bool names;
     int n, pick = 0;
 
-    if (!db_names_ensure())
-        return true;
-    n = db_names_joint_parts(*seek, split_parts, ARRAYLEN(split_parts));
+    *to_root = false;
+    *guest = -1;
+    names = db_names_ensure();
+    n = names ? db_names_joint_parts(*seek, split_parts,
+                                     ARRAYLEN(split_parts)) : 0;
+    picker_artists = n > 0 ? n : 1;
+    if (guest_ct > 0)
+    {
+        if (n == 0 && !tagcache_seek_string(tag_albumartist, *seek, solo_name,
+                                            sizeof(solo_name)))
+            solo_name[0] = '\0';
+        guest_ct = drop_listed_guests(n, guest_ct);
+    }
+
+    if (picker_artists + guest_ct > 1)
+    {
+        simplelist_info_init(&info, str(LANG_GO_TO_WHICH_ARTIST),
+                             picker_artists + guest_ct, (void *)(intptr_t)n);
+        info.get_name = artist_row_name;
+        tagcache_get_marks(&before);
+        *to_root = simplelist_show_list(&info);
+        if (*to_root || info.selection < 0)
+            return false;
+        pick = info.selection;
+        if (pick >= picker_artists)
+        {
+            /* A database change while the list is up rebuilds the table and
+             * renumbers the guests, so the row chosen may name another */
+            tagcache_get_marks(&after);
+            if (!db_featured_active() || after.commitid != before.commitid
+                || after.generation != before.generation)
+                return false;
+            *guest = guest_rows[pick - picker_artists];
+            return true;
+        }
+        if (n > 0 && (db_names_joint_parts(*seek, check, ARRAYLEN(check)) != n
+                      || check[pick] != split_parts[pick]))
+            return false;
+    }
+
     if (n == 0)
     {
         /* A solo string brings its artist's joint albums too */
-        *seek = db_names_browse_seek(*seek);
+        if (names)
+            *seek = db_names_browse_seek(*seek);
         return true;
-    }
-    if (n > 1)
-    {
-        simplelist_info_init(&info, str(LANG_GO_TO_WHICH_ARTIST), n, NULL);
-        info.get_name = split_part_name;
-        if (simplelist_show_list(&info) || info.selection < 0)
-            return false;
-        pick = info.selection;
-        /* The table is rebuilt by a database change, which may come while
-         * the list is up, and renumbers the artists */
-        if (db_names_joint_parts(*seek, check, ARRAYLEN(check)) != n
-            || check[pick] != split_parts[pick])
-            return false;
     }
     *seek = db_names_handle(split_parts[pick]);
     return true;
+}
+
+bool context_menu_pick_artist(long *seek, bool *to_root)
+{
+    int guest;
+
+    return pick_artist(seek, 0, &guest, to_root);
+}
+
+/* The selected track's guests into guest_rows[]. Read only: a table the
+ * library has outgrown waits for its background rebuild, as a build here
+ * would run on the UI thread, and the track then offers no guests. */
+static int selected_track_guests(void)
+{
+    long idx = selected_track_idx();
+
+    if (!global_settings.featured_artists || idx < 0
+        || !db_featured_active())
+        return 0;
+    return db_featured_track_guests(idx, guest_rows, ARRAYLEN(guest_rows));
 }
 
 static int go_to_artist(void)
@@ -1809,12 +1934,32 @@ static int go_to_artist(void)
     struct tagcache_album album;
     char name[MAX_PATH];
     long seek;
+    bool to_root;
+    int guest;
 
     if (!selected_track_album(&album))
         return 0;
     seek = album.artist_seek;
-    if (!context_menu_pick_artist(&seek))
+    if (!pick_artist(&seek, selected_track_guests(), &guest, &to_root))
+    {
+        if (to_root)
+            context_menu_result = ONPLAY_MAINMENU;
         return 0;
+    }
+
+    if (guest >= 0)
+    {
+        /* Most guests have no albums of their own: their tracks instead */
+        seek = db_featured_artist_seek(guest);
+        if (seek != -1)
+            browser_db_enter_artist_albums_on_next_load(
+                seek, db_featured_name(guest));
+        else
+            featured_artists_arm_instead(db_featured_name(guest));
+        context_menu_result = ONPLAY_GO_TO_LIBRARY;
+        return 0;
+    }
+
     if (!tagcache_seek_string(tag_albumartist, seek, name, sizeof(name)))
         name[0] = '\0';
 
@@ -2107,11 +2252,14 @@ static int episode_mark_callback(int action,
     episode = browser_db_episode_state(c, c->selected_item) >= 0;
     if (this_item == &episode_mark_item)
         return episode ? action : ACTION_EXIT_MENUITEM;
-    /* Only in a show's own list, newest first: the state lists run by when
-     * each was heard, across shows */
+    /* Only in a show's own list, with an episode on its older side: the
+     * state lists run by when each was heard, across shows */
     if (this_item == &episode_older_item)
-        return episode && browser_db_counts_down(c)
-               && c->selected_item + 1 < c->filesindir
+        return episode
+               && ((browser_db_counts_down(c)
+                    && c->selected_item + 1 < c->filesindir)
+                   || (browser_db_oldest_first(c)
+                       && c->selected_item > c->special_entry_count))
                ? action : ACTION_EXIT_MENUITEM;
     return !episode && browser_db_list_spoken_kind(c) == 2
            && browser_db_get_book_album(c, c->selected_item, &album_seek,
@@ -2351,9 +2499,11 @@ static int listen_progress_callback(int action,
 static bool context_menu_add_to_shortcuts(void)
 {
     /* A directory shortcut browses into it; a file shortcut runs the file
-     * (SHORTCUT_FILE sets BROWSE_RUNFILE), rather than just opening its folder. */
-    shortcuts_add((selected_file.attr & ATTR_DIRECTORY) ? SHORTCUT_BROWSER
-                                                        : SHORTCUT_FILE,
+     * (SHORTCUT_FILE sets BROWSE_RUNFILE), rather than just opening its folder.
+     * A file of no known type has nothing to run it, so it browses to it. */
+    bool browse = (selected_file.attr & ATTR_DIRECTORY) ||
+                  !filetype_supported(selected_file.attr);
+    shortcuts_add(browse ? SHORTCUT_BROWSER : SHORTCUT_FILE,
                   selected_file.path);
     return false;
 }
@@ -2595,6 +2745,78 @@ MENUITEM_FUNCTION(view_playlist_item, 0, ID2P(LANG_VIEW),
                   view_playlist,
                   context_menu_callback, Icon_NOICON);
 
+/* A playlist in the catalogue as a radio station: added, or taken off the
+ * band, as a decade's hold menu does it. The station is named by the file,
+ * so playlists elsewhere are not offered. */
+static int station_on;
+
+static const char *station_file(void)
+{
+    const char *name;
+
+    path_basename(selected_file.path, &name);
+    return name;
+}
+
+static int playlist_station_run(void)
+{
+    const char *file = station_file();
+    int add;
+
+    stations_load();
+    station_on = stations_find_playlist(file);
+    if (station_on >= 0)
+    {
+        if (yesno_pop(str(LANG_REMOVE_STATION)))
+            stations_remove(station_on);
+        return 0;
+    }
+    add = stations_addable_find(STATION_PLAYLIST, stations_playlist_id(file));
+    if (add == -2)
+        splash(HZ, ID2P(LANG_STATIONS_FULL));
+    else if (add < 0 || !stations_add(add))
+        splash(HZ, ID2P(LANG_FAILED));
+    return 0;
+}
+
+static char *playlist_station_name(int selected_item, void *data,
+                                   char *buffer, size_t buffer_len)
+{
+    (void)selected_item;
+    (void)data;
+    (void)buffer;
+    (void)buffer_len;
+    return (char *)str(station_on >= 0 ? LANG_REMOVE_AS_STATION
+                                       : LANG_ADD_AS_STATION);
+}
+
+static int playlist_station_callback(int action,
+                                     const struct menu_item_ex *this_item,
+                                     struct gui_synclist *this_list)
+{
+    static char dir[MAX_PATH];         /* off the main stack */
+    const char *in;
+    size_t len;
+
+    (void)this_item;
+    (void)this_list;
+    if (action != ACTION_REQUEST_MENUITEM)
+        return action;
+    if ((selected_file.attr & FILE_ATTR_MASK) != FILE_ATTR_M3U
+        || selected_file.context != CONTEXT_TREE || !stations_offered())
+        return ACTION_EXIT_MENUITEM;
+    catalog_get_directory(dir, sizeof(dir));
+    len = path_dirname(selected_file.path, &in);
+    if (len != strlen(dir) || strncasecmp(in, dir, len))
+        return ACTION_EXIT_MENUITEM;
+    station_on = stations_find_playlist(station_file());
+    return action;
+}
+
+MENUITEM_FUNCTION_DYNTEXT(playlist_station_item, 0, playlist_station_run,
+                          playlist_station_name, NULL, NULL,
+                          playlist_station_callback, Icon_NOICON);
+
 /* Select...: the browser turns the list into a selecting one, starting from
  * the row the menu was opened on */
 static int start_select(void)
@@ -2706,10 +2928,12 @@ MAKE_ONPLAYMENU_TITLED( browser_context_menu,
            &book_marks_item,
            &listen_book_item,
            &view_playlist_item,
+           &playlist_station_item,
            &replace_pl_item, &replace_shuf_pl_item,
            &i_pl_item, &i_first_pl_item, &i_last_pl_item,
            &select_item,
            &cat_playlist_menu,
+           &wps_playlist_menu,
            &sound_mix_item, &winddown_item,
            &rating_item, &album_rating_item,
            &go_to_album_item, &go_to_artist_item,
@@ -2863,8 +3087,8 @@ static int hotkey_add_to_playlist(void)
     hiding_end();
     if (get_current_activity() == ACTIVITY_CONTEXTMENU)
         pop_current_activity();
-    return ret == GO_TO_ROOT || ret == GO_TO_MAINMENU ? ONPLAY_MAINMENU
-                                                      : ONPLAY_RELOAD_DIR;
+    return ret == GO_TO_ROOT || ret == GO_TO_MAINMENU
+           || ret == MENU_ATTACHED_USB ? ONPLAY_MAINMENU : ONPLAY_RELOAD_DIR;
 }
 
 static int hotkey_main_menu(void)
@@ -2898,6 +3122,16 @@ static int hotkey_album_covers(void)
 static int hotkey_theme_options(void)
 {
     if (theme_options_from_wps() == MENU_ATTACHED_USB)
+        return ONPLAY_MAINMENU;
+    return ONPLAY_OK;
+}
+
+/* Spoken Word Speed's choice, for a button: offered whatever plays, as a
+ * change made during music applies from the next spoken track */
+static int hotkey_spoken_speed(void)
+{
+    if (option_screen(find_setting(&global_settings.spoken_speed), NULL,
+                      false, ID2P(LANG_SPOKEN_WORD_SPEED)))
         return ONPLAY_MAINMENU;
     return ONPLAY_OK;
 }
@@ -3062,6 +3296,25 @@ static const struct hotkey_assignment hotkey_items[] = {
       .return_code = ONPLAY_FUNC_RETURN,
       .flags = HOTKEY_FLAG_WPS | HOTKEY_FLAG_NOSBS,
       .icon = Icon_NOICON },
+    { .action = HOTKEY_SPOKEN_SPEED,
+      .lang_id = LANG_SPOKEN_WORD_SPEED,
+      .func = HOTKEY_FUNC(hotkey_spoken_speed, NULL),
+      .return_code = ONPLAY_FUNC_RETURN,
+      .flags = HOTKEY_FLAG_WPS,
+      .icon = Icon_NOICON },
+    /* Named here for the pickers; Now Playing runs it, as it stays there */
+    { .action = HOTKEY_SCRUB,
+      .lang_id = LANG_HOTKEY_SCRUB,
+      .func = HOTKEY_FUNC(NULL, NULL),
+      .return_code = ONPLAY_OK,
+      .flags = HOTKEY_FLAG_WPS,
+      .icon = Icon_NOICON },
+    { .action = HOTKEY_NEXT_SOUND_PROFILE,
+      .lang_id = LANG_SOUND_PROFILE_NEXT,
+      .func = HOTKEY_FUNC(sound_profile_next, NULL),
+      .return_code = ONPLAY_OK,
+      .flags = HOTKEY_FLAG_WPS,
+      .icon = Icon_NOICON },
     { .action = HOTKEY_CONTEXT_MENU,
       .lang_id = LANG_ONPLAY_MENU_TITLE,
       .func = HOTKEY_FUNC(hotkey_execute_menu, NULL),
@@ -3133,11 +3386,16 @@ static enum themable_icons hotkey_get_icon(int selected_item, void *data)
     return hk_menu[selected_item]->icon;
 }
 
-static enum list_row_kind hotkey_option_kind(int selected_item, void *data)
+static const char *hotkey_choice_name(int item, void *data, char *buf,
+                                      int len)
 {
-    (void)selected_item;
-    (void)data;
-    return LIST_ROW_OPTION;
+    return P2STR((const unsigned char *)
+                 hotkey_get_name(item, data, buf, len));
+}
+
+static void hotkey_choice_speak(int item, void *data)
+{
+    hotkey_get_talk(item, data);
 }
 
 /* hotkey_run_menu(), with the title and whether Off is offered set apart */
@@ -3164,6 +3422,9 @@ static int hotkey_list(intptr_t flag, bool execute, int current_action,
         if (hotkey_items[i].action == HOTKEY_NOTES
             && !global_settings.liner_notes && current_action != HOTKEY_NOTES)
             continue;
+        /* A button's action only: from a menu there is no screen to scrub */
+        if (hotkey_items[i].action == HOTKEY_SCRUB && execute)
+            continue;
         if ((hotkey_items[i].flags & flag) == flag)
         {
             /* the menu cannot offer itself as one of its own entries */
@@ -3176,37 +3437,32 @@ static int hotkey_list(intptr_t flag, bool execute, int current_action,
         }
     }
 
+    /* Choosing the button's action looks as every setting's choice does */
+    if (!execute)
+    {
+        static const struct choice_card_ops ops = {
+            .name  = hotkey_choice_name,
+            .speak = hotkey_choice_speak,
+        };
+        int chosen = choice_card_run(title, count, selected,
+                                     global_settings.list_wraparound, false,
+                                     &ops, (void *)hk_menu);
+
+        return chosen >= 0 ? hk_menu[chosen]->action : -1;
+    }
+
     simplelist_info_init(&info, title, count, (void*)&hk_menu);
     info.get_name = hotkey_get_name;
     info.get_talk = hotkey_get_talk;
     info.selection = selected;
-    /* Choosing the setting's value looks as every setting's picker does */
-    if (execute)
-        info.get_icon = hotkey_get_icon;
-    else
-    {
-        info.get_kind = hotkey_option_kind;
-        info.title_icon = Icon_Questionmark;
-        push_current_activity(ACTIVITY_OPTIONSELECT);
-    }
+    info.get_icon = hotkey_get_icon;
     bool to_root = simplelist_show_list(&info);
-    if (!execute)
-        pop_current_activity();
 
-    if (execute)
-    {
-        if (to_root)
-            return ONPLAY_MAINMENU;
-        if (info.selection < 0) /* canceled */
-            return ONPLAY_RELOAD_DIR;
-        return execute_hotkey(hk_menu[info.selection]->action);
-    }
-    else
-    {
-        if (info.selection < 0) /* canceled */
-            return -1;
-        return hk_menu[info.selection]->action;
-    }
+    if (to_root)
+        return ONPLAY_MAINMENU;
+    if (info.selection < 0) /* canceled */
+        return ONPLAY_RELOAD_DIR;
+    return execute_hotkey(hk_menu[info.selection]->action);
 }
 
 int hotkey_run_menu(intptr_t flag, bool execute, int current_action)
@@ -3455,119 +3711,132 @@ MAKE_ONPLAYMENU_TITLED( item_menu,
 
 /* ---- rows hidden from each kind of menu ----------------------------------
  *
- * A row is named by its label, so the same row can be hidden from an album's
- * menu and left on a track's, and a screen's own rows can be hidden as the
- * browser's are. What cannot be hidden is what keeps a menu from emptying:
- * the Info row and the rows that play. Each kind's rows are listed in the
- * order its editor shows them; a row's place in its list is its bit in
- * global_settings.context_hidden[], which is saved by name. The rows in
- * hidden_by_default[] start hidden. */
+ * Each kind is a layout (settings/menu_layout.c), hide only. A row is named by
+ * its key, so the same row can be hidden from an album's menu and left on a
+ * track's, and a screen's own rows can be hidden as the browser's are. What
+ * cannot be hidden is what keeps a menu from emptying -- the Info row and the
+ * rows that play -- so those are not listed. Each kind's rows are in the order
+ * its editor shows them. A row is found in the menu by its label. */
 
-static const short now_playing_rows[] = {
-    LANG_SHUFFLE, LANG_REPEAT, LANG_MENU_SET_RATING, LANG_GO_TO_ALBUM,
-    LANG_GO_TO_ARTIST, LANG_GO_TO_PODCAST, LANG_GO_TO_AUDIOBOOK,
-    LANG_GO_TO_AUTHOR, LANG_LYRICS, LANG_NOTES_LINER_NOTES,
-    LANG_NOTES_BIOGRAPHY, LANG_SLEEP_TIMER, LANG_SOUND_MIX,
-    LANG_CURRENT_PLAYLIST, LANG_ADD_TO_PL, LANG_THEME_OPTIONS,
-    LANG_SHOW_IN_FILES,
-    LANG_VIEW_ALBUMART, LANG_WINDDOWN, LANG_BOOKMARK_MENU, LANG_BROWSE_CUESHEET,
-    LANG_BROWSE_CHAPTERS, LANG_EQUALIZER, LANG_SOUND_SETTINGS, LANG_PLAYBACK,
-    LANG_DELETE,
+#define ROW(key, lang) { LAYOUT_KEY(key), lang, 0 }
+
+static const struct layout_row now_playing_rows[] = {
+    ROW("shuffle", LANG_SHUFFLE), ROW("repeat", LANG_REPEAT),
+    ROW("rating", LANG_MENU_SET_RATING), ROW("gotoalbum", LANG_GO_TO_ALBUM),
+    ROW("gotoartist", LANG_GO_TO_ARTIST),
+    ROW("gotopodcast", LANG_GO_TO_PODCAST),
+    ROW("gotobook", LANG_GO_TO_AUDIOBOOK), ROW("gotoauthor", LANG_GO_TO_AUTHOR),
+    ROW("lyrics", LANG_LYRICS), ROW("linernotes", LANG_NOTES_LINER_NOTES),
+    ROW("biography", LANG_NOTES_BIOGRAPHY), ROW("sleeptimer", LANG_SLEEP_TIMER),
+    ROW("soundmix", LANG_SOUND_MIX), ROW("curplaylist", LANG_CURRENT_PLAYLIST),
+    ROW("addtolist", LANG_ADD_TO_PL),
+    /* Shown only while the theme has options that change without a reload */
+    { LAYOUT_KEY("themeoptions"), LANG_THEME_OPTIONS, LAYOUT_OFF },
+    ROW("showinfiles", LANG_SHOW_IN_FILES), ROW("viewart", LANG_VIEW_ALBUMART),
+    ROW("winddown", LANG_WINDDOWN), ROW("bookmarks", LANG_BOOKMARK_MENU),
+    ROW("cuesheet", LANG_BROWSE_CUESHEET), ROW("chapters", LANG_BROWSE_CHAPTERS),
+    ROW("equalizer", LANG_EQUALIZER), ROW("sound", LANG_SOUND_SETTINGS),
+    ROW("playback", LANG_PLAYBACK), ROW("delete", LANG_DELETE),
 };
-static const short track_rows[] = {
-    LANG_ADD_TO_PL, LANG_SOUND_MIX, LANG_WINDDOWN, LANG_MENU_SET_RATING,
-    LANG_GO_TO_ALBUM, LANG_GO_TO_ARTIST, LANG_GO_TO_PODCAST,
-    LANG_GO_TO_AUDIOBOOK, LANG_GO_TO_AUTHOR, LANG_PASTE, LANG_QUEUE_MENU,
-    LANG_SHOW_IN_FILES, LANG_ADD_TO_FAVES, LANG_RENAME, LANG_CUT, LANG_COPY,
-    LANG_DELETE, LANG_CREATE_DIR, LANG_SELECT_MANY,
+static const struct layout_row track_rows[] = {
+    ROW("addtolist", LANG_ADD_TO_PL), ROW("curplaylist", LANG_CURRENT_PLAYLIST),
+    ROW("soundmix", LANG_SOUND_MIX), ROW("winddown", LANG_WINDDOWN),
+    ROW("rating", LANG_MENU_SET_RATING), ROW("gotoalbum", LANG_GO_TO_ALBUM),
+    ROW("gotoartist", LANG_GO_TO_ARTIST),
+    ROW("gotopodcast", LANG_GO_TO_PODCAST),
+    ROW("gotobook", LANG_GO_TO_AUDIOBOOK), ROW("gotoauthor", LANG_GO_TO_AUTHOR),
+    ROW("paste", LANG_PASTE), ROW("queue", LANG_QUEUE_MENU),
+    ROW("showinfiles", LANG_SHOW_IN_FILES), ROW("shortcut", LANG_ADD_TO_FAVES),
+    ROW("rename", LANG_RENAME), ROW("cut", LANG_CUT), ROW("copy", LANG_COPY),
+    ROW("delete", LANG_DELETE), ROW("newfolder", LANG_CREATE_DIR),
+    ROW("selectmany", LANG_SELECT_MANY),
 };
-static const short album_rows[] = {
-    LANG_ADD_TO_PL, LANG_SOUND_MIX, LANG_MENU_SET_ALBUM_RATING,
-    LANG_GO_TO_ARTIST, LANG_NOTES_LINER_NOTES, LANG_NOTES_BIOGRAPHY,
-    LANG_NOTES_MENTIONS, LANG_ADD_SHUFFLED, LANG_PLAY_LAST_SHUFFLED,
-    LANG_QUEUE_MENU, LANG_SOUND_ALBUM, LANG_LISTEN_PROGRESS,
-    LANG_SHOW_IN_FILES,
+static const struct layout_row album_rows[] = {
+    ROW("addtolist", LANG_ADD_TO_PL), ROW("curplaylist", LANG_CURRENT_PLAYLIST),
+    ROW("soundmix", LANG_SOUND_MIX), ROW("rating", LANG_MENU_SET_ALBUM_RATING),
+    ROW("gotoartist", LANG_GO_TO_ARTIST),
+    ROW("linernotes", LANG_NOTES_LINER_NOTES),
+    ROW("biography", LANG_NOTES_BIOGRAPHY), ROW("mentions", LANG_NOTES_MENTIONS),
+    ROW("addshuffled", LANG_ADD_SHUFFLED),
+    ROW("lastshuffled", LANG_PLAY_LAST_SHUFFLED), ROW("queue", LANG_QUEUE_MENU),
+    ROW("soundalbum", LANG_SOUND_ALBUM), ROW("progress", LANG_LISTEN_PROGRESS),
+    ROW("showinfiles", LANG_SHOW_IN_FILES),
 };
-static const short artist_rows[] = {
-    LANG_ADD_TO_PL, LANG_NOTES_BIOGRAPHY, LANG_NOTES_MENTIONS,
-    LANG_ADD_SHUFFLED, LANG_PLAY_LAST_SHUFFLED,
-    LANG_QUEUE_MENU, LANG_LISTEN_PROGRESS, LANG_SHOW_IN_FILES,
+static const struct layout_row artist_rows[] = {
+    ROW("addtolist", LANG_ADD_TO_PL), ROW("curplaylist", LANG_CURRENT_PLAYLIST),
+    ROW("biography", LANG_NOTES_BIOGRAPHY), ROW("mentions", LANG_NOTES_MENTIONS),
+    ROW("addshuffled", LANG_ADD_SHUFFLED),
+    ROW("lastshuffled", LANG_PLAY_LAST_SHUFFLED), ROW("queue", LANG_QUEUE_MENU),
+    ROW("progress", LANG_LISTEN_PROGRESS), ROW("showinfiles", LANG_SHOW_IN_FILES),
 };
-static const short folder_rows[] = {
-    LANG_VIEW, LANG_ADD_TO_PL, LANG_SOUND_MIX, LANG_SOUND_ALBUM, LANG_PASTE,
-    LANG_ADD_SHUFFLED, LANG_PLAY_LAST_SHUFFLED, LANG_QUEUE_MENU,
-    LANG_ADD_TO_FAVES, LANG_RENAME, LANG_CUT, LANG_COPY, LANG_DELETE,
-    LANG_DELETE_DIR, LANG_CREATE_DIR, LANG_SET_AS_BACKDROP, LANG_SET_AS,
-    LANG_SELECT_MANY,
+static const struct layout_row folder_rows[] = {
+    ROW("view", LANG_VIEW), ROW("addtolist", LANG_ADD_TO_PL),
+    ROW("curplaylist", LANG_CURRENT_PLAYLIST), ROW("soundmix", LANG_SOUND_MIX),
+    ROW("soundalbum", LANG_SOUND_ALBUM), ROW("paste", LANG_PASTE),
+    ROW("addshuffled", LANG_ADD_SHUFFLED),
+    ROW("lastshuffled", LANG_PLAY_LAST_SHUFFLED), ROW("queue", LANG_QUEUE_MENU),
+    ROW("shortcut", LANG_ADD_TO_FAVES), ROW("rename", LANG_RENAME),
+    ROW("cut", LANG_CUT), ROW("copy", LANG_COPY), ROW("delete", LANG_DELETE),
+    ROW("deletedir", LANG_DELETE_DIR), ROW("newfolder", LANG_CREATE_DIR),
+    ROW("backdrop", LANG_SET_AS_BACKDROP), ROW("setas", LANG_SET_AS),
+    ROW("selectmany", LANG_SELECT_MANY),
 };
-static const short audiobook_rows[] = {
-    LANG_BOOK_MARK_AS, LANG_LISTENING_STATS, LANG_ADD_TO_PL, LANG_QUEUE_MENU,
-    LANG_SHOW_IN_FILES,
+static const struct layout_row audiobook_rows[] = {
+    ROW("markas", LANG_BOOK_MARK_AS), ROW("liststats", LANG_LISTENING_STATS),
+    ROW("addtolist", LANG_ADD_TO_PL), ROW("curplaylist", LANG_CURRENT_PLAYLIST),
+    ROW("queue", LANG_QUEUE_MENU), ROW("showinfiles", LANG_SHOW_IN_FILES),
 };
-static const short podcast_rows[] = {
-    LANG_BOOK_MARK_AS, LANG_PODCAST_MARK_OLDER, LANG_PODCAST_MARK_ALL,
-    LANG_PODCAST_DELETE_PLAYED, LANG_LISTENING_STATS, LANG_ADD_TO_PL,
-    LANG_QUEUE_MENU, LANG_SHOW_IN_FILES, LANG_PODCAST_DELETE_ALL_PLAYED,
+static const struct layout_row podcast_rows[] = {
+    ROW("markas", LANG_BOOK_MARK_AS), ROW("markolder", LANG_PODCAST_MARK_OLDER),
+    ROW("markall", LANG_PODCAST_MARK_ALL),
+    ROW("delplayed", LANG_PODCAST_DELETE_PLAYED),
+    ROW("liststats", LANG_LISTENING_STATS), ROW("addtolist", LANG_ADD_TO_PL),
+    ROW("curplaylist", LANG_CURRENT_PLAYLIST), ROW("queue", LANG_QUEUE_MENU),
+    ROW("showinfiles", LANG_SHOW_IN_FILES),
+    ROW("delallplayed", LANG_PODCAST_DELETE_ALL_PLAYED),
 };
 /* Books' own menu, in ebook_shelf.c: Book Info is the row that stays */
-static const short book_rows[] = {
-    LANG_BOOK_MARK_AS, LANG_BROWSE_CHAPTERS, LANG_READING_STATS,
-    LANG_SHOW_IN_FILES, LANG_BOOKMARK_MENU,
+static const struct layout_row book_rows[] = {
+    ROW("markas", LANG_BOOK_MARK_AS), ROW("chapters", LANG_BROWSE_CHAPTERS),
+    ROW("readstats", LANG_READING_STATS),
+    ROW("showinfiles", LANG_SHOW_IN_FILES), ROW("bookmarks", LANG_BOOKMARK_MENU),
 };
+#undef ROW
+
+#define KIND(k, label, rows)                                                 \
+    [k] = { label, { rows, ARRAYLEN(rows), false,                            \
+                     &global_settings.context_layout[k], NULL, 0 } }
 
 static const struct {
     int lang_id;
-    const short *rows;
-    int count;
+    struct menu_layout layout;
 } kinds[CONTEXT_KINDS] = {
-    [CONTEXT_KIND_NOW_PLAYING] = { LANG_NOW_PLAYING_MENU, now_playing_rows,
-                                   ARRAYLEN(now_playing_rows) },
-    [CONTEXT_KIND_TRACK]  = { LANG_TRACK_MENU,  track_rows,
-                              ARRAYLEN(track_rows) },
-    [CONTEXT_KIND_ALBUM]  = { LANG_ALBUM_MENU,  album_rows,
-                              ARRAYLEN(album_rows) },
-    [CONTEXT_KIND_ARTIST] = { LANG_ARTIST_MENU, artist_rows,
-                              ARRAYLEN(artist_rows) },
-    [CONTEXT_KIND_FOLDER] = { LANG_FOLDER_MENU, folder_rows,
-                              ARRAYLEN(folder_rows) },
-    [CONTEXT_KIND_AUDIOBOOK] = { LANG_AUDIOBOOK_MENU, audiobook_rows,
-                                 ARRAYLEN(audiobook_rows) },
-    [CONTEXT_KIND_PODCAST] = { LANG_PODCAST_MENU, podcast_rows,
-                               ARRAYLEN(podcast_rows) },
-    [CONTEXT_KIND_BOOK]   = { LANG_BOOK_MENU,   book_rows,
-                              ARRAYLEN(book_rows) },
+    KIND(CONTEXT_KIND_NOW_PLAYING, LANG_NOW_PLAYING_MENU, now_playing_rows),
+    KIND(CONTEXT_KIND_TRACK, LANG_TRACK_MENU, track_rows),
+    KIND(CONTEXT_KIND_ALBUM, LANG_ALBUM_MENU, album_rows),
+    KIND(CONTEXT_KIND_ARTIST, LANG_ARTIST_MENU, artist_rows),
+    KIND(CONTEXT_KIND_FOLDER, LANG_FOLDER_MENU, folder_rows),
+    KIND(CONTEXT_KIND_AUDIOBOOK, LANG_AUDIOBOOK_MENU, audiobook_rows),
+    KIND(CONTEXT_KIND_PODCAST, LANG_PODCAST_MENU, podcast_rows),
+    KIND(CONTEXT_KIND_BOOK, LANG_BOOK_MENU, book_rows),
 };
+#undef KIND
 
 _Static_assert(CONTEXT_KINDS == CONTEXT_MENU_KINDS,
-               "one hidden-row mask per kind of context menu");
-
-/* Rows that start hidden, wherever they are listed. config.cfg names such a
- * row with a '+' once it is shown, so a line saved before it existed still
- * leaves it hidden. */
-static const short hidden_by_default[] = {
-    LANG_THEME_OPTIONS,
-};
-
-static uint32_t default_mask(int kind)
-{
-    uint32_t mask = 0;
-
-    for (int i = 0; i < kinds[kind].count; i++)
-        for (unsigned j = 0; j < ARRAYLEN(hidden_by_default); j++)
-            if (kinds[kind].rows[i] == hidden_by_default[j])
-                mask |= 1u << i;
-    return mask;
-}
+               "one layout per kind of context menu");
+_Static_assert(ARRAYLEN(now_playing_rows) <= LAYOUT_MAX_ROWS
+               && ARRAYLEN(track_rows) <= LAYOUT_MAX_ROWS
+               && ARRAYLEN(folder_rows) <= LAYOUT_MAX_ROWS,
+               "a kind's rows must fit a layout");
 
 int context_menu_kind_label(int kind)
 {
     return kinds[kind].lang_id;
 }
 
-int context_menu_kind_rows(int kind, const short **rows)
+const struct menu_layout *context_menu_kind_layout(int kind)
 {
-    *rows = kinds[kind].rows;
-    return kinds[kind].count;
+    return &kinds[kind].layout;
 }
 
 /* The kind of the menu that is up, or -1 */
@@ -3633,9 +3902,9 @@ static int row_bit(int kind, const struct menu_item_ex *row)
     if (kind < 0)
         return -1;
     lang_id = row_lang_id(row);
-    for (int i = 0; i < kinds[kind].count; i++)
+    for (int i = 0; i < kinds[kind].layout.count; i++)
     {
-        if (kinds[kind].rows[i] == lang_id)
+        if (kinds[kind].layout.rows[i].lang_id == lang_id)
             return i;
     }
     return -1;
@@ -3643,9 +3912,11 @@ static int row_bit(int kind, const struct menu_item_ex *row)
 
 bool context_menu_row_hidden(int kind, int lang_id)
 {
-    for (int i = 0; i < kinds[kind].count; i++)
-        if (kinds[kind].rows[i] == lang_id)
-            return global_settings.context_hidden[kind] & (1u << i);
+    const struct menu_layout *l = &kinds[kind].layout;
+
+    for (int i = 0; i < l->count; i++)
+        if (l->rows[i].lang_id == lang_id)
+            return layout_hidden(l, i);
     return false;
 }
 
@@ -3658,13 +3929,9 @@ static bool notes_label_hidden(int lang_id)
 
 static bool row_hidden(const struct menu_item_ex *row)
 {
-    int bit;
-
     if (row == &notes_item || row == &album_notes_item)
         return false;
-    bit = row_bit(ctx_kind, row);
-
-    return bit >= 0 && (global_settings.context_hidden[ctx_kind] & (1u << bit));
+    return notes_label_hidden(row_lang_id(row));
 }
 
 static bool row_hideable(const struct menu_item_ex *row)
@@ -3675,9 +3942,7 @@ static bool row_hideable(const struct menu_item_ex *row)
 /* Only ever called for a row row_hideable() has passed */
 static void row_hide(const struct menu_item_ex *row)
 {
-    int bit = row_bit(ctx_kind, row);
-
-    global_settings.context_hidden[ctx_kind] |= 1u << bit;
+    layout_set_hidden(&kinds[ctx_kind].layout, row_bit(ctx_kind, row), true);
     settings_save();
 }
 
@@ -3700,20 +3965,22 @@ static void hiding_end(void)
     ctx_kind = -1;
 }
 
-/* config.cfg: one line per kind, its hidden rows by their English labels,
- * so that adding or moving a row does not move the others */
-static int setting_kind(void *setting)
+/* config.cfg: one line per kind, a layout (settings/menu_layout.c). A line
+ * with a capital letter or a '+' names rows by their English labels instead
+ * of keys: a label hides its row, '+label' shows one hidden by default. It is
+ * written back with keys. */
+static const struct menu_layout *setting_layout(void *setting)
 {
-    return (uint32_t *)setting - global_settings.context_hidden;
+    return &kinds[(struct layout_state *)setting
+                  - global_settings.context_layout].layout;
 }
 
-void context_hidden_load_from_cfg(void *setting, char *value)
+static void load_labels(const struct menu_layout *l, char *value)
 {
-    int kind = setting_kind(setting);
-    uint32_t mask = default_mask(kind);
-    char *save, *name = strtok_r(value, ",", &save);
+    char *save, *name;
 
-    while (name)
+    for (name = strtok_r(value, ",", &save); name;
+         name = strtok_r(NULL, ",", &save))
     {
         bool shown;
 
@@ -3721,50 +3988,43 @@ void context_hidden_load_from_cfg(void *setting, char *value)
         shown = (*name == '+');
         if (shown)
             name++;
-        for (int i = 0; i < kinds[kind].count; i++)
-        {
-            if (strcasecmp(name, lang_id_to_english(kinds[kind].rows[i])))
-                continue;
-            if (shown)
-                mask &= ~(1u << i);
-            else
-                mask |= 1u << i;
-        }
-        name = strtok_r(NULL, ",", &save);
+        for (int i = 0; i < l->count; i++)
+            if (!strcasecmp(name, lang_id_to_english(l->rows[i].lang_id)))
+                layout_set_hidden(l, i, !shown);
     }
-    *(uint32_t *)setting = mask;
+}
+
+void context_hidden_load_from_cfg(void *setting, char *value)
+{
+    const struct menu_layout *l = setting_layout(setting);
+
+    for (const char *c = value; *c; c++)
+    {
+        if (*c == '+' || isupper((unsigned char)*c))
+        {
+            layout_reset(l);
+            load_labels(l, value);
+            return;
+        }
+    }
+    layout_parse(l, value);
 }
 
 char *context_hidden_write_to_cfg(void *setting, char *buf, int buf_len)
 {
-    int kind = setting_kind(setting);
-    uint32_t mask = *(uint32_t *)setting;
-    uint32_t def = default_mask(kind);
-    int len = 0;
-
-    buf[0] = '\0';
-    for (int i = 0; i < kinds[kind].count && len < buf_len; i++)
-    {
-        uint32_t bit = 1u << i;
-
-        if ((mask & bit) != (def & bit))
-            len += snprintf(buf + len, buf_len - len, "%s%s%s",
-                            len ? ", " : "", (mask & bit) ? "" : "+",
-                            lang_id_to_english(kinds[kind].rows[i]));
-    }
-    return buf;
+    return layout_format(setting_layout(setting), buf, buf_len);
 }
 
 bool context_hidden_is_changed(void *setting, void *defaultval)
 {
     (void)defaultval;
-    return *(uint32_t *)setting != default_mask(setting_kind(setting));
+    return !layout_is_default(setting_layout(setting));
 }
 
 void context_hidden_set_default(void *setting, void *defaultval)
 {
     (void)defaultval;
-    *(uint32_t *)setting = default_mask(setting_kind(setting));
+    layout_reset(setting_layout(setting));
 }
 
 
@@ -3846,7 +4106,9 @@ int context_menu_show(char* file, int attr, int from_context, bool hotkey, int c
         return execute_hotkey(global_settings.hotkey_tree & HK_CTX_MASK);
     if (customaction == ONPLAY_CUSTOMACTION_SHUFFLE_SONGS)
     {
-        int returnCode = add_to_playlist(&addtopl_replace_shuffled);
+        /* starts now, rather than behind the track playing (an audiobook
+         * chapter can be an hour) as the Replace actions keep it */
+        int returnCode = add_to_playlist(&addtopl_shuffle_songs);
         if (returnCode == 1)
             /* User did not want to erase his current playlist, so let's show again the database main menu */
             return ONPLAY_RELOAD_DIR;
@@ -3871,6 +4133,8 @@ int context_menu_show(char* file, int attr, int from_context, bool hotkey, int c
     if (menu_selection == GO_TO_ROOT)
         return ONPLAY_MAINMENU;
     if (menu_selection == GO_TO_MAINMENU)
+        return ONPLAY_MAINMENU;
+    if (menu_selection == MENU_ATTACHED_USB)
         return ONPLAY_MAINMENU;
     if (menu_selection == GO_TO_PLAYLIST_VIEWER)
         return ONPLAY_PLAYLIST;

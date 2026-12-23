@@ -43,6 +43,7 @@
 #include "widgets/search_dialog.h"
 #include "widgets/splash.h"
 #include "system/activity.h"
+#include "system/text_match.h"
 #include "root_menu.h"                /* browser_reveal_on_next_load, GO_TO_* */
 #include "file_search.h"
 
@@ -85,7 +86,7 @@ static bool collect(const char *name, int idx, unsigned int attr, void *ctx)
 
     /* An index of 0 is an entry the cache could not number for us. Nothing can
      * be resolved from it, so it cannot become a row. */
-    if (idx != 0 && strcasestr(name, query))
+    if (idx != 0 && text_match(name, query))
     {
         matches[match_count].idx = idx;
         match_count++;
@@ -184,7 +185,7 @@ int file_search_run(void)
      * means one went away between the list being built and the press. */
     if (!dircache_is_ready())
     {
-        splash(HZ * 2, "Needs the directory cache");
+        splash(HZ * 2, ID2P(LANG_FILE_SEARCH_NEEDS_DIRCACHE));
         return GO_TO_PREVIOUS;
     }
 
@@ -194,7 +195,7 @@ int file_search_run(void)
         struct dircache_info info;
         dircache_get_info(&info);
         if (info.size >= info.size_limit)
-            splash(HZ, "Cache full: some files not searched");
+            splash(HZ, ID2P(LANG_FILE_SEARCH_CACHE_FULL));
     }
 
     /* str() is not a constant expression, so the title is filled in here

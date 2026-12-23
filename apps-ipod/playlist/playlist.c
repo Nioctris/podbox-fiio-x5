@@ -100,6 +100,7 @@
 #include "audio.h"
 #include "lcd.h"
 #include "kernel.h"
+#include "general.h"
 #include "settings/settings.h"
 #include "database/sound_mix.h"
 #include "audio/play_status.h"
@@ -129,8 +130,12 @@
 #include "panic.h"
 #include "crc32.h"
 #include "database/path_key.h"
+#include "playlist/stations.h"
 #include "widgets/yesno.h"
 #include "dir.h"
+#ifdef HAVE_HOTSWAP_STORAGE_AS_MAIN
+#include "storage.h"                /* storage_present */
+#endif
 
 /* playlist elapsed percent, implemented in skin/skin_tokens.c */
 extern void wps_playlist_percent_prepare(void);
@@ -242,11 +247,22 @@ static const char dc_thread_playlist_name[] = "playlist cachectrl";
 #define notify_control_access_error() (splashf(HZ*2, "%s %s", \
                             __func__, ID2P(LANG_PLAYLIST_CONTROL_ACCESS_ERROR)))
 #else
+/* Not while the card the player runs from is out: the card screen says so */
+static bool card_gone(void)
+{
+#ifdef HAVE_HOTSWAP_STORAGE_AS_MAIN
+    return !storage_present(0);
+#else
+    return false;
+#endif
+}
 static void notify_access_error(void) {
-    splash(HZ*2, ID2P(LANG_PLAYLIST_ACCESS_ERROR));
+    if (!card_gone())
+        splash(HZ*2, ID2P(LANG_PLAYLIST_ACCESS_ERROR));
 }
 static void notify_control_access_error(void) {
-    splash(HZ*2, ID2P(LANG_PLAYLIST_CONTROL_ACCESS_ERROR));
+    if (!card_gone())
+        splash(HZ*2, ID2P(LANG_PLAYLIST_CONTROL_ACCESS_ERROR));
 }
 #endif
 
@@ -368,9 +384,15 @@ static int convert_m3u_name(char* buf, int buf_len, int buf_max, char* temp)
 /*
  * create control file for playlist
  */
+/* See playlist_defer_sync() */
+static bool sync_deferred;
+
 static void create_control_unlocked(struct playlist_info* playlist)
 {
-    if (playlist == &current_playlist && file_exists(PLAYLIST_CONTROL_FILE))
+    /* No .old kept while syncs are held back: nothing reads it, and the
+     * rename is two more writes the caller is waiting on */
+    if (playlist == &current_playlist && !sync_deferred
+        && file_exists(PLAYLIST_CONTROL_FILE))
         rename(PLAYLIST_CONTROL_FILE, PLAYLIST_CONTROL_FILE".old");
 
     playlist->control_fd = open(playlist->control_filename,
@@ -403,7 +425,23 @@ static int rotate_index(const struct playlist_info* playlist, int index)
 
 static int sync_control_unlocked(struct playlist_info* playlist)
 {
+    if (sync_deferred && playlist == &current_playlist)
+        return 0;
     return playlist->control_fd >= 0 ? fsync(playlist->control_fd) : 0;
+}
+
+void playlist_defer_sync(bool defer)
+{
+    sync_deferred = defer;
+}
+
+/* An order's line, a shuffle or unshuffle, synced at once in a list already
+ * started; one about to start is synced by playlist_start(). Unsynced, a
+ * reset resumes the list in its old order, the Shuffle setting changed. */
+static void sync_order_unlocked(struct playlist_info* playlist)
+{
+    if (playlist->started)
+        sync_control_unlocked(playlist);
 }
 
 static int update_control_unlocked(struct playlist_info* playlist,
@@ -498,6 +536,8 @@ static void empty_playlist_unlocked(struct playlist_info* playlist, bool resume)
 
     playlist->utf8 = true;
     playlist->control_created = false;
+    playlist->load_cut_short = false;
+    playlist->load_had_comments = false;
     playlist->flags = 0;
     playlist->created_tick = current_tick;
 
@@ -775,10 +815,13 @@ static int add_indices_to_playlist(struct playlist_info* playlist,
             {
                 store_index = false;
 
-                if(*p != '#')
+                if(*p == '#')
+                    playlist->load_had_comments = true;
+                else
                 {
                     if ( playlist->amount >= playlist->max_playlist_size ) {
                         notify_buffer_full();
+                        playlist->load_cut_short = true;
                         result = -1;
                         goto exit;
                     }
@@ -1219,15 +1262,17 @@ static int create_and_play_dir(int direction, bool play_last)
     {
         browser_disk_build_playlist(browser_get_context(), 0);
 
+        /* Before its shuffle: it plays on with no playlist_start() to sync
+         * the order's line */
+        current_playlist.started = true;
+
         if (global_settings.playlist_shuffle)
-             playlist_shuffle(current_tick, -1);
+             playlist_shuffle(0, -1);
 
         if (play_last && direction <= 0)
             index = current_playlist.amount - 1;
         else
             index = 0;
-
-        current_playlist.started = true;
     }
 
     /* we've overwritten the dircache when getting the next/previous dir,
@@ -1409,6 +1454,11 @@ static int add_track_to_playlist_unlocked(struct playlist_info* playlist,
             int playlist_end = playlist->first_index > 0 ?
                                playlist->first_index : playlist->amount;
 
+            /* Tracks may have gone since last_shuffled_start was set, such
+               as a queued track removed when it finished playing */
+            if (playlist->last_shuffled_start > playlist_end)
+                playlist->last_shuffled_start = playlist_end;
+
             int newpos = playlist->last_shuffled_start +
                 rand() % (playlist_end - playlist->last_shuffled_start + 1);
 
@@ -1422,6 +1472,12 @@ static int add_track_to_playlist_unlocked(struct playlist_info* playlist,
             playlist->last_insert_pos = position = insert_position = newpos;
             break;
     }
+
+    /* An explicit position, as the control file gives on resume, is used as
+     * it stands, and a corrupt one must not write past the end; the end
+     * itself appends. */
+    if (orig_position >= 0 && insert_position > playlist->amount)
+        return -1;
 
     /* A playlist being built to play holds the music itself, not additions to
      * it, so it leaves no insert chain behind: the first Add to Queue once it
@@ -1602,12 +1658,17 @@ static int randomise_playlist_unlocked(struct playlist_info* playlist,
     int count;
     int candidate;
     unsigned long current = playlist->indices[playlist->index];
+    /* A seed supplied is replayed exactly; 0 asks for a new one */
+    bool need_reseed = seed != 0;
 
-    /* seed 0 is used to identify sorted playlist for resume purposes */
-    if (seed == 0)
-        seed = 1;
+    if (!need_reseed)
+    {
+        seed = prng_newseed();
+        /* the control file's 0 marks an unshuffled playlist */
+        if (seed == 0)
+            seed = 1;
+    }
 
-    /* seed with the given seed */
     srand(seed);
 
     /* randomise entire indices list */
@@ -1642,7 +1703,12 @@ static int randomise_playlist_unlocked(struct playlist_info* playlist,
     {
         update_control_unlocked(playlist, PLAYLIST_COMMAND_SHUFFLE, seed,
             playlist->first_index, NULL, NULL, NULL);
+        sync_order_unlocked(playlist);
     }
+
+    /* A fixed seed leaves rand() repeating its sequence for every user */
+    if (need_reseed)
+        srand(prng_newseed());
 
     return 0;
 }
@@ -1705,6 +1771,7 @@ static int sort_playlist_unlocked(struct playlist_info* playlist,
         playlist->first_index = 0;
         update_control_unlocked(playlist, PLAYLIST_COMMAND_UNSHUFFLE,
             playlist->first_index, -1, NULL, NULL, NULL);
+        sync_order_unlocked(playlist);
     }
 
     return 0;
@@ -1756,6 +1823,11 @@ static int calculate_step_count(const struct playlist_info *playlist, int steps)
     return steps;
 }
 
+int playlist_repeat_mode(void)
+{
+    return stations_playing() >= 0 ? REPEAT_OFF : global_settings.repeat_mode;
+}
+
 /*
  * returns the index of the track that is "steps" away from current playing
  * track.
@@ -1770,7 +1842,7 @@ static int get_next_index(const struct playlist_info* playlist, int steps,
         return -1;
 
     if (repeat_mode == -1)
-        repeat_mode = global_settings.repeat_mode;
+        repeat_mode = playlist_repeat_mode();
 
     if (repeat_mode == REPEAT_SHUFFLE && playlist->amount <= 1)
     {
@@ -2272,7 +2344,7 @@ bool playlist_check(int steps)
 
     int index = get_next_index(playlist, steps, -1);
 
-    if (index < 0 && steps >= 0 && global_settings.repeat_mode == REPEAT_SHUFFLE)
+    if (index < 0 && steps >= 0 && playlist_repeat_mode() == REPEAT_SHUFFLE)
         index = get_next_index(playlist, steps, REPEAT_ALL);
 
     return (index >= 0);
@@ -3016,6 +3088,10 @@ static int move_track_unlocked(struct playlist_info* playlist, int index,
                                             new_index, queue, -1);
     if (result == -1)
         goto out;
+    /* Synced, as remove_track_unlocked() syncs the delete's line: unsynced,
+     * a reset resumes the list without the track, or from its top if it was
+     * the one playing */
+    sync_control_unlocked(playlist);
 
     if (current)
     {
@@ -3304,7 +3380,7 @@ int playlist_next(int steps)
     playlist_write_lock(playlist);
 
     int index;
-    int repeat_mode = global_settings.repeat_mode;
+    int repeat_mode = playlist_repeat_mode();
     if (repeat_mode == REPEAT_ONE)
     {
         if (is_manual_skip())
@@ -3314,17 +3390,20 @@ int playlist_next(int steps)
     {
         if (repeat_mode != REPEAT_AB && repeat_mode != REPEAT_ONE)
         {
-            int i, j;
-            /* We need to delete all the queued songs */
-            for (i=0, j=steps; i<j; i++)
+            int i, j, at;
+            /* We need to delete all the queued songs: the song after one
+               removed moves into its step, and is looked at there */
+            for (i=0, j=steps, at=0; i<j; i++)
             {
-                index = get_next_index(playlist, i, -1);
+                index = get_next_index(playlist, at, repeat_mode);
 
                 if (index >= 0 && playlist->indices[index] & PLAYLIST_QUEUED)
                 {
                     remove_track_unlocked(playlist, index, true);
                     steps--; /* one less track */
                 }
+                else
+                    at++;
             }
         }
     } /*steps > 0*/
@@ -3338,7 +3417,7 @@ int playlist_next(int steps)
             /* Repeat shuffle mode.  Re-shuffle playlist and resume play */
             playlist->first_index = 0;
             sort_playlist_unlocked(playlist, false, false);
-            randomise_playlist_unlocked(playlist, current_tick, false, true);
+            randomise_playlist_unlocked(playlist, 0, false, true);
             global_settings.playlist_shuffle = true;
             iap_on_shuffle_state(global_settings.playlist_shuffle);
 
@@ -4084,7 +4163,7 @@ void playlist_forget_inserts(void)
     playlist_write_unlock(playlist);
 }
 
-/* shuffle newly created playlist using random seed. */
+/* shuffle newly created playlist with the given seed, or a new one for 0 */
 int playlist_shuffle(int random_seed, int start_index)
 {
     struct playlist_info* playlist = &current_playlist;
@@ -4510,6 +4589,7 @@ int playlist_save(struct playlist_info* playlist, char *filename)
     ssize_t pathlen;
     int rc = 0;
     bool reload_tracks = false;
+    bool failed = false;
 
     if (!playlist)
         playlist = &current_playlist;
@@ -4519,28 +4599,54 @@ int playlist_save(struct playlist_info* playlist, char *filename)
     if (pathlen < 0)
         return -1;
 
+    /* Ask about the queued tracks before taking the lock: the audio thread
+     * takes it at the next track change, so a question under it stops the
+     * music and deadlocks an unplug's pause. */
+    bool queued = false;
+    playlist_read_lock(playlist);
+    for (int i = 0; i < playlist->amount && !queued; i++)
+        queued = playlist->indices[i] & PLAYLIST_QUEUED;
+    const unsigned long created = playlist->created_tick;
+    playlist_read_unlock(playlist);
+    const bool remove_queued = queued
+        && yesno_pop(ID2P(LANG_REMOVE_QUEUED_TRACKS));
+
     cpu_boost(true);
     dc_thread_stop(playlist);
     playlist_write_lock(playlist);
 
-    if (playlist->amount <= 0)
+    /* Another list may have replaced the one asked about while the question
+     * was up; the name was chosen for that one, so nothing is saved. */
+    if (playlist->amount <= 0 || playlist->created_tick != created)
     {
         rc = -1;
         goto error;
     }
 
-    /* Ask if queued tracks should be removed before the playlist is saved */
-    for (int i = playlist->amount - 1; i >= 0; i--)
-        if (playlist->indices[i] & PLAYLIST_QUEUED)
-        {
-            if (reload_tracks || (reload_tracks =
-                (yesno_pop(ID2P(LANG_REMOVE_QUEUED_TRACKS)))))
+    if (remove_queued)
+        for (int i = playlist->amount - 1; i >= 0; i--)
+            if (playlist->indices[i] & PLAYLIST_QUEUED)
+            {
                 remove_track_unlocked(playlist, i, false);
-            else
-                break;
-        }
+                reload_tracks = true;
+            }
 
     rc = pl_save_playlist(playlist, save_path, tmpbuf, sizeof(tmpbuf));
+    if (rc < 0 && playlist != &current_playlist)
+    {
+        /* A failed save can leave the indices pointing into the file it did
+         * not write, so the list is read again from its own file, which is
+         * untouched: the unsaved changes are lost, never the file. */
+        char *file;
+
+        strmemccpy(save_path, playlist->filename, sizeof(save_path));
+        file = strrchr(save_path, '/');
+        *file++ = '\0';
+        new_playlist_unlocked(playlist, save_path, file);
+        add_indices_to_playlist(playlist, tmpbuf, sizeof(tmpbuf));
+        failed = true;
+        goto error;
+    }
     if (rc < 0)
     {
         /* TODO: If we fail here, we just need to reparse the old playlist file */
@@ -4577,5 +4683,7 @@ error:
     if (reload_tracks && playlist->started &&
         (audio_status() & AUDIO_STATUS_PLAY))
         audio_flush_and_reload_tracks();
+    if (failed)
+        splash(HZ*2, ID2P(LANG_PLAYLIST_ACCESS_ERROR));
     return rc;
 }

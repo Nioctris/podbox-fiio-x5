@@ -85,7 +85,10 @@ int save_playlist_screen(struct playlist_info* playlist)
         }
     }
 
-    if (catalog_pick_new_playlist_name(temp, sizeof(temp),
+    /* The queue's own row names it; a saved playlist is only saved again */
+    if (catalog_pick_new_playlist_name(str(playlist ? LANG_SAVE
+                                               : LANG_SAVE_DYNAMIC_PLAYLIST),
+                                       temp, sizeof(temp),
                                        playlist ? playlist->filename :
                                        playlist_get_current()->filename))
     {
@@ -148,9 +151,18 @@ MAKE_MENU(currentplaylist_settings_menu, ID2P(LANG_CURRENT_PLAYLIST),
           &show_shuffled_adding_options);
 
 MENUITEM_SETTING(sort_playlists, &global_settings.sort_playlists, NULL);
+MENUITEM_SETTING(on_repeat, &global_settings.on_repeat, NULL);
+MENUITEM_SETTING(on_repeat_length, &global_settings.on_repeat_length, NULL);
+MENUITEM_SETTING(decade_genre_playlist, &global_settings.decade_genre_playlist,
+                 NULL);
+MENUITEM_SETTING(decade_genre_length, &global_settings.decade_genre_length,
+                 NULL);
+MENUITEM_SETTING(station_memory, &global_settings.station_memory, NULL);
 MAKE_MENU(playlist_settings, ID2P(LANG_PLAYLISTS), NULL,
           Icon_Playlist,
           &sort_playlists, &viewer_settings_menu, &recursive_dir_insert,
+          &on_repeat, &on_repeat_length,
+          &decade_genre_playlist, &decade_genre_length, &station_memory,
           &currentplaylist_settings_menu);
 MAKE_MENU(playlist_options, ID2P(LANG_PLAYLISTS), NULL,
           Icon_Playlist,

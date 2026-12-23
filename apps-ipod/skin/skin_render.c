@@ -28,8 +28,12 @@
  *   - evaluating conditionals and alternators to pick a branch
  *   - building a line's text from its tags
  *   - drawing a line, including the scrolling case
+ *   - the backdrop layer kept: a %VB viewport hashed by a run that draws
+ *     nothing, and left alone when that matches what the buffer holds
+ *   - %Vk stacks: members packed and aligned by which are on show
  *   - viewport handling and the top-level skin_render() entry points
  ****************************************************************************/
+#include <stdarg.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -68,6 +72,8 @@
 #include "custom_tokens.h"
 #include "screens/browse/browser.h"   /* %LH(art) */
 #include "draw/text_wrap.h"
+#include "draw/grey_art.h"
+#include "skin_radio.h"                /* %tP */
 #include "scroll_engine.h"
 
 #define MAX_LINE 1024
@@ -127,6 +133,7 @@ struct skin_draw_info {
 };
 
 extern void sb_set_info_vp(enum screen_type screen, OFFSETTYPE(char*) label);
+extern void sb_unset_info_vp(enum screen_type screen, OFFSETTYPE(char*) label);
 
 typedef bool (*skin_render_func)(struct skin_element* alternator, struct skin_draw_info *info);
 bool skin_render_alternator(struct skin_element* alternator, struct skin_draw_info *info);
@@ -146,9 +153,22 @@ static bool backdrop_flipped;
 /* ...and outside the WPS, that repaint owes the ground between the viewports
  * a clear, which nothing else there gives it */
 static bool flip_clear_owed;
+
+/* A screen whose skin covers the whole display: Now Playing, or the tuner
+ * with its .fms */
+static bool whole_screen_activity(void)
+{
+    enum current_activity now = get_current_activity();
+
+    return now == ACTIVITY_WPS || now == ACTIVITY_FM;
+}
 /* That repaint is one pass deep: a backdrop conditional the pass itself
  * flips again would otherwise recurse until the stack runs out */
 static bool flip_repainting;
+/* True during a full refresh, which draws every conditional's branch, not
+ * only the ones whose value changed: a viewport skipped with refresh mode 0
+ * would otherwise leave an unchanged %?C<%Cd|> showing the last cover. */
+static bool full_refresh;
 
 static inline struct skin_element*
 get_child(OFFSETTYPE(struct skin_element**) children, int child)
@@ -176,23 +196,24 @@ static void draw_pending_aa(struct screen *display,
     int ay = (vp->height - ah) / 2;
     bool whole = bmp->width == bmp->height;
     bool centre = !whole || (li && li->centre);
+    bool native = bmp->format == FORMAT_NATIVE && !bmp->alpha_offset;
+    int stride = LCD_FBSTRIDE(bmp->width, bmp->height);
+    const fb_data *pic = native ?
+            grey_art((const fb_data *)bmp->data, &stride, aw, ah) : NULL;
 
-    if (li && li->radius && whole && bmp->format == FORMAT_NATIVE
-        && !bmp->alpha_offset)
+    if (li && li->radius && whole && native)
     {
         display->set_drawmode(DRMODE_FG);
-        bitmap_part_round(display, (const fb_data *)bmp->data,
-                          LCD_FBSTRIDE(bmp->width, bmp->height),
+        bitmap_part_round(display, pic, stride,
                           centre ? ax : 0, centre ? ay : 0, aw, ah,
                           li->radius, SKINOFFSETTOPTR(skin_buffer, li->mask));
     }
-    else if (bmp->format == FORMAT_NATIVE && !bmp->alpha_offset)
+    else if (native)
     {
         /* A cover is a picture: bmp_part() would take its pure cyan for the
          * text colour and its pure magenta for transparent */
         display->set_drawmode(DRMODE_SOLID);
-        display->bitmap_part((const fb_data *)bmp->data, 0, 0,
-                             LCD_FBSTRIDE(bmp->width, bmp->height),
+        display->bitmap_part(pic, 0, 0, stride,
                              centre ? ax : 0, centre ? ay : 0, aw, ah);
     }
     else
@@ -692,6 +713,15 @@ static bool do_non_text_tags(struct gui_wps *gwps, struct skin_draw_info *info,
                 }
             }
             break;
+        case SKIN_TOKEN_STATION_MARKS:
+            if (do_refresh)
+            {
+                struct station_marks *marks =
+                        SKINOFFSETTOPTR(skin_buffer, token->value.data);
+                if (marks)
+                    radio_skin_marks(gwps, data, marks);
+            }
+            break;
         case SKIN_TOKEN_PEAKMETER_LEFTBAR:
         case SKIN_TOKEN_PEAKMETER_RIGHTBAR:
             data->peak_meter_enabled = true;
@@ -1018,6 +1048,11 @@ static void do_tags_in_hidden_conditional(struct skin_element* branch,
     struct gui_wps *gwps = info->gwps;
     struct wps_data *data = gwps->data;
 
+    /* the skin is drawn from deeper in the UI than it was parsed: a branch
+     * nested deeper than the stack left allows is skipped, not drawn */
+    if (thread_stack_left() < SKIN_RENDER_STACK_RESERVE)
+        return;
+
     /* Tags here are ones which need to be "turned off" or cleared
      * if they are in a conditional branch which isnt being used */
     if (branch->type == LINE_ALTERNATOR)
@@ -1071,7 +1106,7 @@ static void do_tags_in_hidden_conditional(struct skin_element* branch,
             }
             else if (token->type == SKIN_TOKEN_UIVIEWPORT_ENABLE)
             {
-                sb_set_info_vp(gwps->display->screen_type, VP_DEFAULT_LABEL);
+                sb_unset_info_vp(gwps->display->screen_type, token->value.data);
             }
             else if (token->type == SKIN_TOKEN_VIEWPORT_ENABLE)
             {
@@ -1240,14 +1275,35 @@ static bool skin_render_line(struct skin_element* line, struct skin_draw_info *i
                 else if (se_child->type == LINE)
                     func = skin_render_line;
 
-                if (value != last_value)
+                if (value != last_value || full_refresh)
                 {
                     info->refresh_type = SKIN_REFRESH_ALL;
                     info->force_redraw = true;
-                    if (last_value >= 0 &&
+                    if (value != last_value && last_value >= 0 &&
                         info->skin_vp->output_to_backdrop_buffer)
                         backdrop_flipped = true;
                 }
+
+                /* When the chosen branch is nothing but another conditional,
+                 * and nothing follows this one on the line, as in else-if
+                 * chains (%?a<x|%?b<y|...>>): carry on with it here instead
+                 * of recursing, so a long chain needs no stack per link.
+                 * The refresh mode is restored when the chain ends. */
+                if (se_child->type == LINE && se_child->children_count &&
+                    !SKINOFFSETTOPTR(skin_buffer, child->next))
+                {
+                    struct skin_element *only = get_child(se_child->children, 0);
+                    if (only->type == CONDITIONAL &&
+                        !SKINOFFSETTOPTR(skin_buffer, only->next))
+                    {
+                        needs_update = needs_update || (last_value != value);
+                        child = only;
+                        continue;
+                    }
+                }
+
+                if (thread_stack_left() < SKIN_RENDER_STACK_RESERVE)
+                    break; /* nested deeper than the stack allows */
 
                 if (func(se_child, info))
                     needs_update = true;
@@ -1306,6 +1362,7 @@ static bool skin_render_line(struct skin_element* line, struct skin_draw_info *i
 
         child = SKINOFFSETTOPTR(skin_buffer, child->next);
     }
+    info->refresh_type = old_refresh_mode; /* in case a chain changed it */
     return needs_update;
 }
 
@@ -1557,8 +1614,15 @@ bool skin_render_viewport(struct skin_element* viewport, struct gui_wps *gwps,
             if (needs_update)
                 update_all = true;
         }
-        /* only update if the line needs to be, and there is something to write */
-        if (refresh_type && (needs_update || update_all))
+        /* only update if the line needs to be, and there is something to
+         * write. A %VB line with no text is not cleared: its strip would wipe
+         * what the lines above it drew into the layer, and the layer needs
+         * none -- a full pass clears the viewport first, and a branch
+         * changed in a partial one repaints in full (backdrop_flipped). */
+        if (refresh_type && (needs_update || update_all)
+            && !(skin_viewport->output_to_backdrop_buffer
+                 && !linebuf[0] && !(align->center && *align->center)
+                 && !(align->right && *align->right)))
         {
             if (info.force_redraw)
             {
@@ -1598,17 +1662,541 @@ bool skin_render_viewport(struct skin_element* viewport, struct gui_wps *gwps,
     return info.drew;
 }
 
+/* ---- the backdrop layer kept ---------------------------------------------
+ *
+ * A %VB viewport draws into the backdrop buffer, and the buffer keeps what it
+ * drew. A full refresh redraws it all the same -- the bar's panels and cover
+ * are most of what a bar render costs -- though usually nothing in it has
+ * changed. So a %VB viewport is first run against a screen that draws
+ * nothing and instead hashes every call it is given, with the viewport's
+ * colours, draw mode and font at each one, and the state of every cover the
+ * skin has, whose pixels change behind a pointer that does not. A match with
+ * the last pass that drew, while the buffer still holds that pass, is the
+ * same pixels, and the viewport is left as it is.
+ *
+ * Anything that keeps state of its own across a pass -- an alternator, a
+ * %wt, a meter, a variable set, a viewport shown or hidden, a cover read
+ * from the list's cache -- would be stepped twice by that, so a viewport
+ * holding one is never kept and draws as it always did. When the real pass
+ * does follow, the conditionals are put back first, so it sees the branch
+ * changes the run in front of it already took. */
+
+#define VB_MAX_CONDS 48
+
+struct vb_walk
+{
+    struct conditional *cond[VB_MAX_CONDS];
+    int last[VB_MAX_CONDS];
+    int n;
+    bool unkeepable;
+};
+
+static void vb_walk_line(struct skin_element *line, struct vb_walk *w);
+
+static void vb_walk_element(struct skin_element *e, struct vb_walk *w)
+{
+    struct conditional *c;
+
+    switch (e->type)
+    {
+        case TAG:
+            switch (e->tag->type)
+            {
+                case SKIN_TOKEN_VIEWPORT_ENABLE:
+                case SKIN_TOKEN_VAR_SET:
+                case SKIN_TOKEN_PEAKMETER:
+                case SKIN_TOKEN_PEAKMETER_LEFTBAR:
+                case SKIN_TOKEN_PEAKMETER_RIGHTBAR:
+                case SKIN_TOKEN_SPECTRUM_BARS:
+                case SKIN_TOKEN_TEXT_BOX:
+                case SKIN_TOKEN_VIEWPORT_CUSTOMLIST:
+                case SKIN_TOKEN_DRAW_INBUILTBAR:
+                case SKIN_TOKEN_LIST_ITEM_ALBUMART:
+                case SKIN_TOKEN_LIST_HEADER:
+                case SKIN_TOKEN_SUBLINE_SCROLL:
+                    w->unkeepable = true;
+                    break;
+                default:
+                    break;
+            }
+            break;
+        case CONDITIONAL:
+            c = SKINOFFSETTOPTR(skin_buffer, e->data);
+            if (c && w->n < VB_MAX_CONDS)
+            {
+                w->cond[w->n] = c;
+                w->last[w->n++] = c->last_value;
+            }
+            else if (c)
+                w->unkeepable = true;
+            for (int i = 0; i < e->children_count; i++)
+                vb_walk_line(get_child(e->children, i), w);
+            break;
+        default:
+            break;
+    }
+}
+
+/* One line as skin_render_line() walks it: its elements, and the branch
+ * lines of its conditionals */
+static void vb_walk_line(struct skin_element *line, struct vb_walk *w)
+{
+    if (!line)
+        return;
+    if (line->type == LINE_ALTERNATOR)
+    {
+        w->unkeepable = true;
+        return;
+    }
+    if (line->children_count == 0)
+        return;
+    for (struct skin_element *e = get_child(line->children, 0); e;
+         e = SKINOFFSETTOPTR(skin_buffer, e->next))
+        vb_walk_element(e, w);
+}
+
+static void vb_walk_viewport(struct skin_element *viewport, struct vb_walk *w)
+{
+    w->n = 0;
+    w->unkeepable = false;
+    if (!viewport->children_count)
+        return;
+    for (struct skin_element *line = get_child(viewport->children, 0); line;
+         line = SKINOFFSETTOPTR(skin_buffer, line->next))
+        vb_walk_line(line, w);
+}
+
+static void vb_restore(const struct vb_walk *w)
+{
+    for (int i = 0; i < w->n; i++)
+        w->cond[i]->last_value = w->last[i];
+}
+
+static uint32_t vb_hash;
+static bool vb_unhashable;
+static struct screen *vb_real;
+static struct screen vb_screen;
+/* The skin whose %VB viewports drew into the buffer last, and the buffer's
+ * generation then: another skin's draw there, or the buffer being loaded
+ * afresh, leaves nothing to keep */
+static const struct wps_data *vb_writer;
+static unsigned vb_writer_gen;
+
+#define VB_MIX(v)  (vb_hash = (vb_hash ^ (uint32_t)(uintptr_t)(v)) * 16777619u)
+
+static void vb_call(int op, int x, int y, int w, int h)
+{
+    const struct viewport *vp = *vb_real->current_viewport;
+
+    VB_MIX(op); VB_MIX(x); VB_MIX(y); VB_MIX(w); VB_MIX(h);
+    VB_MIX(vp->fg_pattern); VB_MIX(vp->bg_pattern);
+    VB_MIX(vp->drawmode); VB_MIX(vp->font);
+}
+
+static void vb_mix_str(const unsigned char *s)
+{
+    while (s && *s)
+        VB_MIX(*s++);
+    VB_MIX(0x100);
+}
+
+static void vb_mix_bm(const struct bitmap *bm)
+{
+    VB_MIX(bm->data); VB_MIX(bm->width); VB_MIX(bm->height);
+    VB_MIX(bm->format);
+}
+
+static void vb_fillrect(int x, int y, int w, int h) { vb_call(1, x, y, w, h); }
+static void vb_drawrect(int x, int y, int w, int h) { vb_call(2, x, y, w, h); }
+static void vb_fill_viewport(void) { vb_call(3, 0, 0, 0, 0); }
+static void vb_draw_border_viewport(void) { vb_call(4, 0, 0, 0, 0); }
+static void vb_clear_viewport(void) { vb_call(5, 0, 0, 0, 0); }
+static void vb_clear_display(void) { vb_call(6, 0, 0, 0, 0); }
+static void vb_drawpixel(int x, int y) { vb_call(7, x, y, 0, 0); }
+static void vb_drawline(int x1, int y1, int x2, int y2)
+{
+    vb_call(8, x1, y1, x2, y2);
+}
+static void vb_vline(int x, int y1, int y2) { vb_call(9, x, y1, y2, 0); }
+static void vb_hline(int x1, int x2, int y) { vb_call(10, x1, x2, y, 0); }
+static void vb_blendrect(int x, int y, int w, int h, unsigned opacity)
+{
+    vb_call(11, x, y, w, h);
+    VB_MIX(opacity);
+}
+static void vb_mono_bitmap(const unsigned char *src, int x, int y, int w,
+                           int h)
+{
+    vb_call(12, x, y, w, h);
+    VB_MIX(src);
+}
+static void vb_mono_bitmap_part(const unsigned char *src, int sx, int sy,
+                                int stride, int x, int y, int w, int h)
+{
+    vb_call(13, x, y, w, h);
+    VB_MIX(src); VB_MIX(sx); VB_MIX(sy); VB_MIX(stride);
+}
+static void vb_bitmap(const void *src, int x, int y, int w, int h)
+{
+    vb_call(14, x, y, w, h);
+    VB_MIX(src);
+}
+static void vb_bitmap_part(const void *src, int sx, int sy, int stride,
+                           int x, int y, int w, int h)
+{
+    vb_call(15, x, y, w, h);
+    VB_MIX(src); VB_MIX(sx); VB_MIX(sy); VB_MIX(stride);
+}
+static void vb_transparent_bitmap(const void *src, int x, int y, int w, int h)
+{
+    vb_call(16, x, y, w, h);
+    VB_MIX(src);
+}
+static void vb_transparent_bitmap_part(const void *src, int sx, int sy,
+                                       int stride, int x, int y, int w, int h)
+{
+    vb_call(17, x, y, w, h);
+    VB_MIX(src); VB_MIX(sx); VB_MIX(sy); VB_MIX(stride);
+}
+static void vb_bmp(const struct bitmap *bm, int x, int y)
+{
+    vb_call(18, x, y, 0, 0);
+    vb_mix_bm(bm);
+}
+static void vb_bmp_part(const struct bitmap *bm, int sx, int sy, int x, int y,
+                        int w, int h)
+{
+    vb_call(19, x, y, w, h);
+    VB_MIX(sx); VB_MIX(sy);
+    vb_mix_bm(bm);
+}
+static void vb_alpha_bitmap_part(const unsigned char *src, int sx, int sy,
+                                 int stride, int x, int y, int w, int h)
+{
+    vb_call(20, x, y, w, h);
+    VB_MIX(src); VB_MIX(sx); VB_MIX(sy); VB_MIX(stride);
+}
+static void vb_alpha_bitmap_part_img(const fb_data *image,
+                                     const unsigned char *alpha, int sx,
+                                     int sy, int x, int y, int w, int h,
+                                     int stride_image, int stride_alpha)
+{
+    vb_call(21, x, y, w, h);
+    VB_MIX(image); VB_MIX(alpha); VB_MIX(sx); VB_MIX(sy);
+    VB_MIX(stride_image); VB_MIX(stride_alpha);
+}
+static void vb_gradient_fillrect(int x, int y, int w, int h, unsigned start,
+                                 unsigned end)
+{
+    vb_call(22, x, y, w, h);
+    VB_MIX(start); VB_MIX(end);
+}
+static void vb_gradient_fillrect_part(int x, int y, int w, int h,
+                                      unsigned start, unsigned end,
+                                      int src_height, int row_skip)
+{
+    vb_call(23, x, y, w, h);
+    VB_MIX(start); VB_MIX(end); VB_MIX(src_height); VB_MIX(row_skip);
+}
+static void vb_nine_segment_bmp(const struct bitmap *bm, int x, int y, int w,
+                                int h)
+{
+    vb_call(24, x, y, w, h);
+    vb_mix_bm(bm);
+}
+static void vb_putsxy(int x, int y, const unsigned char *str)
+{
+    vb_call(25, x, y, 0, 0);
+    vb_mix_str(str);
+}
+static void vb_puts(int x, int y, const unsigned char *str)
+{
+    vb_call(26, x, y, 0, 0);
+    vb_mix_str(str);
+}
+static bool vb_puts_scroll(int x, int y, const unsigned char *str)
+{
+    vb_call(27, x, y, 0, 0);
+    vb_mix_str(str);
+    return false;
+}
+static bool vb_putsxy_scroll_func(int x, int y, const unsigned char *str,
+                                  void (*scroll_func)(struct scrollinfo *),
+                                  void *data, int x_offset)
+{
+    (void)x; (void)y; (void)str; (void)scroll_func; (void)data;
+    (void)x_offset;
+    vb_unhashable = true;
+    return false;
+}
+static void vb_putsf(int x, int y, const unsigned char *fmt, ...)
+{
+    (void)x; (void)y; (void)fmt;
+    vb_unhashable = true;
+}
+static void vb_putsxyf(int x, int y, const unsigned char *fmt, ...)
+{
+    (void)x; (void)y; (void)fmt;
+    vb_unhashable = true;
+}
+
+/* put_line()'s arguments, read as line.c reads its format: a '$' before
+ * another is plain text, and otherwise starts a code -- $t a string, $* a
+ * number for the code after it, $i and $I an icon, digits a number in
+ * place */
+static void vb_put_line(int x, int y, struct line_desc *line,
+                        const char *fmt, ...)
+{
+    va_list ap;
+
+    vb_call(28, x, y, 0, 0);
+    VB_MIX(line->height); VB_MIX(line->nlines); VB_MIX(line->line);
+    VB_MIX(line->text_color); VB_MIX(line->line_color);
+    VB_MIX(line->line_end_color); VB_MIX(line->shadow_color);
+    VB_MIX(line->shadow_x); VB_MIX(line->shadow_y);
+    VB_MIX(line->shadow_blur); VB_MIX(line->shadow_opacity);
+    VB_MIX(line->style); VB_MIX(line->scroll); VB_MIX(line->separator_height);
+    va_start(ap, fmt);
+    for (const char *f = fmt; *f; f++)
+    {
+        VB_MIX(*f);
+        if (*f != '$' || f[1] == '$')
+            continue;
+        while (*++f)
+        {
+            VB_MIX(*f);
+            if (*f == '*' || *f == 'i' || *f == 'I')
+                VB_MIX(va_arg(ap, int));
+            else if (*f == 't')
+                vb_mix_str((const unsigned char *)va_arg(ap, const char *));
+            else if (*f >= '0' && *f <= '9')
+                continue;
+            else if (*f != 's' && *f != 'S')
+                vb_unhashable = true;
+            if (*f != '*')
+                break;
+        }
+        if (!*f)
+            break;
+    }
+    va_end(ap);
+}
+static void vb_no_update(void) {}
+static void vb_no_update_rect(int x, int y, int w, int h)
+{
+    (void)x; (void)y; (void)w; (void)h;
+}
+static void vb_scroll_step(int pixels) { (void)pixels; }
+static bool vb_backdrop_load(const char *filename, char *buffer)
+{
+    (void)filename; (void)buffer;
+    vb_unhashable = true;
+    return false;
+}
+static void vb_backdrop_show(char *buffer)
+{
+    (void)buffer;
+    vb_unhashable = true;
+}
+
+/* The screen a %VB viewport is run against to be hashed: the real one for
+ * everything that only measures or sets state, the above for everything
+ * that would put a pixel anywhere */
+static void vb_screen_from(const struct screen *real)
+{
+    vb_screen = *real;
+    vb_screen.mono_bitmap = vb_mono_bitmap;
+    vb_screen.mono_bitmap_part = vb_mono_bitmap_part;
+    vb_screen.bitmap = vb_bitmap;
+    vb_screen.bitmap_part = vb_bitmap_part;
+    vb_screen.transparent_bitmap = vb_transparent_bitmap;
+    vb_screen.transparent_bitmap_part = vb_transparent_bitmap_part;
+    vb_screen.bmp = vb_bmp;
+    vb_screen.bmp_part = vb_bmp_part;
+    vb_screen.update_rect = vb_no_update_rect;
+    vb_screen.update_viewport_rect = vb_no_update_rect;
+    vb_screen.fillrect = vb_fillrect;
+    vb_screen.drawrect = vb_drawrect;
+    vb_screen.fill_viewport = vb_fill_viewport;
+    vb_screen.draw_border_viewport = vb_draw_border_viewport;
+    vb_screen.drawpixel = vb_drawpixel;
+    vb_screen.drawline = vb_drawline;
+    vb_screen.vline = vb_vline;
+    vb_screen.hline = vb_hline;
+    vb_screen.putsxy = vb_putsxy;
+    vb_screen.puts = vb_puts;
+    vb_screen.putsf = vb_putsf;
+    vb_screen.putsxyf = vb_putsxyf;
+    vb_screen.puts_scroll = vb_puts_scroll;
+    vb_screen.putsxy_scroll_func = vb_putsxy_scroll_func;
+    vb_screen.clear_display = vb_clear_display;
+    vb_screen.clear_viewport = vb_clear_viewport;
+    vb_screen.scroll_step = vb_scroll_step;
+    vb_screen.update = vb_no_update;
+    vb_screen.update_viewport = vb_no_update;
+    vb_screen.backdrop_load = vb_backdrop_load;
+    vb_screen.backdrop_show = vb_backdrop_show;
+    vb_screen.blendrect = vb_blendrect;
+    vb_screen.alpha_bitmap_part = vb_alpha_bitmap_part;
+    vb_screen.alpha_bitmap_part_img = vb_alpha_bitmap_part_img;
+    vb_screen.gradient_fillrect = vb_gradient_fillrect;
+    vb_screen.gradient_fillrect_part = vb_gradient_fillrect_part;
+    vb_screen.nine_segment_bmp = vb_nine_segment_bmp;
+    vb_screen.put_line = vb_put_line;
+}
+
+/* What a full refresh of this %VB viewport would draw, as a hash; 0 for a
+ * viewport that cannot be kept. Runs the viewport, so its conditionals have
+ * moved on: w holds where they were. */
+static uint32_t vb_key(struct gui_wps *gwps, struct skin_element *viewport,
+                       struct skin_viewport *svp, unsigned refresh_mode,
+                       struct vb_walk *w)
+{
+    struct wps_data *data = gwps->data;
+    struct skin_token_list *node;
+
+    vb_walk_viewport(viewport, w);
+    if (svp->vb_unkeepable || w->unkeepable)
+    {
+        svp->vb_unkeepable = true;
+        return 0;
+    }
+
+    vb_real = gwps->display;
+    vb_screen_from(vb_real);
+    vb_hash = 2166136261u;
+    vb_unhashable = false;
+    VB_MIX(svp); VB_MIX(data->backdrop_id);
+    VB_MIX(svp->vp.x); VB_MIX(svp->vp.y);
+    VB_MIX(svp->vp.width); VB_MIX(svp->vp.height);
+
+    gwps->display = &vb_screen;
+    vb_screen.clear_viewport();
+    if (viewport->children_count)
+        skin_render_viewport(get_child(viewport->children, 0), gwps, svp,
+                             refresh_mode);
+    gwps->display = vb_real;
+
+    for (node = SKINOFFSETTOPTR(skin_buffer, data->albumart); node;
+         node = SKINOFFSETTOPTR(skin_buffer, node->next))
+    {
+        struct skin_albumart *aa = skin_albumart_of(skin_buffer, node);
+        int handle;
+
+        if (!aa)
+            continue;
+        handle = playback_current_aa_hid(aa->slot);
+        VB_MIX(handle);
+        VB_MIX(handle >= 0 ? skin_albumart_gen(handle) : 0);
+        VB_MIX(aa->filtered_art); VB_MIX(aa->filtered_gen);
+        VB_MIX(aa->filtered_width); VB_MIX(aa->filtered_height);
+    }
+    if (vb_unhashable)
+        return 0;
+    return vb_hash ? vb_hash : 1;
+}
+
 /* The WPS's full-screen clear copies the backdrop, so it has to wait for the
  * %VB viewports ahead of it to redraw the buffer. Trap: the .sbs shares that
  * buffer (backdrops are matched by name) and draws into it while the WPS is
- * away, so clearing first puts the .sbs's layer on the WPS. */
-static void clear_wps_screen(struct screen *display)
+ * away, so clearing first puts the .sbs's layer on the WPS. ground_bg is
+ * the skin's background as parsed. Trap: never resolve the default
+ * viewport's bg_pattern instead -- it can already hold a resolved colour,
+ * which resolving turns a second time. */
+static void clear_wps_screen(struct screen *display, unsigned ground_bg)
 {
-    struct viewport *first_vp = display->set_viewport_ex(NULL, 0);
-    unsigned saved_bg = first_vp->bg_pattern;
-    first_vp->bg_pattern = dynamic_colors_resolve(saved_bg);
+    display->set_viewport_ex(NULL, 0);
+    unsigned saved_bg = display->get_background();
+    display->set_background(dynamic_colors_resolve(ground_bg));
     display->clear_viewport();
-    first_vp->bg_pattern = saved_bg;
+    display->set_background(saved_bg);
+}
+
+/* ---- %Vk stacks -----------------------------------------------------------
+ *
+ * Laid out when the render reaches a stack's first member, so the %Vd that
+ * show or hide its members must come earlier in the skin. Only whether a
+ * member is on show is weighed, never what it holds: a skin that wants a row
+ * to close up when it is empty hides it. When anything moves, every member
+ * that drew last pass is cleared where it stood and all of them draw in full,
+ * so the clears land before any member's new pixels. */
+
+#define STACK_MAX 32
+
+static bool stack_shown(const struct skin_viewport *vp)
+{
+    return !(vp->hidden_flags & (VP_DRAW_HIDDEN | VP_NEVER_VISIBLE));
+}
+
+static void stack_layout(struct screen *display, struct skin_element *from)
+{
+    struct skin_viewport *first = SKINOFFSETTOPTR(skin_buffer, from->data);
+    struct skin_viewport *m[STACK_MAX];
+    int off[STACK_MAX];
+    int n = 0, i, j, total = 0;
+    struct skin_element *el;
+
+    for (el = from; el && n < STACK_MAX;
+         el = SKINOFFSETTOPTR(skin_buffer, el->next))
+    {
+        struct skin_viewport *vp = SKINOFFSETTOPTR(skin_buffer, el->data);
+        if (vp && skin_vp_same_stack(vp, first))
+            m[n++] = vp;
+    }
+    /* by declared y; insertion keeps file order within a row */
+    for (i = 1; i < n; i++)
+    {
+        struct skin_viewport *v = m[i];
+        for (j = i; j > 0 && m[j - 1]->stack_decl_y > v->stack_decl_y; j--)
+            m[j] = m[j - 1];
+        m[j] = v;
+    }
+    for (i = 0; i < n; i = j)
+    {
+        int h = 0;
+        for (j = i; j < n && m[j]->stack_decl_y == m[i]->stack_decl_y; j++)
+        {
+            off[j] = total;
+            if (stack_shown(m[j]) && m[j]->vp.height > h)
+                h = m[j]->vp.height;
+        }
+        total += h;
+    }
+
+    int y = first->stack_top;
+    if (total < first->stack_height)
+    {
+        if (first->stack_align == 'c')
+            y += (first->stack_height - total) / 2;
+        else if (first->stack_align == 'b')
+            y += first->stack_height - total;
+    }
+
+    for (i = 0; i < n; i++)
+        if (stack_shown(m[i]) && m[i]->vp.y != y + off[i])
+            break;
+    if (i == n)
+        return;
+
+    for (i = 0; i < n; i++)
+    {
+        /* On show and not appearing: it drew last pass, where it stands */
+        if (stack_shown(m[i]) && !(m[i]->hidden_flags & VP_DRAW_WASHIDDEN))
+        {
+            display->scroll_stop_viewport(&m[i]->vp);
+            display->set_viewport_ex(&m[i]->vp, VP_FLAG_VP_SET_CLEAN);
+            m[i]->vp.bg_pattern = dynamic_colors_resolve(m[i]->dc_orig_bg);
+            display->clear_viewport();
+            skin_mark_dirty_rect(display->screen_type, m[i]->vp.x,
+                                 m[i]->vp.y, m[i]->vp.width,
+                                 m[i]->vp.height);
+        }
+    }
+    for (i = 0; i < n; i++)
+    {
+        m[i]->vp.y = y + off[i];
+        m[i]->stack_moved = stack_shown(m[i]);
+    }
 }
 
 void skin_render(struct gui_wps *gwps, unsigned refresh_mode)
@@ -1634,6 +2222,15 @@ void skin_render(struct gui_wps *gwps, unsigned refresh_mode)
     if (!skin_buffer)
         return;
 
+    /* The ground between the viewports, as the skin's default viewport was
+     * parsed: an original, so it can be resolved (see clear_wps_screen()). */
+    unsigned ground_bg = global_settings.bg_color;
+    viewport = SKINOFFSETTOPTR(skin_buffer, data->tree);
+    skin_viewport = viewport ?
+                    SKINOFFSETTOPTR(skin_buffer, viewport->data) : NULL;
+    if (skin_viewport)
+        ground_bg = skin_viewport->dc_orig_bg;
+
     /* Framebuffer is likely dirty */
     bool screen_clear_owed = false;
     if ((refresh_mode&SKIN_REFRESH_ALL) == SKIN_REFRESH_ALL)
@@ -1645,21 +2242,31 @@ void skin_render(struct gui_wps *gwps, unsigned refresh_mode)
         skin_mark_dirty(display->screen_type);
         /* should already be the default buffer */
         struct viewport * first_vp = display->set_viewport_ex(NULL, 0);
-        if (get_current_activity() == ACTIVITY_WPS)
+        if (whole_screen_activity())
         {
             bool dirty = (first_vp->flags & VP_FLAG_VP_SET_CLEAN)
                           == VP_FLAG_VP_DIRTY;
+            /* The tuner's .fms stands in for the WPS skin */
+            bool is_wps = gwps == skin_get_gwps(WPS, display->screen_type)
+                || gwps == skin_get_gwps_loaded(FM_SCREEN,
+                                                display->screen_type);
             /* A %VB skin always owes it: gwps_enter_wps()'s clear_display()
              * marks the screen clean, but what it copied was the .sbs's
              * layer, and whatever no foreground viewport covers keeps it.
-             * Only the WPS skin itself: a %we bar clearing here would blank
-             * the WPS under it. */
+             * Only the WPS skin clears, for that and for a palette's new
+             * background alike: a %we bar clearing here blanks the WPS
+             * under it, which then repaints only its changing lines. Trap:
+             * the bar must not even ask about the palette's clear -- the
+             * flag is taken once, and the WPS needs it. */
             screen_clear_owed = dirty
-                || (data->use_extra_framebuffer
-                    && gwps == skin_get_gwps(WPS, display->screen_type))
-                || dynamic_colors_resolve(first_vp->bg_pattern)
-                   != first_vp->bg_pattern
-                || dynamic_colors_screen_clear_needed();
+                || (is_wps
+                    && (data->use_extra_framebuffer
+                        || dynamic_colors_resolve(ground_bg) != ground_bg
+                        || dynamic_colors_screen_clear_needed()));
+            /* The clear takes a %we bar's static lines with it, such as its
+             * screen label, so the bar owes a full pass of its own. */
+            if (is_wps && screen_clear_owed)
+                skin_request_full_update(CUSTOM_STATUSBAR);
         }
         screen_clear_owed |= flip_clear_owed;
     }
@@ -1676,6 +2283,22 @@ void skin_render(struct gui_wps *gwps, unsigned refresh_mode)
         !strcmp(label,VP_DEFAULT_LABEL_STRING))
         refresh_mode = 0;
 
+    /* The backdrop layer can be kept while this skin drew it last and none of
+     * its %VB viewports is hidden, whose old pixels a redraw would clear.
+     * Once one viewport there redraws, the rest after it do, since they may
+     * overlap it. */
+    bool vb_keep = vb_writer == data
+                   && vb_writer_gen == skin_backdrop_generation();
+    for (viewport = SKINOFFSETTOPTR(skin_buffer, data->tree);
+         viewport && vb_keep;
+         viewport = SKINOFFSETTOPTR(skin_buffer, viewport->next))
+    {
+        skin_viewport = SKINOFFSETTOPTR(skin_buffer, viewport->data);
+        if (skin_viewport && skin_viewport->output_to_backdrop_buffer
+            && (skin_viewport->hidden_flags & VP_DRAW_HIDDEN))
+            vb_keep = false;
+    }
+
     bool art_checks_done = false;
     /* Taken and cleared before the pass, not after it: sb_busy_tick() sets
      * it from the tick, and a request landing mid-pass is then kept for the
@@ -1688,6 +2311,7 @@ void skin_render(struct gui_wps *gwps, unsigned refresh_mode)
     if (old_refresh_mode & (SKIN_REFRESH_DYNAMIC | SKIN_REFRESH_SCROLL))
         data->textbox_moving = false;
 
+    full_refresh = (old_refresh_mode&SKIN_REFRESH_ALL) == SKIN_REFRESH_ALL;
     for (viewport = SKINOFFSETTOPTR(skin_buffer, data->tree);
          viewport;
          viewport = SKINOFFSETTOPTR(skin_buffer, viewport->next))
@@ -1747,10 +2371,13 @@ void skin_render(struct gui_wps *gwps, unsigned refresh_mode)
              * nothing, so it does not count as the first foreground one. */
             if (screen_clear_owed && refresh_mode)
             {
-                clear_wps_screen(display);
+                clear_wps_screen(display, ground_bg);
                 screen_clear_owed = false;
             }
         }
+
+        if (skin_viewport->stack_first)
+            stack_layout(display, viewport);
 
         /* dont redraw the viewport if its disabled */
         if (skin_viewport->hidden_flags&VP_NEVER_VISIBLE)
@@ -1776,6 +2403,12 @@ void skin_render(struct gui_wps *gwps, unsigned refresh_mode)
             if (skin_viewport->output_to_backdrop_buffer)
                 backdrop_flipped = true;
         }
+        if (skin_viewport->stack_moved)
+        {
+            skin_viewport->stack_moved = false;
+            if (vp_refresh_mode)
+                vp_refresh_mode = SKIN_REFRESH_ALL;
+        }
 
         display->set_viewport_ex(&skin_viewport->vp, VP_FLAG_VP_SET_CLEAN);
 
@@ -1790,15 +2423,44 @@ void skin_render(struct gui_wps *gwps, unsigned refresh_mode)
         display->set_background(skin_viewport->vp.bg_pattern);
 
         bool drew = false;
-        if ((vp_refresh_mode&SKIN_REFRESH_ALL) == SKIN_REFRESH_ALL)
+        bool kept = false;
+        bool full = (vp_refresh_mode&SKIN_REFRESH_ALL) == SKIN_REFRESH_ALL;
+        if (skin_viewport->output_to_backdrop_buffer && full)
         {
-            display->clear_viewport();
-            drew = true;
+            struct vb_walk w;
+            uint32_t key = vb_key(gwps, viewport, skin_viewport,
+                                  vp_refresh_mode, &w);
+
+            kept = vb_keep && key && key == skin_viewport->vb_key;
+            if (!kept)
+            {
+                vb_restore(&w);
+                skin_viewport->vb_key = key;
+            }
         }
-        /* render */
-        if (viewport->children_count)
-            drew |= skin_render_viewport(get_child(viewport->children, 0), gwps,
-                                         skin_viewport, vp_refresh_mode);
+        if (kept)
+            drew = true;
+        else
+        {
+            if (full)
+            {
+                display->clear_viewport();
+                drew = true;
+            }
+            /* render */
+            if (viewport->children_count)
+                drew |= skin_render_viewport(get_child(viewport->children, 0),
+                                             gwps, skin_viewport,
+                                             vp_refresh_mode);
+            if (skin_viewport->output_to_backdrop_buffer && drew)
+            {
+                vb_keep = false;
+                vb_writer = data;
+                vb_writer_gen = skin_backdrop_generation();
+                if (!full)
+                    skin_viewport->vb_key = 0;
+            }
+        }
 
         /* Backdrop viewports are marked too, though what they draw lands in
          * the backdrop buffer rather than on screen: the region is the same
@@ -1812,17 +2474,18 @@ void skin_render(struct gui_wps *gwps, unsigned refresh_mode)
 
         refresh_mode = old_refresh_mode;
     }
+    full_refresh = false;
     skin_backdrop_set_buffer(-1, skin_viewport);
     skin_backdrop_show(data->backdrop_id);
     if (screen_clear_owed)
-        clear_wps_screen(display);
+        clear_wps_screen(display, ground_bg);
 
     if (backdrop_flipped && !flip_repainting)
     {
         /* A changed backdrop shows only where something clears to it. The
          * WPS's full pass clears the ground between its viewports; nothing
          * else does, so elsewhere the repaint is told to. */
-        flip_clear_owed = get_current_activity() != ACTIVITY_WPS;
+        flip_clear_owed = !whole_screen_activity();
         if (flip_clear_owed
             || (old_refresh_mode&SKIN_REFRESH_ALL) != SKIN_REFRESH_ALL)
         {
@@ -1885,6 +2548,7 @@ void skin_render_playlistviewer(struct playlistviewer* viewer,
         max = start_item + nb_lines;
 
     line = SKINOFFSETTOPTR(skin_buffer, viewer->line);
+    skin_tokens_offset_memo(true);
     while (start_item < max)
     {
         linebuf[0] = '\0';
@@ -1926,6 +2590,7 @@ void skin_render_playlistviewer(struct playlistviewer* viewer,
         info.offset++;
         start_item++;
     }
+    skin_tokens_offset_memo(false);
 
     flush_pending_blends(display, skin_viewport, &info);
 }

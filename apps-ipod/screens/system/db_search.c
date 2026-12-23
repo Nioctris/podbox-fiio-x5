@@ -10,13 +10,15 @@
  *
  * The scan passes no filter and no clause, so tagcache_get_next() crawls the
  * tag file sequentially instead of walking the master index. It runs when the
- * query settles, not per keystroke.
+ * query settles, not per keystroke; with Restrict Letters, a second crawl
+ * finds the letters the wheel may offer, on its first turn at a new place.
  *
  * Selecting a result returns a GO_TO_* code for root_menu.c to dispatch.
  *
- * Three settings shape it, under Library > Music > Search: how many results
- * are kept, how many letters must be typed before a scan runs, and which of
- * the three tags leads.
+ * Four settings shape it, under Library > Music > Search: how many results
+ * are kept, how many letters must be typed before a scan runs, which of the
+ * three tags leads, and whether the wheel offers only letters that find
+ * something.
  *
  * Parts, in order:
  *   - the matches
@@ -25,7 +27,6 @@
  *   - acting on a result
  ****************************************************************************/
 
-#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdbool.h>
@@ -37,6 +38,7 @@
 #include "lcd.h"
 #include "string-extra.h"
 #include "settings/settings.h"
+#include "system/text_match.h"
 #include "lang.h"
 #include "widgets/search_dialog.h"
 #include "widgets/splash.h"
@@ -198,36 +200,6 @@ static bool match_in_scope(int tag, const struct tagcache_search *tcs)
     return spoken == (active_scope != DB_SEARCH_MUSIC);
 }
 
-/* Whether `query` occurs in `text`, ignoring case. A typed apostrophe also
- * matches the typographic one (U+2019): the wheel offers only the first, and
- * tags are full of the second. */
-static bool text_matches(const char *text, const char *query)
-{
-    if (!strchr(query, '\''))
-        return strcasestr(text, query) != NULL;
-
-    for (; *text; text++)
-    {
-        const char *t = text;
-        const char *q = query;
-
-        for (; *q; q++)
-        {
-            if (*q == '\'' && !strncmp(t, "\xe2\x80\x99", 3))
-                t += 3;
-            else if (tolower((unsigned char)*t) == tolower((unsigned char)*q))
-                t++;
-            else
-                break;
-        }
-
-        if (!*q)
-            return true;
-    }
-
-    return false;
-}
-
 /* Under Split Album Artists an album-artist row is an artist, as the lists
  * show them: a joint string ("A; B") gives each of its artists whose name
  * matches, and a split artist's own string browses by their handle. Each
@@ -252,11 +224,11 @@ static bool add_artist_match(const char *name, long seek, const char *query)
     {
         const char *part = db_names_name(parts[i]);
 
-        if (text_matches(part, query) && part_once(parts[i])
+        if (text_match(part, query) && part_once(parts[i])
             && !add_match(tag_albumartist, part, db_names_handle(parts[i]), -1))
             return false;
     }
-    if (n > 0 || !text_matches(name, query))
+    if (n > 0 || !text_match(name, query))
         return true;
     seek = db_names_browse_seek(seek);
     if ((p = db_names_index(seek)) >= 0 && !part_once(p))
@@ -264,15 +236,21 @@ static bool add_artist_match(const char *name, long seek, const char *query)
     return add_match(tag_albumartist, name, seek, -1);
 }
 
+/* The tags this scope searches, in the order its setting lists them */
+static const int *scope_tags(void)
+{
+    return active_scope == DB_SEARCH_PODCAST
+           ? podcast_tags[global_settings.podcast_search_order]
+           : search_tags[active_scope == DB_SEARCH_SPOKEN
+                         ? global_settings.audiobook_search_order
+                         : global_settings.db_search_order];
+}
+
 static int run_search(const char *query, void *ctx)
 {
     char buf[TAGCACHE_BUFSZ];
     struct tagcache_search tcs;
-    const int *tags = active_scope == DB_SEARCH_PODCAST
-                      ? podcast_tags[global_settings.podcast_search_order]
-                      : search_tags[active_scope == DB_SEARCH_SPOKEN
-                                    ? global_settings.audiobook_search_order
-                                    : global_settings.db_search_order];
+    const int *tags = scope_tags();
     unsigned int i;
     bool split = db_names_active();
 
@@ -306,7 +284,7 @@ static int run_search(const char *query, void *ctx)
                     && !add_artist_match(buf, tcs.result_seek, query))
                     break;
             }
-            else if (text_matches(buf, query)
+            else if (text_match(buf, query)
                      && match_in_scope(tags[i], &tcs)
                      && !add_match(tags[i], buf, tcs.result_seek, tcs.idx_id))
                 break;
@@ -316,6 +294,76 @@ static int run_search(const char *query, void *ctx)
     }
 
     return match_count;
+}
+
+/* An album-artist string's letters as run_search() reads it: under Split
+ * Album Artists, those of each artist it names, else its own */
+static uint64_t artist_letters(const char *name, long seek,
+                               const char *before, const char *after)
+{
+    int parts[DB_FEATURED_MAX_GUESTS];
+    int n = db_names_joint_parts(seek, parts, ARRAYLEN(parts));
+    uint64_t bits = 0;
+
+    if (n == 0)
+        return search_letters_in(name, before, after);
+    for (int i = 0; i < n; i++)
+        bits |= search_letters_in(db_names_name(parts[i]), before, after);
+    return bits;
+}
+
+/* Names read between yields, so playback is not starved */
+#define LETTERS_YIELD   64
+/* Matching names in a row that add no letter before the scan stops: past
+ * that, a letter still missing is one only a few names allow, and leaving
+ * it off the wheel costs less than holding the wheel for the whole library */
+#define LETTERS_STALE   2000
+
+/* The same names and scope as run_search(), read to the end unless every
+ * letter turns up first or LETTERS_STALE matches in a row add none. Static
+ * buffers: only the UI thread runs it, and nothing it calls runs it again. */
+static uint64_t run_letters(const char *before, const char *after,
+                            uint64_t want, void *ctx)
+{
+    static char buf[TAGCACHE_BUFSZ];
+    static struct tagcache_search tcs;
+    const int *tags = scope_tags();
+    bool split = db_names_active();
+    uint64_t found = 0;
+    int names = 0, stale = 0;
+
+    (void)ctx;
+
+    for (unsigned int i = 0; i < ARRAYLEN(search_tags[0]); i++)
+    {
+        if (tags[i] < 0 || !tagcache_search(&tcs, tags[i]))
+            continue;
+
+        while ((found & want) != want && stale < LETTERS_STALE
+               && tagcache_get_next(&tcs, buf, sizeof(buf)))
+        {
+            uint64_t bits = split && tags[i] == tag_albumartist
+                ? artist_letters(buf, tcs.result_seek, before, after)
+                : search_letters_in(buf, before, after);
+
+            if (++names % LETTERS_YIELD == 0)
+                yield();
+            if (!bits)
+                continue;
+            /* the scope test costs more than the letters, so only for news */
+            if ((bits & ~found) && match_in_scope(tags[i], &tcs))
+            {
+                found |= bits;
+                stale = 0;
+            }
+            else
+                stale++;
+        }
+
+        tagcache_search_finish(&tcs);
+    }
+
+    return found;
 }
 
 /* ---- the provider ------------------------------------------------------- */
@@ -419,6 +467,8 @@ int db_search_run(void)
     /* str() is not a constant expression, so the title is filled in here
      * rather than in the initialiser above. */
     p.title = str(LANG_DB_SEARCH);
+    if (global_settings.db_search_restrict_letters)
+        p.letters = run_letters;
 
     match_count = 0;
     arena_used = 0;

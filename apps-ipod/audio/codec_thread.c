@@ -38,11 +38,11 @@
 #include "buffering.h"
 #include "dsp_core.h"
 #include "dsp_sample_io.h"
-#include "eq_cop.h"
 #include "metadata.h"
 #include "audio/codec_cop.h"
 #include "system/debug_log.h"
 #include "settings/settings.h"
+#include "playlist/playlist.h"
 
 /* Define LOGF_ENABLE to enable logf output in this file */
 /*#define LOGF_ENABLE*/
@@ -423,7 +423,7 @@ static long codec_get_command_callback(intptr_t *param)
 
 static bool codec_loop_track_callback(void)
 {
-    return global_settings.repeat_mode == REPEAT_ONE;
+    return playlist_repeat_mode() == REPEAT_ONE;
 }
 
 void codec_strip_filesize_callback(off_t size)
@@ -766,9 +766,6 @@ void INIT_ATTR codec_thread_init(void)
             IF_COP(, CPU));
     queue_enable_queue_send(&codec_queue, &codec_queue_sender_list,
                             codec_thread_id);
-
-    /* The EQ runs in this thread's DSP; its bands go to the COP */
-    eq_cop_init();
 }
 
 /* Obtain codec thread's current priority */

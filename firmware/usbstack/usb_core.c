@@ -54,6 +54,7 @@
 
 #ifdef USB_ENABLE_IAP
 #include "usb_iap.h"
+#include "usb_placeholder.h"
 #endif
 
 /* include order matters, include driver header before usb_drv.h */
@@ -75,8 +76,10 @@
 #include "ocotp-imx233.h"
 #elif defined(SANSA_CONNECT)
 #include "cryptomem-sansaconnect.h"
-#elif (CONFIG_STORAGE & STORAGE_ATA)
+#elif CONFIG_STORAGE_HAS(ATA)
 #include "ata.h"
+#elif CONFIG_STORAGE_HAS(SD)
+#include "usb_sd_serial.h"
 #endif
 
 #ifndef USB_MAX_CURRENT
@@ -169,6 +172,17 @@ USB_STRING_INITIALIZER(u"PodBox media player");
 static const struct usb_string_descriptor usb_string_iap_config =
 USB_STRING_INITIALIZER(u"iPod USB Interface");
 #define USB_STRING_INDEX_IAP_CONFIG USB_STRING_INDEX_MAX
+
+/* Identify As, any model but This Player: the names an Apple product gives.
+ * A head unit may look for them before opening the sound card -- a Uconnect 5
+ * opens no audio from an iPhone named PodBox. */
+static const struct usb_string_descriptor usb_string_apple =
+USB_STRING_INITIALIZER(u"Apple Inc.");
+static const struct usb_string_descriptor usb_string_ipod =
+USB_STRING_INITIALIZER(u"iPod");
+static const struct usb_string_descriptor usb_string_iphone =
+USB_STRING_INITIALIZER(u"iPhone");
+
 #endif
 
 static struct usb_string_descriptor usb_string_iSerial =
@@ -200,6 +214,20 @@ static int usb_charging_mode = USB_CHARGING_DISABLE;
 static int usb_charging_current_requested = 500;
 static struct timeout usb_no_host_timeout;
 static bool usb_no_host = false;
+
+#ifdef HAVE_USB_CHARGER_DETECTION
+static volatile bool usb_charger_host_seen;
+
+/* IRQ-safe: only latch the state and queue a thread-context budget update. */
+static void usb_charger_host_activity(void)
+{
+    if (!usb_charger_host_seen)
+    {
+        usb_charger_host_seen = true;
+        usb_charger_update();
+    }
+}
+#endif
 
 static int usb_no_host_callback(struct timeout *tmo)
 {
@@ -428,7 +456,7 @@ static void set_serial_descriptor(void)
         device_descriptor.iSerialNumber = 0;
     }
 }
-#elif (CONFIG_STORAGE & STORAGE_ATA)
+#elif CONFIG_STORAGE_HAS(ATA)
 /* If we don't know the device serial number, use the one
  * from the disk */
 static void set_serial_descriptor(void)
@@ -474,7 +502,7 @@ static void set_serial_descriptor(void)
         usb_string_iSerial.bLength = 2 + 2 * (1 + length * 2);
     }
 }
-#elif (CONFIG_STORAGE & STORAGE_RAMDISK)
+#elif CONFIG_STORAGE_HAS(RAMDISK)
 /* This "serial number" isn't unique, but it should never actually
    appear in non-testing use */
 static void set_serial_descriptor(void)
@@ -486,6 +514,12 @@ static void set_serial_descriptor(void)
         *p++ = hex[(2 * i + 1) & 0xF];
     }
     usb_string_iSerial.bLength = 68;
+}
+#elif CONFIG_STORAGE_HAS(SD)
+static void set_serial_descriptor(void)
+{
+    int n = usb_sd_serial(&usb_string_iSerial.wString[1]);
+    usb_string_iSerial.bLength = 2 + 2 * (1 + n);
 }
 #else
 static void set_serial_descriptor(void)
@@ -500,6 +534,9 @@ void usb_core_init(void)
     if (initialized)
         return;
 
+#ifdef HAVE_USB_CHARGER_DETECTION
+    usb_charger_host_seen = false;
+#endif
     usb_drv_init();
 
     /* class driver init functions should be safe to call even if the driver
@@ -521,6 +558,9 @@ void usb_core_init(void)
 #ifdef HAVE_USB_CHARGING_ENABLE
     usb_no_host = false;
     timeout_register(&usb_no_host_timeout, usb_no_host_callback, HZ*10, 0);
+#ifdef HAVE_USB_CHARGER_DETECTION
+    usb_charger_update();
+#endif
 #endif
     logf("usb_core_init() finished");
 }
@@ -549,6 +589,9 @@ bool usb_core_storage_pending(void)
 void usb_core_exit(void)
 {
     usb_core_do_set_config(0);
+    /* The disk goes back even with a bus reset pending, which made the
+     * SET_CONFIG(0) above keep it for the host */
+    usb_release_exclusive_storage();
 #ifdef USB_ENABLE_AUDIO
     usb_audio_host_gone();
 #endif
@@ -556,8 +599,18 @@ void usb_core_exit(void)
         usb_drv_exit();
         initialized = false;
     }
+    /* usb_thread drops a reset's deferred notify once the cable is out.
+     * Left set, the flag discards every SETUP of the next connection. */
+    bus_reset_pending = false;
+    have_pending_request = false;
+    control_cancelled = false;
+    set_ep0_state(EP0_READY);
     usb_state = DEFAULT;
 #ifdef HAVE_USB_CHARGING_ENABLE
+#ifdef HAVE_USB_CHARGER_DETECTION
+    timeout_cancel(&usb_no_host_timeout);
+    usb_charger_host_seen = false;
+#endif
     usb_no_host = false;
     usb_charging_maxcurrent_change(usb_charging_maxcurrent());
 #endif
@@ -565,7 +618,10 @@ void usb_core_exit(void)
 }
 
 /* for sending/receiving control data */
-static uint8_t usb_control_data[256] USB_DEVBSS_ATTR;
+/* 1024: iAP's HID reports run to 768 bytes, which hosts may read with
+ * GET_REPORT, and a Uconnect 5 sends its iAP2 certificate in 257-byte
+ * SET_REPORTs. A longer request is stalled, and the car drops the link. */
+static uint8_t usb_control_data[1024] USB_DEVBSS_ATTR;
 
 void usb_core_handle_transfer_completion(
     struct usb_transfer_completion_event_data* event)
@@ -872,13 +928,18 @@ static void control_request_handler_drivers(struct usb_ctrlrequest* req, uint8_t
                 (req->bRequestType & USB_TYPE_MASK) == USB_TYPE_STANDARD) {
             if(req->bRequest == USB_REQ_SET_INTERFACE) {
                 logf("usb_core: SET INTERFACE 0x%x 0x%x", req->wValue, req->wIndex);
-                if(driver->set_interface && driver->set_interface(req->wIndex, req->wValue) >= 0) {
+                /* A driver without set_interface has only alternate
+                 * setting 0, which a host may still select (Windows does
+                 * through SELECT_INTERFACE). */
+                if(driver->set_interface ?
+                   driver->set_interface(req->wIndex, req->wValue) >= 0 :
+                   req->wValue == 0) {
                     usb_core_control_response(USB_CONTROL_ACK, NULL, 0);
                     handled = true;
                 }
                 break;
             } else if(req->bRequest == USB_REQ_GET_INTERFACE) {
-                int alt = -1;
+                int alt = 0;    /* the only one, without get_interface */
                 logf("usb_core: GET INTERFACE 0x%x", req->wIndex);
 
                 if(driver->get_interface)
@@ -904,6 +965,20 @@ static void control_request_handler_drivers(struct usb_ctrlrequest* req, uint8_t
     }
 }
 
+#ifdef USB_ENABLE_IAP
+static const struct usb_string_descriptor* identity_string(int index)
+{
+    const struct usb_identity* id = usb_identity();
+    if(!drivers[USB_DRIVER_IAP]->enabled || !id->product_id)
+        return NULL;
+    if(index == USB_STRING_INDEX_MANUFACTURER)
+        return &usb_string_apple;
+    if(index == USB_STRING_INDEX_PRODUCT)
+        return id->phone ? &usb_string_iphone : &usb_string_ipod;
+    return NULL;
+}
+#endif
+
 static void request_handler_device_get_descriptor(struct usb_ctrlrequest* req, uint8_t* reqdata, size_t reqdata_size)
 {
     int size;
@@ -914,17 +989,29 @@ static void request_handler_device_get_descriptor(struct usb_ctrlrequest* req, u
 
     switch(type) {
         case USB_DT_DEVICE:
+            device_descriptor.idVendor = USB_VENDOR_ID;
             device_descriptor.idProduct = USB_PRODUCT_ID;
 #ifdef USB_ENABLE_IAP
             /* Identify As, only with Accessory Protocol on; the sound
              * card's own ID below still wins */
             if(drivers[USB_DRIVER_IAP]->enabled && usb_identity()->product_id)
+            {
+                /* Apple's, which the player's own may not be */
+                device_descriptor.idVendor = 0x05ac;
                 device_descriptor.idProduct = usb_identity()->product_id;
+            }
 #endif
 #if defined(USB_ENABLE_AUDIO) && defined(USB_PRODUCT_ID_AUDIO)
             if(drivers[USB_DRIVER_AUDIO]->enabled)
                 device_descriptor.idProduct = USB_PRODUCT_ID_AUDIO;
 #endif
+            /* Drive Only is a common USB stick (a SanDisk Cruzer Blade):
+             * some car stereos stop at Apple's IDs and never configure */
+            if(usb_drive_only())
+            {
+                device_descriptor.idVendor = 0x0781;
+                device_descriptor.idProduct = 0x5567;
+            }
             device_descriptor.bNumConfigurations = offered_configs();
             ptr = &device_descriptor;
             size = sizeof(struct usb_device_descriptor);
@@ -965,6 +1052,12 @@ static void request_handler_device_get_descriptor(struct usb_ctrlrequest* req, u
             }
 
             config_descriptor.bNumInterfaces = config_states[index].num_interfaces;
+#ifdef USB_ENABLE_IAP
+            if(config_descriptor.bNumInterfaces == 0) {
+                size += usb_placeholder_descriptor(reqdata + size);
+                config_descriptor.bNumInterfaces = 1;
+            }
+#endif
             config_descriptor.bConfigurationValue = index + 1;
             config_descriptor.wTotalLength = (uint16_t)size;
 #ifdef USB_ENABLE_IAP
@@ -982,6 +1075,13 @@ static void request_handler_device_get_descriptor(struct usb_ctrlrequest* req, u
             if((unsigned)index < USB_STRING_INDEX_MAX) {
                 size = usb_strings[index]->bLength;
                 ptr = usb_strings[index];
+#ifdef USB_ENABLE_IAP
+                const struct usb_string_descriptor* s = identity_string(index);
+                if(s) {
+                    size = s->bLength;
+                    ptr = s;
+                }
+#endif
             }
 #ifdef USB_ENABLE_IAP
             else if(index == USB_STRING_INDEX_IAP_CONFIG) {
@@ -1059,7 +1159,7 @@ static void usb_core_set_address(uint8_t address)
     usb_state = ADDRESS;
 }
 
-#if !defined(HAVE_PRIORITY_SCHEDULING)
+#if !defined(HAVE_PRIORITY_SCHEDULING) || defined(BOOTLOADER)
 #define thread_set_priority(...)
 #define thread_get_priority(...)
 #endif /* HAVE_PRIORITY_SCHEDULING */
@@ -1427,6 +1527,9 @@ void usb_core_bus_reset(void)
     usb_record_waypoint(USB_WP_BUS_RESET, 0, 0);
 #endif
     usb_log(USB_LOG_BUS_RESET, usb_drv_port_speed(), 0, 0, 0);
+#ifdef HAVE_USB_CHARGER_DETECTION
+    usb_charger_host_activity();
+#endif
     logf("usb_core: bus reset");
     if(bus_reset_pending) {
         return;
@@ -1453,7 +1556,11 @@ static void signal_xfer_complete(int ep, struct usb_ctrlrequest* req, int status
 
 static void process_setup_request(struct usb_ctrlrequest* req) {
     control_cancelled = false;
-    set_ep0_state(req->bRequestType & USB_DIR_IN ? EP0_HANDLING_TX_CONTROL : EP0_HANDLING_RX_CONTROL);
+    /* With no data stage the status stage is IN whatever the direction bit
+     * says (USB 2.0 8.5.3), so a zero-length IN request is handled as a
+     * no-data OUT one. */
+    set_ep0_state((req->bRequestType & USB_DIR_IN) && req->wLength ?
+                  EP0_HANDLING_TX_CONTROL : EP0_HANDLING_RX_CONTROL);
 
     if(ep0_state == EP0_HANDLING_TX_CONTROL || req->wLength == 0) {
         signal_xfer_complete(EP_CONTROL | USB_DIR_IN, req, 0, 0);
@@ -1625,6 +1732,9 @@ void usb_core_setup_received(struct usb_ctrlrequest* req) {
             req->wValue | (uint32_t)req->wIndex << 16,
             req->wLength | (uint32_t)(bus_reset_pending ? USB_LOG_SETUP_DROPPED :
                             ep0_state != EP0_READY ? USB_LOG_SETUP_QUEUED : 0) << 16);
+#ifdef HAVE_USB_CHARGER_DETECTION
+    usb_charger_host_activity();
+#endif
     if(bus_reset_pending) {
         logf("usb_core: bus resetting tick=%lu", current_tick);
         return;
@@ -1680,24 +1790,25 @@ void usb_core_control_response(enum usb_control_response response, const void* d
 
     switch(ep0_state) {
     case EP0_HANDLING_TX_CONTROL:
-        if(size == 0) {
-            /* non-data control-in */
-            set_ep0_state(EP0_EXPECT_TX_STATUS_COMP);
-            usb_drv_recv_nonblocking(EP_CONTROL, NULL, 0);
-        } else {
-            /* control-in data phase */
-            set_ep0_state(EP0_EXPECT_TX_DATA_STATUS_COMP);
-            /* prepare for a status packet before sending data.
-             * note that it is driver and host-dependent that which completion
-             * of the following two commands is notified first. */
-            usb_drv_recv_nonblocking(EP_CONTROL, NULL, 0);
-            /* send data packets */
-            usb_drv_send_nonblocking(EP_CONTROL, (void*)data, size);
-        }
+        /* A device never sends more than the host asked for (USB 2.0 9.3.5);
+         * a class driver's descriptor may be longer. */
+        if(size > handling_request.wLength)
+            size = handling_request.wLength;
+        /* control-in data phase. wLength is not 0 here, so the host reads a
+         * data stage even when there is nothing to send: an empty reply is
+         * an empty packet. */
+        set_ep0_state(EP0_EXPECT_TX_DATA_STATUS_COMP);
+        /* prepare for a status packet before sending data.
+         * note that it is driver and host-dependent that which completion
+         * of the following two commands is notified first. */
+        usb_drv_recv_nonblocking(EP_CONTROL, NULL, 0);
+        /* send data packets */
+        usb_drv_send_nonblocking(EP_CONTROL, (void*)data, size);
         break;
     case EP0_HANDLING_RX_CONTROL:
-        if(size == 0) {
-            /* non-data control-out */
+        if(size == 0 || handling_request.wLength == 0) {
+            /* non-data control-out, or control-in with wLength 0, whose
+             * handler may still offer data: there is no data stage */
             set_ep0_state(EP0_EXPECT_RX_STATUS_COMP);
             /* send status packet*/
             usb_drv_send_nonblocking(EP_CONTROL, NULL, 0);
@@ -1750,8 +1861,25 @@ int usb_charging_maxcurrent(void)
         return 100;
     if (usb_state == CONFIGURED)
         return usb_charging_current_requested;
+#ifdef HAVE_USB_CHARGER_DETECTION
+    /* A recognized charger signature, until a host resets the bus or sends
+     * a request. */
+    if (!usb_charger_host_seen)
+    {
+        int detected_ma = usb_drv_charger_current();
+        if (detected_ma > 0)
+            return detected_ma;
+    }
+#endif
     if (usb_charging_mode == USB_CHARGING_FORCE && usb_no_host)
         return 500;
     return 100;
 }
+
+#ifdef HAVE_USB_CHARGER_DETECTION
+int usb_core_host_current(void)
+{
+    return usb_state == CONFIGURED ? usb_charging_current_requested : -1;
+}
+#endif
 #endif

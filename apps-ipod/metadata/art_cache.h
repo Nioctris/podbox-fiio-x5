@@ -12,6 +12,7 @@
 #include "system/bg_task.h"
 #include "draw/img_filter.h"  /* struct img_filter, the caller-supplied chain */
 #include "art_sizes.h"       /* enum art_layout, named by the file header */
+#include "draw/palette_extract.h" /* struct found_palette */
 
 struct bitmap;
 
@@ -31,8 +32,15 @@ struct bitmap;
  *   5 -> 6: list 46 -> 44 (fits 4 rows of 46px).
  *   6 -> 7: coverflow back to 128 (140 tore the angled slides).
  *   7 -> 8: header gained 'layout'; coverflow thumbs are stored column-major so
- *           the carousel can read one straight into a slide. */
-#define ART_CACHE_FORMAT_VERSION 8
+ *           the carousel can read one straight into a slide.
+ * A screen whose carousel is not 128px wide caches other pixels under the
+ * same names, so its coverflow size goes in the top byte: a library moved
+ * between players of different screens regenerates rather than loading
+ * thumbnails the carousel refuses. Such a screen's list size differs too,
+ * and its low byte is 9 from when it did not.
+ *   8 -> 9 (other screens only): list follows the screen. */
+#define ART_CACHE_FORMAT_VERSION \
+    (ART_CACHE_COVERFLOW_DIM == 128 ? 8 : (9 | ART_CACHE_COVERFLOW_DIM << 8))
 
 struct art_cache_header
 {
@@ -63,6 +71,9 @@ void art_cache_init(void);
 /* tools/artcache_pb: one caching pass with no thread, recording the
  * database's marks when it completes; 'rebuild' purges first. */
 enum bg_result art_cache_tool_run(bool rebuild);
+/* After a pass that failed: whether a thumbnail or its record could not be
+ * written, rather than the database not read to the end */
+bool art_cache_tool_write_failed(void);
 #endif
 
 /* Load a cached .aat thumbnail from an open fd, area-average downscaled to
@@ -78,6 +89,12 @@ enum bg_result art_cache_tool_run(bool rebuild);
  * describe the album rather than anyone's treatment of it. */
 int art_cache_load_aat(int fd, struct bitmap *bm, int max_size,
                        const struct img_filter *filter);
+
+/* Up to ART_CACHE_MULTI_MAX sizes of one thumbnail from a single read of it:
+ * each bms[k] as art_cache_load_aat() would make it, unfiltered, its data
+ * already holding width x height fb_data. True when all n were made. */
+#define ART_CACHE_MULTI_MAX 4
+bool art_cache_load_aat_multi(int fd, struct bitmap *const *bms, int n);
 
 
 /* True while a generation pass is running. Drives the status-bar %lc token. */
@@ -179,6 +196,13 @@ unsigned int art_cache_dir_hash(const char *dir);
  * the RAM database does not hold, its own folder's. 0 for a path with no
  * folder. */
 unsigned int art_cache_track_key(const char *path);
+
+/* The palette of the coverflow thumbnail under 'key', worked out when the
+ * thumbnail was made: no disk, any thread. False when there is none here;
+ * *known then says whether that means the key has no art, every thumbnail's
+ * palette being kept, or only that this one is not kept yet. */
+bool art_cache_palette(unsigned int key, struct found_palette *out,
+                       bool *known);
 bool art_cache_lookup_hash(unsigned int dir_hash, int size_index,
                            char *out, int out_len, bool *is_fallback);
 
@@ -197,6 +221,14 @@ void art_cache_thumb_path(unsigned int dir_hash, int size_index,
  * rather than a partial one. Read by the health screen
  * (screens/system/art_health.c); absent until a pass has completed. */
 const char *art_cache_noart_list(bool artists);
+
+/* Now Playing's Line In picture, kept beside the placeholder at the "wps"
+ * size: its path in 'out', and whether it is there, made from the image
+ * 'stamp' names. Not a hash, so the orphan sweep spares it; a purge takes
+ * it, and the next Line In makes it again from the shipped image with
+ * art_cache_line_in_write(), as it does for a new image. */
+bool art_cache_line_in(char *out, int out_len, uint16_t stamp);
+bool art_cache_line_in_write(const struct bitmap *bm, uint16_t stamp);
 
 /* Number of configured thumbnail sizes, and accessors for each. */
 int         art_cache_num_sizes(void);

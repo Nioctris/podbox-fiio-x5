@@ -49,11 +49,18 @@ void dynamic_colors_check_extraction(int aa_slot);
 struct skin_albumart;
 void skin_albumart_filter(int aa_slot, struct skin_albumart *aa);
 
-/* Which run of buffered art the filter guards refer to. It moves whenever the
- * art changes, so `filtered_gen == skin_albumart_gen()` is the question "is
- * what I rendered still this track's cover?" -- one a handle id cannot answer
- * on its own, since buflib reissues ids. Compared, never interpreted. */
-unsigned skin_albumart_gen(void);
+/* The same for a skin that is not on screen, ahead of its next render, a band
+ * of rows per call: true while there is more to do, false once every blurring
+ * %Cl it has is current. For the bar under Now Playing, so leaving it finds
+ * the cover already blurred. UI thread only. */
+struct wps_data;
+bool skin_albumart_prefilter(struct wps_data *data);
+
+/* When `handle` was last opened, as a count of art loads; 0 for one not
+ * remembered. A blur whose handle matches and whose stamp equals this is
+ * still that cover -- a question a handle id cannot answer on its own, since
+ * buflib reissues ids. Compared, never interpreted. */
+unsigned skin_albumart_gen(int handle);
 
 /* Playback has loaded a new art bitmap, and `handle` is where it put it. Two
  * things follow: the chain owes that buffer a pass, and any record of having
@@ -103,11 +110,35 @@ bool dynamic_colors_pending(void);
  * use. */
 bool dynamic_colors_roles(unsigned int *dominant, unsigned int *vivid);
 
+/* The colours a built-in screen draws with -- System Info, Signal Path, the
+ * EQ editor, About and the like. With an album palette in use: a ground
+ * taken near black or near white from the album's dominant colour, white or
+ * black text, and two accents from its vivid colour, so the album shows in
+ * the tint and the accents and never costs the text its contrast. Without
+ * one: the theme's own pair, its selector colour as both accents where that
+ * reads against the background, else the foreground. */
+struct screen_palette
+{
+    unsigned bg, surface;       /* the ground, and a card or node on it */
+    unsigned fg, dim;           /* text, and secondary text */
+    unsigned accent;            /* the selection, the line, a curve */
+    unsigned accent2;           /* a measurement: a gauge's fill */
+    bool album;                 /* from the album, not the theme */
+};
+void dynamic_colors_screen(struct screen_palette *c);
+
 /* The same pair worked out from the art the cache keeps under `hash` (an
- * album's cover, a person's picture), whatever is playing: one small
- * thumbnail read. False when the cache has none. UI thread only. */
+ * album's cover, a person's picture), whatever is playing: kept by the
+ * cache, or else one small thumbnail read. False when the cache has none.
+ * UI thread only. */
 bool dynamic_colors_palette_of(unsigned int hash, unsigned int *dominant,
                                unsigned int *vivid);
+
+/* The colours of the track at `path`, put up now rather than when it starts
+ * playing: for a screen that has just chosen what plays, as the radio's tune
+ * has, whose track starts half a second later. Only from the art cache's
+ * palettes, so nothing is read; false when it keeps none. UI thread only. */
+bool dynamic_colors_show_next(const char *path);
 
 
 #endif /* SKIN_ALBUMART_COLOR_H */

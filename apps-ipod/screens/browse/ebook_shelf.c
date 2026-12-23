@@ -34,7 +34,7 @@
 #include "kernel.h"
 #include "file.h"
 #include "lang.h"
-#include "strnatcmp.h"
+#include "system/collate.h"
 #include "widgets/list.h"
 #include "widgets/menu.h"
 #include "widgets/search_dialog.h"
@@ -56,6 +56,8 @@
 #include "metadata/book_marks.h"     /* the Bookmarks row */
 #include "bitmaps/podbox_icon_artist.h"
 #include "bitmaps/podbox_icon_book.h"
+#include "settings/menu_layout.h"
+#include "system/text_match.h"
 #include "ebook_shelf.h"
 
 /* ------------------------------------------------------------------ *
@@ -112,24 +114,68 @@ static char series_shown[TS_BOOK_SERIES];
 static char search_text[SEARCH_MAX_QUERY + 1];
 static char select_path[MAX_PATH];  /* a book to put the cursor on, or "" */
 
-/* The top level's rows: those with a book to show, in this order */
+/* The top level's rows: those with a book to show, in this order, named by
+ * books_rows[] */
 static const struct
 {
-    int lang_id;
     int kind;                   /* enum book_shelf, or a SHOW_ */
 } top_row[] = {
-    { LANG_DB_SEARCH,               SHOW_SEARCH },
-    { LANG_BOOK_SHELF_ROW_FINISHED, BOOK_SHELF_FINISHED },
-    { LANG_BOOK_SHELF_ROW_PROGRESS, BOOK_SHELF_IN_PROGRESS },
-    { LANG_BOOK_SHELF_ROW_NEW,      BOOK_SHELF_NOT_STARTED },
-    { LANG_BY_TITLE,                SHOW_TITLES },
-    { LANG_BY_AUTHOR,               SHOW_AUTHORS },
-    { LANG_BY_SUBJECT,              SHOW_SUBJECTS },
-    { LANG_BY_SERIES,               SHOW_SERIES_ALL },
-    { LANG_READING_STATS,           SHOW_STATS },
+    { SHOW_SEARCH },
+    { BOOK_SHELF_FINISHED },
+    { BOOK_SHELF_IN_PROGRESS },
+    { BOOK_SHELF_NOT_STARTED },
+    { SHOW_TITLES },
+    { SHOW_AUTHORS },
+    { SHOW_SUBJECTS },
+    { SHOW_SERIES_ALL },
+    { SHOW_STATS },
 };
 static int top_kinds[ARRAYLEN(top_row)];
 static int top_ct;
+/* Whether a top row has anything to show, from the last load */
+static bool top_have[ARRAYLEN(top_row)];
+
+/* The same rows as a layout (settings/menu_layout.c): which are shown, and in
+ * what order. Search and By Title are the ways in that always work. */
+static const struct layout_row books_rows[] = {
+    { LAYOUT_KEY("search"),     LANG_DB_SEARCH,               LAYOUT_KEEP },
+    { LAYOUT_KEY("finished"),   LANG_BOOK_SHELF_ROW_FINISHED, 0 },
+    { LAYOUT_KEY("inprogress"), LANG_BOOK_SHELF_ROW_PROGRESS, 0 },
+    { LAYOUT_KEY("new"),        LANG_BOOK_SHELF_ROW_NEW,      0 },
+    { LAYOUT_KEY("bytitle"),    LANG_BY_TITLE,                LAYOUT_KEEP },
+    { LAYOUT_KEY("byauthor"),   LANG_BY_AUTHOR,               0 },
+    { LAYOUT_KEY("bysubject"),  LANG_BY_SUBJECT,              0 },
+    { LAYOUT_KEY("byseries"),   LANG_BY_SERIES,               0 },
+    { LAYOUT_KEY("stats"),      LANG_READING_STATS,           0 },
+};
+_Static_assert(ARRAYLEN(books_rows) == ARRAYLEN(top_row),
+               "a layout row for each top row, in the same order");
+
+static const struct menu_layout books_layout = {
+    books_rows, ARRAYLEN(books_rows), true, &global_settings.books_layout,
+    NULL, 0,
+};
+
+LAYOUT_CFG_HANDLERS(books_layout, books_layout)
+
+int ebook_shelf_layout_editor(void)
+{
+    return layout_editor(&books_layout, str(LANG_EBOOKS), NULL, NULL);
+}
+
+/* The top level's rows, in the layout's order, leaving out the hidden ones
+ * and those with nothing to show */
+static void build_top(void)
+{
+    top_ct = 0;
+    for (int pos = 0; showing == SHOW_TOP && pos < books_layout.count; pos++)
+    {
+        int k = layout_row_at(&books_layout, pos);
+
+        if (top_have[k] && !layout_hidden(&books_layout, k))
+            top_kinds[top_ct++] = k;
+    }
+}
 
 static bool claim(void)
 {
@@ -269,8 +315,8 @@ static bool collect_place(const char *path, int pct, bool finished,
 
 static int compare_rows(const void *a, const void *b)
 {
-    return strnatcasecmp(names + books[*(const int *)a].title,
-                         names + books[*(const int *)b].title);
+    return collate_natcmp(names + books[*(const int *)a].title,
+                          names + books[*(const int *)b].title);
 }
 
 static int compare_recent(const void *a, const void *b)
@@ -282,8 +328,8 @@ static int compare_recent(const void *a, const void *b)
 
 static int compare_authors(const void *a, const void *b)
 {
-    int c = strnatcasecmp(names + books[*(const int *)a].author,
-                          names + books[*(const int *)b].author);
+    int c = collate_natcmp(names + books[*(const int *)a].author,
+                           names + books[*(const int *)b].author);
 
     return c ? c : compare_rows(a, b);
 }
@@ -291,7 +337,7 @@ static int compare_authors(const void *a, const void *b)
 /* By Subject's rows are the subjects themselves, as offsets into the names */
 static int compare_subjects(const void *a, const void *b)
 {
-    return strnatcasecmp(names + *(const int *)a, names + *(const int *)b);
+    return collate_natcmp(names + *(const int *)a, names + *(const int *)b);
 }
 
 /* A series' books by their number in it, the unnumbered last by title */
@@ -418,16 +464,15 @@ static void load(void)
               global_settings.book_sort_by == BOOKS_SORT_AUTHOR_NAME
               && showing != SHOW_AUTHOR ? compare_authors : compare_rows);
 
-    top_ct = 0;
-    for (size_t k = 0; showing == SHOW_TOP && k < ARRAYLEN(top_row); k++)
+    for (size_t k = 0; k < ARRAYLEN(top_row); k++)
     {
         int kind = top_row[k].kind;
 
-        if (kind == SHOW_SUBJECTS ? subjects
-            : kind == SHOW_SERIES_ALL ? series
-            : kind >= SHOW_TITLES ? book_ct > 0 : counts[kind] > 0)
-            top_kinds[top_ct++] = k;
+        top_have[k] = kind == SHOW_SUBJECTS ? subjects
+                    : kind == SHOW_SERIES_ALL ? series
+                    : kind >= SHOW_TITLES ? book_ct > 0 : counts[kind] > 0;
     }
+    build_top();
 }
 
 /* ------------------------------------------------------------------ *
@@ -475,7 +520,7 @@ static const char *get_name(int n, void *data, char *buffer, size_t len)
     if (showing == SHOW_SUBJECTS || showing == SHOW_SERIES_ALL)
         return names + rows[n];
     if (b < 0)
-        return str(top_row[top_kinds[n]].lang_id);
+        return str(books_rows[top_kinds[n]].lang_id);
     return names + books[b].title;  /* how far through is %Lr's, for a gauge */
 }
 
@@ -708,13 +753,36 @@ static bool book_menu(int b)
     return menu_exit != GO_TO_PREVIOUS;
 }
 
+static int top_row_at(int pos)
+{
+    return pos < top_rows() ? top_kinds[pos] : -1;
+}
+
 static int action_cb(int action, struct gui_synclist *lists)
 {
     int n, b;
 
+    if (layout_carried() == &books_layout)
+        return layout_carry_action(action, lists, top_row_at, build_top);
     if (action != ACTION_STD_CONTEXT)
         return action;
     n = gui_synclist_get_sel_pos(lists);
+    /* A top row: moved or hidden, as a menu row is */
+    if (n < top_rows())
+    {
+        switch (layout_hold(&books_layout, top_kinds[n], n, lists, -1))
+        {
+            case LAYOUT_HOLD_HIDDEN:
+                build_top();
+                gui_synclist_set_nb_items(lists, top_rows() + row_ct);
+                gui_synclist_select_item(lists,
+                                         MIN(n, top_rows() + row_ct - 1));
+                break;
+            case LAYOUT_HOLD_USB:
+                return ACTION_STD_MENU;
+        }
+        return ACTION_REDRAW;
+    }
     b = book_at(n);
     if (b < 0 || !book_menu(b))
         return ACTION_REDRAW;
@@ -849,8 +917,8 @@ static int show(char *path, size_t size, int *selection, int *list)
 
 static int compare_search_authors(const void *a, const void *b)
 {
-    return strnatcasecmp(names + (*(const int *)a & ~SEARCH_AUTHOR),
-                         names + (*(const int *)b & ~SEARCH_AUTHOR));
+    return collate_natcmp(names + (*(const int *)a & ~SEARCH_AUTHOR),
+                          names + (*(const int *)b & ~SEARCH_AUTHOR));
 }
 
 static int search_scan(const char *query, void *ctx)
@@ -866,7 +934,7 @@ static int search_scan(const char *query, void *ctx)
     {
         const char *a = names + books[i].author;
 
-        if (!strcasestr(a, query))
+        if (!text_match(a, query))
             continue;
         for (k = 0; k < row_ct; k++)
             if (!strcmp(names + (rows[k] & ~SEARCH_AUTHOR), a))
@@ -877,7 +945,7 @@ static int search_scan(const char *query, void *ctx)
     qsort(rows, row_ct, sizeof(*rows), compare_search_authors);
     authors = row_ct;
     for (int i = 0; query[0] && i < book_ct; i++)
-        if (strcasestr(names + books[i].title, query))
+        if (text_match(names + books[i].title, query))
             rows[row_ct++] = i;
     qsort(rows + authors, row_ct - authors, sizeof(*rows), compare_rows);
 
@@ -895,6 +963,19 @@ static int search_scan(const char *query, void *ctx)
     }
     n = MIN(row_ct, most);
     return n;
+}
+
+/* The letters search_scan() would find something with, over the same names */
+static uint64_t search_letters(const char *before, const char *after,
+                               uint64_t want, void *ctx)
+{
+    uint64_t found = 0;
+    (void)ctx;
+
+    for (int i = 0; i < book_ct && (found & want) != want; i++)
+        found |= search_letters_in(names + books[i].author, before, after)
+                 | search_letters_in(names + books[i].title, before, after);
+    return found;
 }
 
 static const char *search_row(int i, void *ctx)
@@ -925,6 +1006,8 @@ static int search_books(char *out, size_t size, bool *author)
     int chosen;
 
     p.title = str(LANG_DB_SEARCH);
+    if (global_settings.db_search_restrict_letters)
+        p.letters = search_letters;
     out[0] = '\0';
     *author = false;
     if (!claim())

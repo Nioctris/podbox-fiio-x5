@@ -3,8 +3,9 @@
  *
  * Which of the library's genres name spoken word rather than music.
  *
- * No tag says a track is an audiobook, so the genre is the whole of the
- * evidence: a book tagged as music is music here, and retagging is the fix.
+ * The genre is the whole of the evidence. A file's media type reaches it too,
+ * written into the genre as the tags are read (lib/rbcodec's media_kind.c),
+ * so a book tagged as music is music here, and retagging is the fix.
  * Neither the track length nor the title is read. Both look like an audiobook
  * often enough to be tempting and are shared with live sets, DJ mixes and
  * anything whose movements are called "Part II".
@@ -12,9 +13,10 @@
  * Genre is unique-valued in the database (TAGCACHE_UNIQUE_TAGS), so a track's
  * index entry holds the *seek* of its genre's single entry in the genre tag
  * file. That is what keeps this cheap. The strings are matched once, over the
- * hundred-odd distinct genres a library has, and what is kept is their seeks;
- * asking about a track is then a walk of that short array with no string work
- * at all, and it costs the same whether or not the database is in RAM.
+ * hundred-odd distinct genres a library has, and what is kept is runs of
+ * their seeks; asking about a track is then a walk of that short array with
+ * no string work at all, and it costs the same whether or not the database is
+ * in RAM.
  *
  * Books and podcasts are each kept apart from the music by a setting of their
  * own, Segregate Audiobooks and Segregate Podcasts. A kind left in is music
@@ -68,7 +70,9 @@ static const char * const exact_names[] = {
     NULL
 };
 
-/* Spoken word, but not a book: the shelf's states leave these out. */
+/* Spoken word, but not a book: the shelf's states leave these out. Each also
+ * counts with a genre after it, "Podcast/News", which is how a podcast's
+ * media type is written into its genre. */
 static const char * const podcast_names[] = {
     "podcast",
     "podcasts",
@@ -84,7 +88,10 @@ bool db_spoken_is_podcast_genre(const char *genre)
 
     for (i = 0; podcast_names[i]; i++)
     {
-        if (!strcasecmp(genre, podcast_names[i]))
+        size_t len = strlen(podcast_names[i]);
+
+        if (!strncasecmp(genre, podcast_names[i], len)
+            && (genre[len] == '\0' || genre[len] == '/'))
             return true;
     }
 
@@ -116,25 +123,66 @@ bool db_spoken_is_spoken_genre(const char *genre)
             return true;
     }
 
-    return false;
+    return db_spoken_is_podcast_genre(genre);
+}
+
+/* The marks a genre may open with, ahead of the book's or show's own. A
+ * plural before its singular, so "Audiobooks/" is not taken for
+ * "Audiobook" and an 's'. */
+static const char * const mark_names[] = {
+    "audiobooks",
+    "audiobook",
+    "audio books",
+    "audio book",
+    "spoken word",
+    "podcasts",
+    "podcast",
+    NULL
+};
+
+size_t db_spoken_mark_len(const char *genre)
+{
+    int i;
+
+    for (i = 0; mark_names[i]; i++)
+    {
+        size_t len = strlen(mark_names[i]);
+        const char *p = genre + len;
+
+        if (strncasecmp(genre, mark_names[i], len))
+            continue;
+        while (*p == ' ')
+            p++;
+        if (*p != '/')
+            continue;
+        p++;
+        while (*p == ' ')
+            p++;
+        return *p ? (size_t)(p - genre) : 0;
+    }
+
+    return 0;
 }
 
 /* ------------------------------------------------------------------ *
  * the seek table                                                     *
  * ------------------------------------------------------------------ */
 
-/* Generous: this counts distinct genre *strings* naming spoken word, and a
- * library needs a remarkable number of ways of spelling it to reach the end.
- * Static rather than allocated, because a core_alloc shrinks the audio buffer
- * and rebuffers the current track. */
+/* A run is spoken genres of one kind lying next to each other in the genre
+ * tag file, which is sorted, so each mark's genres ("Audiobook/Fantasy",
+ * "Podcast/News") form one run however many a library has. Only spellings
+ * that sort between music genres take a run of their own. Static rather than
+ * allocated, because a core_alloc shrinks the audio buffer and rebuffers the
+ * current track. */
 #define SPOKEN_SEEK_MAX 64
 
 /* Long enough for any genre worth matching; a longer one arrives truncated
  * and simply fails to match. */
 #define SPOKEN_GENRE_BUFSZ 128
 
-static long spoken_seek[SPOKEN_SEEK_MAX];
-static bool spoken_podcast[SPOKEN_SEEK_MAX];   /* that genre is a podcast's */
+static long spoken_seek[SPOKEN_SEEK_MAX];     /* a run's first genre */
+static long spoken_last[SPOKEN_SEEK_MAX];     /* and its last */
+static bool spoken_podcast[SPOKEN_SEEK_MAX];  /* that run is a podcast's */
 static int spoken_ct;
 static bool spoken_read;        /* a build has finished since boot */
 
@@ -152,6 +200,8 @@ static char build_buf[TAGCACHE_BUFSZ];
 
 bool db_spoken_build(void)
 {
+    long run_next = -1;     /* the seek just past the last spoken genre */
+
     spoken_read = false;    /* not "none" while the table is half built */
     spoken_ct = 0;
     /* The album and artist seeks below are into tag files the commit that
@@ -166,23 +216,37 @@ bool db_spoken_build(void)
      * every track. */
     while (tagcache_get_next(&build_tcs, build_buf, sizeof build_buf))
     {
+        bool podcast;
+
         if (!db_spoken_is_spoken_genre(build_buf))
             continue;
 
-        if (spoken_ct >= SPOKEN_SEEK_MAX)
+        /* A run grows only by the very next entry in the file, so no genre
+         * of another kind can lie inside one. */
+        podcast = db_spoken_is_podcast_genre(build_buf);
+        if (spoken_ct > 0 && build_tcs.result_seek == run_next
+            && spoken_podcast[spoken_ct - 1] == podcast)
+        {
+            spoken_last[spoken_ct - 1] = build_tcs.result_seek;
+        }
+        else if (spoken_ct >= SPOKEN_SEEK_MAX)
         {
             logf("db_spoken: seek table full");
             break;
         }
-
-        spoken_podcast[spoken_ct] = db_spoken_is_podcast_genre(build_buf);
-        spoken_seek[spoken_ct++] = build_tcs.result_seek;
+        else
+        {
+            spoken_podcast[spoken_ct] = podcast;
+            spoken_seek[spoken_ct] = build_tcs.result_seek;
+            spoken_last[spoken_ct++] = build_tcs.result_seek;
+        }
+        run_next = build_tcs.position;
     }
 
     tagcache_search_finish(&build_tcs);
     spoken_read = !build_tcs.failed;
 
-    logf("db_spoken: %d spoken genres", spoken_ct);
+    logf("db_spoken: %d runs of spoken genres", spoken_ct);
 
     /* A partial table would class the genres past the failure as music. */
     return !build_tcs.failed;
@@ -199,7 +263,7 @@ int db_spoken_kind_seek(long genre_seek)
 
     for (i = 0; i < spoken_ct; i++)
     {
-        if (spoken_seek[i] == genre_seek)
+        if (genre_seek >= spoken_seek[i] && genre_seek <= spoken_last[i])
             return spoken_podcast[i] ? 2 : 1;
     }
 
@@ -426,6 +490,8 @@ bool db_spoken_group_ensure(int tag)
 {
     struct spoken_group *g = group_for(tag);
 
+    if (tag == tag_genre)
+        return spoken_read;
     if (tag == tag_album || tag == tag_albumartist)
         return tagcache_album_count() > 0;
     if (!g)
@@ -486,10 +552,11 @@ bool db_spoken_group_tag(int tag)
 {
     /* Their tables come and go with the RAM copy. A tag without one leaves
      * the browse unfiltered, rather than listing books as music and then
-     * filtering their tracks away a level down. */
+     * filtering their tracks away a level down. A genre is answered by the
+     * seek table itself. */
     if (tag == tag_album || tag == tag_albumartist)
         return tagcache_is_in_ram();
-    return group_for(tag) != NULL;
+    return tag == tag_genre || group_for(tag) != NULL;
 }
 
 /* Every album of that name is kept apart, whoever it is by */
@@ -572,6 +639,8 @@ bool db_spoken_group_is_book(int tag, long seek)
     struct tagcache_artist ar;
     int i;
 
+    if (tag == tag_genre)
+        return db_spoken_kind_apart(db_spoken_kind_seek(seek));
     if (tag == tag_album)
         return album_is_book(seek);
     if (tag == tag_albumartist)

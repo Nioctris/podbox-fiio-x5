@@ -41,6 +41,8 @@
 #include "lcd.h"
 #include "storage.h"
 #include "screendump.h"
+#include "powermgmt.h"
+#include "idle_sleep.h"
 
 #ifdef HAVE_REMOTE_LCD
 #include "lcd-remote.h"
@@ -72,6 +74,9 @@
                                 |BACKLIGHT_FADING_PWM) )
 
 #define BACKLIGHT_THREAD_TIMEOUT HZ
+/* Asleep, a refused power-off's light stays this long: time to read the
+   refusal's message */
+#define BACKLIGHT_REFUSED_ASLEEP (3*HZ)
 
 enum {
     BACKLIGHT_ON,
@@ -101,6 +106,12 @@ enum {
 #endif /* HAVE_BUTTON_LIGHT */
 #ifdef BACKLIGHT_DRIVER_CLOSE
     BACKLIGHT_QUIT,
+#endif
+#ifdef HAVE_IDLE_SLEEP
+    BACKLIGHT_UNLOCK,
+#endif
+#ifdef HAVE_IDLE_SLEEP_LCD
+    BACKLIGHT_SLEEP_WOKE,
 #endif
 };
 
@@ -518,6 +529,9 @@ static inline void do_backlight_off(void)
         storage_sleep();
         ssd_wants_prewake = true;
     }
+#ifdef HAVE_IDLE_SLEEP_LCD
+    idle_sleep_lcd(false);
+#endif
 }
 
 /* Update state of backlight according to timeout setting */
@@ -549,6 +563,11 @@ static void backlight_update_state(void)
 
 #ifdef HAVE_LCD_SLEEP
         backlight_lcd_sleep_countdown(false); /* wake up lcd */
+#endif
+#ifdef HAVE_IDLE_SLEEP_LCD
+        /* the panel before the light; with the light Off, the sleep's end
+           (BACKLIGHT_SLEEP_WOKE) wakes it */
+        idle_sleep_lcd(true);
 #endif
 
 #if BACKLIGHT_FADE_IN_THREAD
@@ -641,6 +660,32 @@ void backlight_thread(void)
             case BACKLIGHT_QUIT:
                 return;
 #endif
+#ifdef HAVE_IDLE_SLEEP
+            /* The power-off this was locked for was refused. Asleep, the
+               light goes out within BACKLIGHT_REFUSED_ASLEEP whatever its
+               setting; awake and dark, the LCD that SYS_POWEROFF woke counts
+               down to sleep again. */
+            case BACKLIGHT_UNLOCK:
+                if (!locked)
+                    break;
+                locked = false;
+                if (idle_sleep_asleep())
+                {
+                    if (backlight_timer <= 0
+                        || backlight_timer > BACKLIGHT_REFUSED_ASLEEP)
+                        backlight_timer = BACKLIGHT_REFUSED_ASLEEP;
+                }
+#ifdef HAVE_LCD_SLEEP
+                else if (!is_backlight_on(true))
+                    backlight_lcd_sleep_countdown(true);
+#endif
+                break;
+#endif
+#ifdef HAVE_IDLE_SLEEP_LCD
+            case BACKLIGHT_SLEEP_WOKE:
+                idle_sleep_lcd(true);
+                break;
+#endif
         }
         if (locked)
             continue;
@@ -706,6 +751,13 @@ void backlight_thread(void)
 #if !defined(BOOTLOADER)
 #if defined(HAVE_LCD_SLEEP) /* bugfix ipod Video, 6G crashes if screen off at shutdown */
                 lcd_awake();
+#elif defined(HAVE_IDLE_SLEEP_LCD)
+                idle_sleep_lcd(true);
+                /* With the light Off the message shows unlit; the update
+                   below would put the panel back in standby while the
+                   sleep it powers off from is still marked */
+                if (backlight_get_current_timeout() < 0)
+                    break;
 #endif
                 if (!global_settings.show_shutdown_message)
                     break;
@@ -843,8 +895,23 @@ void backlight_close(void)
 }
 #endif /* BACKLIGHT_DRIVER_CLOSE */
 
+/* An ON lights the light by the settings as they are when it is read, so one
+   just behind another adds nothing. The wheel posts one per packet while it is
+   touched, and folded at the head alone they pile up behind any unread event
+   until the full queue drops that one as its oldest: a brightness, a USB
+   connection the thread must acknowledge, a power-off's lock or unlock. */
+static void backlight_post_on(void)
+{
+    queue_remove_from_head(&backlight_queue, BACKLIGHT_ON);
+    queue_post_unless_last(&backlight_queue, BACKLIGHT_ON, 0);
+}
+
 void backlight_on(void)
 {
+#ifdef HAVE_IDLE_SLEEP
+    if (idle_sleep_holding())
+        return;
+#endif
     if(!ignore_backlight_on)
     {
         backlight_forced_off = false;
@@ -856,8 +923,7 @@ void backlight_on(void)
             ssd_wants_prewake = false;
             storage_post_event(Q_STORAGE_PRE_WAKE, 0);
         }
-        queue_remove_from_head(&backlight_queue, BACKLIGHT_ON);
-        queue_post(&backlight_queue, BACKLIGHT_ON, 0);
+        backlight_post_on();
     }
 }
 
@@ -872,6 +938,19 @@ void backlight_off(void)
     backlight_forced_off = true;
     queue_post(&backlight_queue, BACKLIGHT_OFF, 0);
 }
+
+#ifdef HAVE_IDLE_SLEEP
+void backlight_shutdown_cancelled(void)
+{
+    queue_post(&backlight_queue, BACKLIGHT_UNLOCK, 0);
+}
+#endif
+#ifdef HAVE_IDLE_SLEEP_LCD
+void backlight_sleep_woke(void)
+{
+    queue_post(&backlight_queue, BACKLIGHT_SLEEP_WOKE, 0);
+}
+#endif
 
 /* returns true when the backlight is on,
  * and optionally when it's set to always off. */
@@ -891,12 +970,8 @@ int backlight_get_current_timeout(void)
     if ((backlight_on_button_hold != 0)
 #if (defined(HAVE_REMOTE_LCD_AS_MAIN) && defined(HAS_REMOTE_BUTTON_HOLD))
         && remote_button_hold()
-#elif defined(HAS_BUTTON_HOLD)
-        && button_hold()
-#elif defined(FIIO_X5)
-        && false /* no hold switch, and PodBox has no soft lock */
 #else
-        && is_keys_locked()
+        && button_hold()
 #endif
         )
         return (backlight_on_button_hold == 2) ? 0 : -1;
@@ -931,6 +1006,11 @@ void backlight_hold_changed(bool hold_button)
 #ifndef BOOTLOADER
     skin_request_update_locked(hold_button);
 #endif
+#ifdef HAVE_IDLE_SLEEP
+    /* Hold slid off wakes the sleep; slid on does not */
+    if (!hold_button)
+        reset_poweroff_timer();
+#endif
     if (!hold_button || (backlight_on_button_hold > 0))
     {
         /* if unlocked or override in effect */
@@ -939,8 +1019,7 @@ void backlight_hold_changed(bool hold_button)
             ssd_wants_prewake = false;
             storage_post_event(Q_STORAGE_PRE_WAKE, 0);
         }
-        queue_remove_from_head(&backlight_queue, BACKLIGHT_ON);
-        queue_post(&backlight_queue, BACKLIGHT_ON, 0);
+        backlight_post_on();
     }
 }
 #endif /* HAS_BUTTON_HOLD */
@@ -1085,6 +1164,9 @@ void backlight_init(void)
 
 void backlight_on(void) {}
 void backlight_off(void) {}
+#ifdef HAVE_IDLE_SLEEP
+void backlight_shutdown_cancelled(void) {}
+#endif
 void backlight_set_timeout(int value) {(void)value;}
 
 bool is_backlight_on(bool ignore_always_off)

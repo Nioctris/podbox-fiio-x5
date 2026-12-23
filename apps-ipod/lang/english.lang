@@ -738,13 +738,13 @@
   desc: in sound_settings
   user: core
   <source>
-    *: "Channel Configuration"
+    *: "Channels"
   </source>
   <dest>
-    *: "Channel Configuration"
+    *: "Channels"
   </dest>
   <voice>
-    *: "Channel Configuration"
+    *: "Channels"
   </voice>
 </phrase>
 <phrase>
@@ -1932,15 +1932,15 @@
   user: core
   <source>
     *: none
-    headphone_detection: "Disable resume on startup if phones unplugged"
+    headphone_detection: "No Resume Without Headphones"
   </source>
   <dest>
     *: none
-    headphone_detection: "Disable resume on startup if phones unplugged"
+    headphone_detection: "No Resume Without Headphones"
   </dest>
   <voice>
     *: none
-    headphone_detection: "Disable resume on startup if phones unplugged"
+    headphone_detection: "No Resume Without Headphones"
   </voice>
 </phrase>
 <phrase>
@@ -4788,16 +4788,13 @@
   desc: in button bar and radio screen / menu
   user: core
   <source>
-    *: none
-    radio: "Preset"
+    *: "Preset"
   </source>
   <dest>
-    *: none
-    radio: "Preset"
+    *: "Preset"
   </dest>
   <voice>
-    *: none
-    radio: "Preset"
+    *: "Preset"
   </voice>
 </phrase>
 <phrase>
@@ -5228,15 +5225,15 @@
   user: core
   <source>
     *: none
-    play_frequency,recording: "Frequency"
+    play_frequency,recording: "Output Sample Rate"
   </source>
   <dest>
     *: none
-    play_frequency,recording: "Frequency"
+    play_frequency,recording: "Output Sample Rate"
   </dest>
   <voice>
     *: none
-    play_frequency,recording: "Frequency"
+    play_frequency,recording: "Output Sample Rate"
   </voice>
 </phrase>
 <phrase>
@@ -5999,13 +5996,13 @@
   desc: In playlist menu
   user: core
   <source>
-    *: "Recursively Insert Directories"
+    *: "Include Subfolders"
   </source>
   <dest>
-    *: "Recursively Insert Directories"
+    *: "Include Subfolders"
   </dest>
   <voice>
-    *: "Recursively Insert Directories"
+    *: "Include Subfolders"
   </voice>
 </phrase>
 <phrase>
@@ -6066,16 +6063,16 @@
 </phrase>
 <phrase>
   id: LANG_BUFFER_STAT
-  desc: the buffer size, %d MB %d fraction of MB
+  desc: deprecated
   user: core
   <source>
-    *: "Buffer:"
+    *: none
   </source>
   <dest>
-    *: "Buffer:"
+    *: none
   </dest>
   <voice>
-    *: "Buffer size"
+    *: none
   </voice>
 </phrase>
 <phrase>
@@ -6096,30 +6093,30 @@
 </phrase>
 <phrase>
   id: LANG_DISK_SIZE_INFO
-  desc: disk size info
+  desc: deprecated
   user: core
   <source>
-    *: "Disk:"
+    *: none
   </source>
   <dest>
-    *: "Disk:"
+    *: none
   </dest>
   <voice>
-    *: "Disk size"
+    *: none
   </voice>
 </phrase>
 <phrase>
   id: LANG_DISK_FREE_INFO
-  desc: disk size info
+  desc: deprecated
   user: core
   <source>
-    *: "Free:"
+    *: none
   </source>
   <dest>
-    *: "Free:"
+    *: none
   </dest>
   <voice>
-    *: "Free disk space"
+    *: none
   </voice>
 </phrase>
 <phrase>
@@ -9207,15 +9204,15 @@
   user: core
   <source>
     *: none
-    lcd_color: "Text Colour"
+    lcd_color: "Selected Text Colour"
   </source>
   <dest>
     *: none
-    lcd_color: "Text Colour"
+    lcd_color: "Selected Text Colour"
   </dest>
   <voice>
     *: none
-    lcd_color: "Text Colour"
+    lcd_color: "Selected Text Colour"
   </voice>
 </phrase>
 <phrase>
@@ -10554,19 +10551,16 @@
 </phrase>
 <phrase>
   id: LANG_USB_DAC_ACTIVE
-  desc: for splash
+  desc: deprecated
   user: core
   <source>
     *: none
-    usbdac: "USB Sound Card Active"
   </source>
   <dest>
     *: none
-    usbdac: "USB Sound Card Active"
   </dest>
   <voice>
     *: none
-    usbdac: "USB Sound Card Active"
   </voice>
 </phrase>
 <phrase>
@@ -11210,16 +11204,13 @@
   desc: in radio screen
   user: core
   <source>
-    *: none
-    radio: "Station:"
+    *: "Station:"
   </source>
   <dest>
-    *: none
-    radio: "Station:"
+    *: "Station:"
   </dest>
   <voice>
-    *: none
-    radio: ""
+    *: ""
   </voice>
 </phrase>
 <phrase>
@@ -12299,13 +12290,13 @@
   desc: in sound settings
   user: core
   <source>
-    *: "Perceptual Bass Enhancement"
+    *: "Bass Enhancement"
   </source>
   <dest>
-    *: "Perceptual Bass Enhancement"
+    *: "Bass Enhancement"
   </dest>
   <voice>
-    *: "Perceptual Bass Enhancement"
+    *: "Bass Enhancement"
   </voice>
 </phrase>
 <phrase>
@@ -12313,13 +12304,13 @@
   desc: in sound settings
   user: core
   <source>
-    *: "Auditory Fatigue Reduction"
+    *: "Reduce Harshness"
   </source>
   <dest>
-    *: "Auditory Fatigue Reduction"
+    *: "Reduce Harshness"
   </dest>
   <voice>
-    *: "Auditory Fatigue Reduction"
+    *: "Reduce Harshness"
   </voice>
 </phrase>
 <phrase>
@@ -12327,13 +12318,13 @@
   desc: in the sound settings menu
   user: core
   <source>
-    *: "Haas Surround"
+    *: "Surround"
   </source>
   <dest>
-    *: "Haas Surround"
+    *: "Surround"
   </dest>
   <voice>
-    *: "Haas Surround"
+    *: "Surround"
   </voice>
 </phrase>
 <phrase>
@@ -12341,13 +12332,13 @@
   desc: in sound settings
   user: core
   <source>
-    *: "f(x1)"
+    *: "High Band Cutoff"
   </source>
   <dest>
-    *: "f(x1)"
+    *: "High Band Cutoff"
   </dest>
   <voice>
-    *: "f(x1)"
+    *: "High Band Cutoff"
   </voice>
 </phrase>
 <phrase>
@@ -12355,13 +12346,13 @@
   desc: in sound settings
   user: core
   <source>
-    *: "f(x2)"
+    *: "Low Band Cutoff"
   </source>
   <dest>
-    *: "f(x2)"
+    *: "Low Band Cutoff"
   </dest>
   <voice>
-    *: "f(x2)"
+    *: "Low Band Cutoff"
   </voice>
 </phrase>
 <phrase>
@@ -12383,13 +12374,13 @@
   desc: in sound settings
   user: core
   <source>
-    *: "Dry / Wet Mix"
+    *: "Surround Amount"
   </source>
   <dest>
-    *: "Dry / Wet Mix"
+    *: "Surround Amount"
   </dest>
   <voice>
-    *: "Dry / Wet Mix"
+    *: "Surround Amount"
   </voice>
 </phrase>
 <phrase>
@@ -14395,16 +14386,16 @@
 </phrase>
 <phrase>
   id: LANG_LOAD_DEFAULT_CONFIGURATION
-  desc: in main_menu_config
+  desc: deprecated
   user: core
   <source>
-    *: "Load Default Configuration"
+    *: none
   </source>
   <dest>
-    *: "Load Default Configuration"
+    *: none
   </dest>
   <voice>
-    *: "Load Default Configuration"
+    *: none
   </voice>
 </phrase>
 <phrase>
@@ -15788,13 +15779,13 @@
   desc: in Settings
   user: core
   <source>
-    *: "Album Art"
+    *: "Now Playing Art Source"
   </source>
   <dest>
-    *: "Album Art"
+    *: "Now Playing Art Source"
   </dest>
   <voice>
-    *: "Album Art"
+    *: "Now Playing Art Source"
   </voice>
 </phrase>
 <phrase>
@@ -17379,15 +17370,15 @@
   user: core
   <source>
     *: none
-    lcd_color: "Dynamic Colors"
+    lcd_color: "Dynamic Colours"
   </source>
   <dest>
     *: none
-    lcd_color: "Dynamic Colors"
+    lcd_color: "Dynamic Colours"
   </dest>
   <voice>
     *: none
-    lcd_color: "Dynamic Colors"
+    lcd_color: "Dynamic Colours"
   </voice>
 </phrase>
 <phrase>
@@ -17792,19 +17783,16 @@
 </phrase>
 <phrase>
   id: LANG_MAIN_MENU_SETTINGS
-  desc: Settings menu row and the Customize Main Menu screen's own title --
-        deliberately distinct from LANG_MAIN_MENU, which stays as-is for the
-        "start in: previous screen/main menu" choice setting, a different
-        context
+  desc: in Settings > Appearance > Menus > Edit Menus: the main menu's editor, and its title
   user: core
   <source>
-    *: "Edit Main Menu"
+    *: "Main Menu"
   </source>
   <dest>
-    *: "Edit Main Menu"
+    *: "Main Menu"
   </dest>
   <voice>
-    *: "Edit main menu"
+    *: "Main menu"
   </voice>
 </phrase>
 <phrase>
@@ -18480,6 +18468,48 @@
   </dest>
   <voice>
     *: "Pages left"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_TEXT_VIEWER_FIND
+  desc: core text viewer menu, search the open book from the page on
+  user: core
+  <source>
+    *: "Find"
+  </source>
+  <dest>
+    *: "Find"
+  </dest>
+  <voice>
+    *: "Find"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_TEXT_VIEWER_FIND_NEXT
+  desc: core text viewer menu, the last search again from past its find
+  user: core
+  <source>
+    *: "Find Next"
+  </source>
+  <dest>
+    *: "Find Next"
+  </dest>
+  <voice>
+    *: "Find Next"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_TEXT_VIEWER_NOT_FOUND
+  desc: core text viewer, a search that found nothing from the page on
+  user: core
+  <source>
+    *: "Not found"
+  </source>
+  <dest>
+    *: "Not found"
+  </dest>
+  <voice>
+    *: "Not found"
   </voice>
 </phrase>
 <phrase>
@@ -19411,7 +19441,7 @@
 </phrase>
 <phrase>
   id: LANG_DIALOG_BOX_SHADOW
-  desc: dialog settings, how far the drop shadow is offset
+  desc: dialog settings, how far the soft shadow reaches
   user: core
   <source>
     *: "Box Shadow"
@@ -19677,16 +19707,16 @@
 </phrase>
 <phrase>
   id: LANG_MUSIC_MENU_SETTINGS
-  desc: General Settings > Music: opens the screen that turns Music menu rows on and off
+  desc: in Settings > Appearance > Menus > Edit Menus: the Music menu's editor, and its title
   user: core
   <source>
-    *: "Edit Music Menu"
+    *: "Music"
   </source>
   <dest>
-    *: "Edit Music Menu"
+    *: "Music"
   </dest>
   <voice>
-    *: "Edit music menu"
+    *: "Music"
   </voice>
 </phrase>
 <phrase>
@@ -19715,6 +19745,20 @@
   </dest>
   <voice>
     *: "Minimum Letters"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_DB_SEARCH_RESTRICT_LETTERS
+  desc: Library > Search: the wheel offers only letters that still find something
+  user: core
+  <source>
+    *: "Restrict Letters"
+  </source>
+  <dest>
+    *: "Restrict Letters"
+  </dest>
+  <voice>
+    *: "Restrict Letters"
   </voice>
 </phrase>
 <phrase>
@@ -22730,13 +22774,13 @@
   desc: in Playlist Engine settings: Play Similar and Wind Down lead with the chosen track
   user: core
   <source>
-    *: "Play Selected First"
+    *: "Play Chosen Track First"
   </source>
   <dest>
-    *: "Play Selected First"
+    *: "Play Chosen Track First"
   </dest>
   <voice>
-    *: "Play Selected First"
+    *: "Play Chosen Track First"
   </voice>
 </phrase>
 <phrase>
@@ -22773,15 +22817,15 @@
   user: core
   <source>
     *: none
-    lcd_color: "Dynamic Colors Background"
+    lcd_color: "Dynamic Colours Background"
   </source>
   <dest>
     *: none
-    lcd_color: "Dynamic Colors Background"
+    lcd_color: "Dynamic Colours Background"
   </dest>
   <voice>
     *: none
-    lcd_color: "Dynamic Colors Background"
+    lcd_color: "Dynamic Colours Background"
   </voice>
 </phrase>
 <phrase>
@@ -24135,6 +24179,20 @@
   </voice>
 </phrase>
 <phrase>
+  id: LANG_IAP_IDENTITY_VIDEO
+  desc: in Identify As: an iPod Video, the fifth generation
+  user: core
+  <source>
+    *: "iPod Video"
+  </source>
+  <dest>
+    *: "iPod Video"
+  </dest>
+  <voice>
+    *: "i Pod Video"
+  </voice>
+</phrase>
+<phrase>
   id: LANG_IAP_IDENTITY_CLASSIC
   desc: in Identify As: an iPod Classic
   user: core
@@ -24160,6 +24218,20 @@
   </dest>
   <voice>
     *: "i Phone 4"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_IAP_IDENTITY_IPHONE5
+  desc: in Identify As: a Lightning iPhone, the iPhone 5 or later
+  user: core
+  <source>
+    *: "iPhone 5 or later"
+  </source>
+  <dest>
+    *: "iPhone 5 or later"
+  </dest>
+  <voice>
+    *: "i Phone 5 or later"
   </voice>
 </phrase>
 <phrase>
@@ -26431,6 +26503,62 @@
   </voice>
 </phrase>
 <phrase>
+  id: LANG_SORT_EPISODES_BY
+  desc: in Settings, the order of a podcast show's episodes
+  user: core
+  <source>
+    *: "Sort Episodes By"
+  </source>
+  <dest>
+    *: "Sort Episodes By"
+  </dest>
+  <voice>
+    *: "Sort Episodes By"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SORT_EPISODES_BY_SHORT
+  desc: in Music > Sort: the row for LANG_SORT_EPISODES_BY
+  user: core
+  <source>
+    *: "Episodes By"
+  </source>
+  <dest>
+    *: "Episodes By"
+  </dest>
+  <voice>
+    *: "Episodes By"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_EPISODES_NEWEST_FIRST
+  desc: a choice of Episodes By: the newest episode at the top
+  user: core
+  <source>
+    *: "Newest First"
+  </source>
+  <dest>
+    *: "Newest First"
+  </dest>
+  <voice>
+    *: "Newest First"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_EPISODES_OLDEST_FIRST
+  desc: a choice of Episodes By: the oldest episode at the top
+  user: core
+  <source>
+    *: "Oldest First"
+  </source>
+  <dest>
+    *: "Oldest First"
+  </dest>
+  <voice>
+    *: "Oldest First"
+  </voice>
+</phrase>
+<phrase>
   id: LANG_PODCAST_DELETE_PLAYED
   desc: in a podcast show's context menu: delete the files of its finished episodes
   user: core
@@ -27271,6 +27399,20 @@
   </voice>
 </phrase>
 <phrase>
+  id: LANG_BY_GENRE
+  desc: Audiobooks menu: the books listed by their genre
+  user: core
+  <source>
+    *: "By Genre"
+  </source>
+  <dest>
+    *: "By Genre"
+  </dest>
+  <voice>
+    *: "By Genre"
+  </voice>
+</phrase>
+<phrase>
   id: LANG_SERIES
   desc: Book Info: the series a book belongs to, and its number in it
   user: core
@@ -28097,6 +28239,20 @@
   </voice>
 </phrase>
 <phrase>
+  id: LANG_GO_TO_FEATURED_GUEST
+  desc: a row of Go to Artist's list naming a guest the track credits; %s is the guest
+  user: core
+  <source>
+    *: "%s (featured)"
+  </source>
+  <dest>
+    *: "%s (featured)"
+  </dest>
+  <voice>
+    *: "featured"
+  </voice>
+</phrase>
+<phrase>
   id: LANG_NOTES_LINK_COLOUR
   desc: liner notes custom colours: the colour of links
   user: core
@@ -28248,6 +28404,4616 @@
   </dest>
   <voice>
     *: "Progress Line"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_CAROUSEL_REFLECTION
+  desc: in the Carousel settings menu -- the mirrored strip drawn under each cover
+  user: core
+  <source>
+    *: "Reflection"
+  </source>
+  <dest>
+    *: "Reflection"
+  </dest>
+  <voice>
+    *: "Reflection"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_CAROUSEL_REFLECTION_SHORT
+  desc: Carousel Reflection choice -- a shallow reflection
+  user: core
+  <source>
+    *: "Short"
+  </source>
+  <dest>
+    *: "Short"
+  </dest>
+  <voice>
+    *: "Short"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_CAROUSEL_REFLECTION_TALL
+  desc: Carousel Reflection choice -- a deeper reflection
+  user: core
+  <source>
+    *: "Tall"
+  </source>
+  <dest>
+    *: "Tall"
+  </dest>
+  <voice>
+    *: "Tall"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_DB_FEATURED_ART
+  desc: in Settings, art rows on the Featured Artists list
+  user: core
+  <source>
+    *: "Featured Artist Art Rows"
+  </source>
+  <dest>
+    *: "Featured Artist Art Rows"
+  </dest>
+  <voice>
+    *: "Featured Artist Art Rows"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_ON_REPEAT
+  desc: playlist catalogue row and setting -- the most played tracks of a recent span
+  user: core
+  <source>
+    *: "On Repeat"
+  </source>
+  <dest>
+    *: "On Repeat"
+  </dest>
+  <voice>
+    *: "On Repeat"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_ON_REPEAT_LENGTH
+  desc: in Playback - Playlists, how many tracks On Repeat holds
+  user: core
+  <source>
+    *: "On Repeat Length"
+  </source>
+  <dest>
+    *: "On Repeat Length"
+  </dest>
+  <voice>
+    *: "On Repeat Length"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_ON_REPEAT_MONTHLY
+  desc: On Repeat choice -- last calendar month's plays, kept all month
+  user: core
+  <source>
+    *: "Monthly"
+  </source>
+  <dest>
+    *: "Monthly"
+  </dest>
+  <voice>
+    *: "Monthly"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_ON_REPEAT_ROLLING
+  desc: On Repeat choice -- the seven days up to now, new every time
+  user: core
+  <source>
+    *: "Rolling"
+  </source>
+  <dest>
+    *: "Rolling"
+  </dest>
+  <voice>
+    *: "Rolling"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_ON_REPEAT_NONE
+  desc: On Repeat, when nothing was played in the span it counts
+  user: core
+  <source>
+    *: "Nothing played in that time"
+  </source>
+  <dest>
+    *: "Nothing played in that time"
+  </dest>
+  <voice>
+    *: "Nothing played in that time"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_ON_REPEAT_NO_LOG
+  desc: On Repeat, when Playback - Logging is off and so nothing is recorded
+  user: core
+  <source>
+    *: "Needs Playback > Logging on"
+  </source>
+  <dest>
+    *: "Needs Playback > Logging on"
+  </dest>
+  <voice>
+    *: "Needs playback logging on"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_ON_REPEAT_NO_CLOCK
+  desc: On Repeat, when the clock is not set and so no span can be found
+  user: core
+  <source>
+    *: "Set the clock first"
+  </source>
+  <dest>
+    *: "Set the clock first"
+  </dest>
+  <voice>
+    *: "Set the clock first"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_CODEC_SUPPLY_FULL
+  desc: in sound settings, iPod Video: power the audio chip at 3.0 V
+  user: core
+  <source>
+    *: none
+    codec_supply: "Full Codec Voltage"
+  </source>
+  <dest>
+    *: none
+    codec_supply: "Full Codec Voltage"
+  </dest>
+  <voice>
+    *: none
+    codec_supply: "Full codec voltage"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_CODEC_REFERENCE
+  desc: in sound settings, iPod Video: the audio chip's mid-rail reference
+  user: core
+  <source>
+    *: none
+    codec_reference: "Codec Reference"
+  </source>
+  <dest>
+    *: none
+    codec_reference: "Codec Reference"
+  </dest>
+  <voice>
+    *: none
+    codec_reference: "Codec reference"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_CODEC_REFERENCE_LOW_POWER
+  desc: Codec Reference setting value: the low-power divider
+  user: core
+  <source>
+    *: none
+    codec_reference: "Low Power"
+  </source>
+  <dest>
+    *: none
+    codec_reference: "Low Power"
+  </dest>
+  <voice>
+    *: none
+    codec_reference: "Low power"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_HP_AMP_SUPPLY
+  desc: in sound settings, iPod Classic: the headphone amplifier's supply
+  user: core
+  <source>
+    *: none
+    hp_amp_supply: "Headphone Amp Supply"
+  </source>
+  <dest>
+    *: none
+    hp_amp_supply: "Headphone Amp Supply"
+  </dest>
+  <voice>
+    *: none
+    hp_amp_supply: "Headphone amp supply"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_HP_AMP_SUPPLY_ADAPTIVE
+  desc: Headphone Amp Supply setting value: follows the signal
+  user: core
+  <source>
+    *: none
+    hp_amp_supply: "Adaptive"
+  </source>
+  <dest>
+    *: none
+    hp_amp_supply: "Adaptive"
+  </dest>
+  <voice>
+    *: none
+    hp_amp_supply: "Adaptive"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_HP_AMP_SUPPLY_FULL
+  desc: Headphone Amp Supply setting value: always the higher rail
+  user: core
+  <source>
+    *: none
+    hp_amp_supply: "Full"
+  </source>
+  <dest>
+    *: none
+    hp_amp_supply: "Full"
+  </dest>
+  <voice>
+    *: none
+    hp_amp_supply: "Full"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SIGNAL_PATH
+  desc: in the System menu: what happens to the sound on its way out
+  user: core
+  <source>
+    *: "Signal Path"
+  </source>
+  <dest>
+    *: "Signal Path"
+  </dest>
+  <voice>
+    *: "Signal path"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_CAROUSEL_WHEEL_GLIDE
+  desc: in carousel settings: a flick of the wheel coasts on
+  user: core
+  <source>
+    *: "Wheel Glide"
+  </source>
+  <dest>
+    *: "Wheel Glide"
+  </dest>
+  <voice>
+    *: "Wheel glide"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FILE_SEARCH_NEEDS_DIRCACHE
+  desc: splash in file search when the directory cache is not ready
+  user: core
+  <source>
+    *: "Needs the directory cache"
+  </source>
+  <dest>
+    *: "Needs the directory cache"
+  </dest>
+  <voice>
+    *: "Needs the directory cache"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_FILE_SEARCH_CACHE_FULL
+  desc: splash in file search when the directory cache is full
+  user: core
+  <source>
+    *: "Cache full: some files not searched"
+  </source>
+  <dest>
+    *: "Cache full: some files not searched"
+  </dest>
+  <voice>
+    *: "Cache full, some files not searched"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SOUND_SCAN_TITLE
+  desc: Analyse Library: title of the dialog explaining the analysis
+  user: core
+  <source>
+    *: "Analyse library"
+  </source>
+  <dest>
+    *: "Analyse library"
+  </dest>
+  <voice>
+    *: "Analyse library"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SOUND_SCAN_EXPLAIN_WHAT
+  desc: Analyse Library: first paragraph of the explanation
+  user: core
+  <source>
+    *: "This measures how every track sounds -- its tempo, loudness, energy and key -- and stores the result, so playlists can be built from how the music feels rather than from its tags."
+  </source>
+  <dest>
+    *: "This measures how every track sounds -- its tempo, loudness, energy and key -- and stores the result, so playlists can be built from how the music feels rather than from its tags."
+  </dest>
+  <voice>
+    *: "This measures how every track sounds, its tempo, loudness, energy and key, and stores the result, so playlists can be built from how the music feels rather than from its tags."
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SOUND_SCAN_EXPLAIN_TIME
+  desc: Analyse Library: second paragraph of the explanation
+  user: core
+  <source>
+    *: "It takes hours. A few thousand tracks is most of a night."
+  </source>
+  <dest>
+    *: "It takes hours. A few thousand tracks is most of a night."
+  </dest>
+  <voice>
+    *: "It takes hours. A few thousand tracks is most of a night."
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SOUND_SCAN_EXPLAIN_POWER
+  desc: Analyse Library: third paragraph of the explanation
+  user: core
+  <source>
+    *: "The player has to stay plugged in, and stops if the charger is removed. Nothing else runs while it works: the disk stays awake throughout and the processor runs flat out, so the player will be warm and will do nothing else until it has finished."
+  </source>
+  <dest>
+    *: "The player has to stay plugged in, and stops if the charger is removed. Nothing else runs while it works: the disk stays awake throughout and the processor runs flat out, so the player will be warm and will do nothing else until it has finished."
+  </dest>
+  <voice>
+    *: "The player has to stay plugged in, and stops if the charger is removed. Nothing else runs while it works. The disk stays awake throughout and the processor runs flat out, so the player will be warm and will do nothing else until it has finished."
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SOUND_SCAN_EXPLAIN_STOP
+  desc: Analyse Library: last paragraph of the explanation
+  user: core
+  <source>
+    *: "Stopping costs nothing -- you can update the analysis, which will carry on from where it left off."
+  </source>
+  <dest>
+    *: "Stopping costs nothing -- you can update the analysis, which will carry on from where it left off."
+  </dest>
+  <voice>
+    *: "Stopping costs nothing. You can update the analysis, which will carry on from where it left off."
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SOUND_SCAN_START
+  desc: Analyse Library: button that starts the analysis
+  user: core
+  <source>
+    *: "Start"
+  </source>
+  <dest>
+    *: "Start"
+  </dest>
+  <voice>
+    *: "Start"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SOUND_SCAN_NOT_NOW
+  desc: Analyse Library: button that closes the explanation without starting
+  user: core
+  <source>
+    *: "Not now"
+  </source>
+  <dest>
+    *: "Not now"
+  </dest>
+  <voice>
+    *: "Not now"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SOUND_SCAN_DEPTH_WHAT
+  desc: Analyse Library: first paragraph explaining Analysis Depth
+  user: core
+  <source>
+    *: "Thorough listens to forty seconds of each track. Quick stops as soon as it has worked out the tempo, around eleven seconds, and gets through the library about three and a half times faster."
+  </source>
+  <dest>
+    *: "Thorough listens to forty seconds of each track. Quick stops as soon as it has worked out the tempo, around eleven seconds, and gets through the library about three and a half times faster."
+  </dest>
+  <voice>
+    *: "Thorough listens to forty seconds of each track. Quick stops as soon as it has worked out the tempo, around eleven seconds, and gets through the library about three and a half times faster."
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SOUND_SCAN_DEPTH_COST
+  desc: Analyse Library: second paragraph explaining Analysis Depth
+  user: core
+  <source>
+    *: "Quick is faster than it is accurate. Working out the tempo is what stops it, and that ends the measurement of loudness, tone and key along with it -- measured against a full analysis, Quick picked a different closest track two times in three."
+  </source>
+  <dest>
+    *: "Quick is faster than it is accurate. Working out the tempo is what stops it, and that ends the measurement of loudness, tone and key along with it -- measured against a full analysis, Quick picked a different closest track two times in three."
+  </dest>
+  <voice>
+    *: "Quick is faster than it is accurate. Working out the tempo is what stops it, and that ends the measurement of loudness, tone and key along with it. Measured against a full analysis, Quick picked a different closest track two times in three."
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SOUND_SCAN_DEPTH_CHOOSE
+  desc: Analyse Library: last paragraph explaining Analysis Depth
+  user: core
+  <source>
+    *: "Choose Quick if a full analysis on the player is too long to sit through. The desktop tool does a whole library thoroughly in minutes."
+  </source>
+  <dest>
+    *: "Choose Quick if a full analysis on the player is too long to sit through. The desktop tool does a whole library thoroughly in minutes."
+  </dest>
+  <voice>
+    *: "Choose Quick if a full analysis on the player is too long to sit through. The desktop tool does a whole library thoroughly in minutes."
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SOUND_SCAN_PAUSED
+  desc: Analyse Library: first line of the progress box while it waits for the charger
+  user: core
+  <source>
+    *: "Paused"
+  </source>
+  <dest>
+    *: "Paused"
+  </dest>
+  <voice>
+    *: "Paused"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SOUND_SCAN_PROGRESS
+  desc: Analyse Library: progress line, tracks reached of tracks in the library
+  user: core
+  <source>
+    *: "Analysing %d of %d"
+  </source>
+  <dest>
+    *: "Analysing %d of %d"
+  </dest>
+  <voice>
+    *: ""
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SOUND_SCAN_LEFT_HOURS
+  desc: Analyse Library: time left, hours then minutes
+  user: core
+  <source>
+    *: "About %ldh %ldm left"
+  </source>
+  <dest>
+    *: "About %ldh %ldm left"
+  </dest>
+  <voice>
+    *: ""
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SOUND_SCAN_LEFT_MINUTES
+  desc: Analyse Library: time left, in minutes
+  user: core
+  <source>
+    *: "About %ldm left"
+  </source>
+  <dest>
+    *: "About %ldm left"
+  </dest>
+  <voice>
+    *: ""
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SOUND_SCAN_ESTIMATING
+  desc: Analyse Library: in place of the time left, before the first track has finished
+  user: core
+  <source>
+    *: "Working out how long..."
+  </source>
+  <dest>
+    *: "Working out how long..."
+  </dest>
+  <voice>
+    *: "Working out how long"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SOUND_SCAN_STOP
+  desc: Analyse Library: the button that stops the analysis
+  user: core
+  <source>
+    *: "Stop"
+  </source>
+  <dest>
+    *: "Stop"
+  </dest>
+  <voice>
+    *: "Stop"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SOUND_SCAN_CONNECT_CHARGER
+  desc: Analyse Library: waiting for the charger to be connected
+  user: core
+  <source>
+    *: "Connect the charger to continue"
+  </source>
+  <dest>
+    *: "Connect the charger to continue"
+  </dest>
+  <voice>
+    *: "Connect the charger to continue"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SOUND_SCAN_NEEDS_DATABASE
+  desc: Analyse Library: splash when the database cannot be used
+  user: core
+  <source>
+    *: "Needs the database"
+  </source>
+  <dest>
+    *: "Needs the database"
+  </dest>
+  <voice>
+    *: "Needs the database"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SOUND_SCAN_RESUME_ASK
+  desc: Analyse Library: question when an analysis is part finished, with the tracks done
+  user: core
+  <source>
+    *: "An analysis is part finished (%d done). Carry on with it?"
+  </source>
+  <dest>
+    *: "An analysis is part finished (%d done). Carry on with it?"
+  </dest>
+  <voice>
+    *: "An analysis is part finished. Carry on with it?"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SOUND_SCAN_RESTART_ASK
+  desc: Analyse Library: question after declining to carry on a part-finished analysis
+  user: core
+  <source>
+    *: "Start again from the beginning?"
+  </source>
+  <dest>
+    *: "Start again from the beginning?"
+  </dest>
+  <voice>
+    *: "Start again from the beginning?"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SOUND_SCAN_REBUILD_ASK
+  desc: Analyse Library: question before a rebuild throws away a finished index
+  user: core
+  <source>
+    *: "You already have an index. Rebuild it from scratch?"
+  </source>
+  <dest>
+    *: "You already have an index. Rebuild it from scratch?"
+  </dest>
+  <voice>
+    *: "You already have an index. Rebuild it from scratch?"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SOUND_SCAN_UPDATE_ASK
+  desc: Analyse Library: question after declining the rebuild
+  user: core
+  <source>
+    *: "Update it instead?"
+  </source>
+  <dest>
+    *: "Update it instead?"
+  </dest>
+  <voice>
+    *: "Update it instead?"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SOUND_SCAN_OPEN_FAILED
+  desc: Analyse Library: splash when the sound index cannot be opened
+  user: core
+  <source>
+    *: "Could not open the index"
+  </source>
+  <dest>
+    *: "Could not open the index"
+  </dest>
+  <voice>
+    *: "Could not open the index"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SOUND_SCAN_STOPPED
+  desc: Analyse Library: splash after stopping, tracks reached of tracks in the library
+  user: core
+  <source>
+    *: "Stopped. %d of %d done"
+  </source>
+  <dest>
+    *: "Stopped. %d of %d done"
+  </dest>
+  <voice>
+    *: "Stopped"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SOUND_SCAN_SAVING
+  desc: Analyse Library: shown while the finished index is written
+  user: core
+  <source>
+    *: "Saving the results..."
+  </source>
+  <dest>
+    *: "Saving the results..."
+  </dest>
+  <voice>
+    *: "Saving the results"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SOUND_SCAN_DONE
+  desc: Analyse Library: result, tracks measured and tracks that could not be read
+  user: core
+  <source>
+    *: "Done. %d measured, %d unreadable"
+  </source>
+  <dest>
+    *: "Done. %d measured, %d unreadable"
+  </dest>
+  <voice>
+    *: "Done"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SOUND_SCAN_WRITE_FAILED
+  desc: Analyse Library: result when the finished index could not be written
+  user: core
+  <source>
+    *: "Could not write the index"
+  </source>
+  <dest>
+    *: "Could not write the index"
+  </dest>
+  <voice>
+    *: "Could not write the index"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_EQUALIZER_PRECUT_AUTO
+  desc: Equalizer menu: Precut chosen while Auto Headroom sets it
+  user: core
+  <source>
+    *: "Auto Headroom sets Precut"
+  </source>
+  <dest>
+    *: "Auto Headroom sets Precut"
+  </dest>
+  <voice>
+    *: "Auto Headroom sets Precut"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_HOTKEY_SCRUB
+  desc: Now Playing button action: the wheel moves the play position
+  user: core
+  <source>
+    *: "Scrub"
+  </source>
+  <dest>
+    *: "Scrub"
+  </dest>
+  <voice>
+    *: "Scrub"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SPATIAL
+  desc: Sound Settings: the menu of Crossfeed, Room and Haas Surround
+  user: core
+  <source>
+    *: "Spatial"
+  </source>
+  <dest>
+    *: "Spatial"
+  </dest>
+  <voice>
+    *: "Spatial"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_ROOM
+  desc: Sound Settings: the Room effect, and its menu
+  user: core
+  <source>
+    *: "Room"
+  </source>
+  <dest>
+    *: "Room"
+  </dest>
+  <voice>
+    *: "Room"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_ROOM_SMALL
+  desc: Room: a small room
+  user: core
+  <source>
+    *: "Small"
+  </source>
+  <dest>
+    *: "Small"
+  </dest>
+  <voice>
+    *: "Small"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_ROOM_MEDIUM
+  desc: Room: a medium room
+  user: core
+  <source>
+    *: "Medium"
+  </source>
+  <dest>
+    *: "Medium"
+  </dest>
+  <voice>
+    *: "Medium"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_ROOM_LARGE
+  desc: Room: a large room
+  user: core
+  <source>
+    *: "Large"
+  </source>
+  <dest>
+    *: "Large"
+  </dest>
+  <voice>
+    *: "Large"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_ROOM_LEVEL
+  desc: Room: how loud the reflections are
+  user: core
+  <source>
+    *: "Room Level"
+  </source>
+  <dest>
+    *: "Room Level"
+  </dest>
+  <voice>
+    *: "Room Level"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_ROOM_REFLECTIONS
+  desc: Room: how many reflections each ear hears
+  user: core
+  <source>
+    *: "Room Reflections"
+  </source>
+  <dest>
+    *: "Room Reflections"
+  </dest>
+  <voice>
+    *: "Room Reflections"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_ROOM_REFLECT_8
+  desc: Room Reflections: eight
+  user: core
+  <source>
+    *: "8"
+  </source>
+  <dest>
+    *: "8"
+  </dest>
+  <voice>
+    *: "8"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_ROOM_REFLECT_8_HALF
+  desc: Room Reflections: eight, worked out at half the sample rate
+  user: core
+  <source>
+    *: "8, Half Rate"
+  </source>
+  <dest>
+    *: "8, Half Rate"
+  </dest>
+  <voice>
+    *: "8, Half Rate"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_ROOM_REFLECT_6
+  desc: Room Reflections: six
+  user: core
+  <source>
+    *: "6"
+  </source>
+  <dest>
+    *: "6"
+  </dest>
+  <voice>
+    *: "6"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_ROOM_REFLECT_4
+  desc: Room Reflections: four
+  user: core
+  <source>
+    *: "4"
+  </source>
+  <dest>
+    *: "4"
+  </dest>
+  <voice>
+    *: "4"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SOUND_PROFILES
+  desc: Sound Settings: the saved sound setups, one per pair of headphones
+  user: core
+  <source>
+    *: "Sound Profiles"
+  </source>
+  <dest>
+    *: "Sound Profiles"
+  </dest>
+  <voice>
+    *: "Sound Profiles"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SOUND_PROFILE_SAVE
+  desc: Sound Profiles: save everything but the volume as a new profile
+  user: core
+  <source>
+    *: "Save Current Sound..."
+  </source>
+  <dest>
+    *: "Save Current Sound..."
+  </dest>
+  <voice>
+    *: "Save Current Sound"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SOUND_PROFILE_SAVE_HERE
+  desc: Sound Profiles context menu: overwrite this profile with the current sound
+  user: core
+  <source>
+    *: "Save Current Sound Here"
+  </source>
+  <dest>
+    *: "Save Current Sound Here"
+  </dest>
+  <voice>
+    *: "Save Current Sound Here"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SOUND_PROFILE_NEXT
+  desc: Now Playing button action: load the next sound profile
+  user: core
+  <source>
+    *: "Next Sound Profile"
+  </source>
+  <dest>
+    *: "Next Sound Profile"
+  </dest>
+  <voice>
+    *: "Next Sound Profile"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SOUND_PROFILE_NONE
+  desc: Splash: Next Sound Profile found no profiles
+  user: core
+  <source>
+    *: "No sound profiles"
+  </source>
+  <dest>
+    *: "No sound profiles"
+  </dest>
+  <voice>
+    *: "No sound profiles"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_ROOM_TAIL
+  desc: Room: the room's fading echo after the reflections
+  user: core
+  <source>
+    *: "Room Tail"
+  </source>
+  <dest>
+    *: "Room Tail"
+  </dest>
+  <voice>
+    *: "Room Tail"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BOOT_STARTING
+  desc: boot screen caption from power-on until the fonts are loaded
+  user: core
+  <source>
+    *: "Starting up..."
+  </source>
+  <dest>
+    *: "Starting up..."
+  </dest>
+  <voice>
+    *: ""
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BOOT_LIBRARY
+  desc: boot screen caption while the directory cache and database are loaded
+  user: core
+  <source>
+    *: "Loading library..."
+  </source>
+  <dest>
+    *: "Loading library..."
+  </dest>
+  <voice>
+    *: ""
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BOOT_AUDIO
+  desc: boot screen caption while the playback engine starts
+  user: core
+  <source>
+    *: "Starting audio..."
+  </source>
+  <dest>
+    *: "Starting audio..."
+  </dest>
+  <voice>
+    *: ""
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_USB_DAC_SOUND
+  desc: Sound Settings: which sound settings reach a USB DAC
+  user: core
+  <source>
+    *: "USB DAC Sound"
+  </source>
+  <dest>
+    *: "USB DAC Sound"
+  </dest>
+  <voice>
+    *: "USB DAC Sound"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_DOCK_CAR_SOUND
+  desc: Sound Settings: which sound settings reach a dock or car playing over USB
+  user: core
+  <source>
+    *: "Dock and Car Sound"
+  </source>
+  <dest>
+    *: "Dock and Car Sound"
+  </dest>
+  <voice>
+    *: "Dock and Car Sound"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_OUTPUT_SOUND_SAME
+  desc: USB DAC Sound, Dock and Car Sound: the headphones' sound settings
+  user: core
+  <source>
+    *: "Same as Headphones"
+  </source>
+  <dest>
+    *: "Same as Headphones"
+  </dest>
+  <voice>
+    *: "Same as Headphones"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_OUTPUT_SOUND_OWN
+  desc: USB DAC Sound, Dock and Car Sound: a set of sound settings of its own
+  user: core
+  <source>
+    *: "Own"
+  </source>
+  <dest>
+    *: "Own"
+  </dest>
+  <voice>
+    *: "Own"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_PLAYING_TO_USB_DAC
+  desc: Sound Settings, top row while a USB DAC plays: opens its menu
+  user: core
+  <source>
+    *: "Playing to USB DAC"
+  </source>
+  <dest>
+    *: "Playing to USB DAC"
+  </dest>
+  <voice>
+    *: "Playing to USB DAC"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_PLAYING_TO_DOCK_CAR
+  desc: Sound Settings, top row while a dock or car plays: opens its menu
+  user: core
+  <source>
+    *: "Playing to Dock or Car"
+  </source>
+  <dest>
+    *: "Playing to Dock or Car"
+  </dest>
+  <voice>
+    *: "Playing to Dock or Car"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_EDIT_USB_DAC_SOUND
+  desc: USB DAC Sound: opens the sound settings of the DAC's own set
+  user: core
+  <source>
+    *: "Edit USB DAC Sound"
+  </source>
+  <dest>
+    *: "Edit USB DAC Sound"
+  </dest>
+  <voice>
+    *: "Edit USB DAC Sound"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_EDIT_DOCK_CAR_SOUND
+  desc: Dock and Car Sound: opens the sound settings of the dock and car's own set
+  user: core
+  <source>
+    *: "Edit Dock and Car Sound"
+  </source>
+  <dest>
+    *: "Edit Dock and Car Sound"
+  </dest>
+  <voice>
+    *: "Edit Dock and Car Sound"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_REMEMBER_LIST_POSITIONS
+  desc: in Settings -> Appearance -> Menus: lists and menus open on the row they were left on
+  user: core
+  <source>
+    *: "Remember List Positions"
+  </source>
+  <dest>
+    *: "Remember List Positions"
+  </dest>
+  <voice>
+    *: "Remember List Positions"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_MENU_RETURNS_TO_TOP
+  desc: in Settings -> Appearance -> Menus: the Menu button opens the main menu on its first row
+  user: core
+  <source>
+    *: "Menu Returns to Top"
+  </source>
+  <dest>
+    *: "Menu Returns to Top"
+  </dest>
+  <voice>
+    *: "Menu Returns to Top"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_CROSSFEED_VIRTUAL
+  desc: in Sound Settings -> Spatial -> Crossfeed: speakers in front, from measured heads
+  user: core
+  <source>
+    *: "Virtual Speakers"
+  </source>
+  <dest>
+    *: "Virtual Speakers"
+  </dest>
+  <voice>
+    *: "Virtual Speakers"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_CROSSFEED_ANGLE
+  desc: in Sound Settings -> Spatial -> Crossfeed: how far either side of ahead Virtual Speakers places its speakers
+  user: core
+  <source>
+    *: "Speaker Angle"
+  </source>
+  <dest>
+    *: "Speaker Angle"
+  </dest>
+  <voice>
+    *: "Speaker Angle"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_CROSSFEED_ANGLE_30
+  desc: Speaker Angle: 30 degrees either side
+  user: core
+  <source>
+    *: "30 Degrees"
+  </source>
+  <dest>
+    *: "30 Degrees"
+  </dest>
+  <voice>
+    *: "30 Degrees"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_CROSSFEED_ANGLE_45
+  desc: Speaker Angle: 45 degrees either side
+  user: core
+  <source>
+    *: "45 Degrees"
+  </source>
+  <dest>
+    *: "45 Degrees"
+  </dest>
+  <voice>
+    *: "45 Degrees"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_NOTES_SUBHEADINGS
+  desc: liner notes setting: how a page's lesser headings are set
+  user: core
+  <source>
+    *: "Subheadings"
+  </source>
+  <dest>
+    *: "Subheadings"
+  </dest>
+  <voice>
+    *: "Subheadings"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_NOTES_UNDERLINED
+  desc: liner notes Subheadings choice: underlined
+  user: core
+  <source>
+    *: "Underlined"
+  </source>
+  <dest>
+    *: "Underlined"
+  </dest>
+  <voice>
+    *: "Underlined"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_NOTES_BOLD
+  desc: liner notes Subheadings choice: bold, not underlined
+  user: core
+  <source>
+    *: "Bold"
+  </source>
+  <dest>
+    *: "Bold"
+  </dest>
+  <voice>
+    *: "Bold"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_NOTES_OPEN_AT
+  desc: liner notes setting: where Liner Notes opened from Now Playing lands
+  user: core
+  <source>
+    *: "Open At"
+  </source>
+  <dest>
+    *: "Open At"
+  </dest>
+  <voice>
+    *: "Open At"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_NOTES_PLAYING_TRACK
+  desc: liner notes Open At choice: the playing track's place on its album's pages
+  user: core
+  <source>
+    *: "Playing Track"
+  </source>
+  <dest>
+    *: "Playing Track"
+  </dest>
+  <voice>
+    *: "Playing Track"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_NOTES_ALBUM_PAGE
+  desc: liner notes Open At choice: the top of the album's page
+  user: core
+  <source>
+    *: "Top of Album Page"
+  </source>
+  <dest>
+    *: "Top of Album Page"
+  </dest>
+  <voice>
+    *: "Top of Album Page"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_NOTES_WHEN_PLAYING
+  desc: liner notes setting: where playing a track or album from a page goes
+  user: core
+  <source>
+    *: "When Playing"
+  </source>
+  <dest>
+    *: "When Playing"
+  </dest>
+  <voice>
+    *: "When Playing"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_NOTES_GO_TO_WPS
+  desc: liner notes When Playing choice: to the now-playing screen
+  user: core
+  <source>
+    *: "Go to Now Playing"
+  </source>
+  <dest>
+    *: "Go to Now Playing"
+  </dest>
+  <voice>
+    *: "Go to Now Playing"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_NOTES_STAY
+  desc: liner notes When Playing choice: the music starts and the page stays
+  user: core
+  <source>
+    *: "Stay on Page"
+  </source>
+  <dest>
+    *: "Stay on Page"
+  </dest>
+  <voice>
+    *: "Stay on Page"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_LOUDNESS
+  desc: Loudness Compensation: lifts the bass as the volume falls
+  user: core
+  <source>
+    *: "Loudness Compensation"
+  </source>
+  <dest>
+    *: "Loudness Compensation"
+  </dest>
+  <voice>
+    *: "Loudness Compensation"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_LOUDNESS_REFERENCE
+  desc: Loudness Compensation: the volume at which it lifts nothing
+  user: core
+  <source>
+    *: "Reference Volume"
+  </source>
+  <dest>
+    *: "Reference Volume"
+  </dest>
+  <voice>
+    *: "Reference Volume"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_ART_DITHERING
+  desc: in Interface Elements on a greyscale screen: how pictures are drawn in four greys
+  user: core
+  <source>
+    *: none
+    lcd_shadow_grey: "Art Dithering"
+  </source>
+  <dest>
+    *: none
+    lcd_shadow_grey: "Art Dithering"
+  </dest>
+  <voice>
+    *: none
+    lcd_shadow_grey: "Art dithering"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_ART_DITHER_SMOOTH
+  desc: Art Dithering: the error spread to the neighbouring pixels, for photographs
+  user: core
+  <source>
+    *: none
+    lcd_shadow_grey: "Smooth"
+  </source>
+  <dest>
+    *: none
+    lcd_shadow_grey: "Smooth"
+  </dest>
+  <voice>
+    *: none
+    lcd_shadow_grey: "Smooth"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_ART_DITHER_PATTERN
+  desc: Art Dithering: the screen's own regular pattern
+  user: core
+  <source>
+    *: none
+    lcd_shadow_grey: "Pattern"
+  </source>
+  <dest>
+    *: none
+    lcd_shadow_grey: "Pattern"
+  </dest>
+  <voice>
+    *: none
+    lcd_shadow_grey: "Pattern"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_ART_DITHER_CLASSIC
+  desc: Art Dithering: high contrast, as early Macintosh pictures were drawn
+  user: core
+  <source>
+    *: none
+    lcd_shadow_grey: "Classic"
+  </source>
+  <dest>
+    *: none
+    lcd_shadow_grey: "Classic"
+  </dest>
+  <voice>
+    *: none
+    lcd_shadow_grey: "Classic"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SLEEP_AFTER
+  desc: Battery & Power: idle minutes before the player sleeps
+  user: core
+  <source>
+    *: "Sleep After"
+  </source>
+  <dest>
+    *: "Sleep After"
+  </dest>
+  <voice>
+    *: "Sleep After"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SLEEP_POWEROFF
+  desc: Battery & Power: hours of sleep on battery before it turns off
+  user: core
+  <source>
+    *: "Turn Off After Sleep"
+  </source>
+  <dest>
+    *: "Turn Off After Sleep"
+  </dest>
+  <voice>
+    *: "Turn Off After Sleep"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SLEEP_POWEROFF_2H
+  desc: Turn Off After Sleep's value
+  user: core
+  <source>
+    *: "2 hours"
+  </source>
+  <dest>
+    *: "2 hours"
+  </dest>
+  <voice>
+    *: "2 hours"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SLEEP_POWEROFF_6H
+  desc: Turn Off After Sleep's value
+  user: core
+  <source>
+    *: "6 hours"
+  </source>
+  <dest>
+    *: "6 hours"
+  </dest>
+  <voice>
+    *: "6 hours"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SLEEP_POWEROFF_12H
+  desc: Turn Off After Sleep's value
+  user: core
+  <source>
+    *: "12 hours"
+  </source>
+  <dest>
+    *: "12 hours"
+  </dest>
+  <voice>
+    *: "12 hours"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SLEEP_POWEROFF_24H
+  desc: Turn Off After Sleep's value
+  user: core
+  <source>
+    *: "24 hours"
+  </source>
+  <dest>
+    *: "24 hours"
+  </dest>
+  <voice>
+    *: "24 hours"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SLEEP_POWEROFF_2D
+  desc: Turn Off After Sleep's value
+  user: core
+  <source>
+    *: "2 days"
+  </source>
+  <dest>
+    *: "2 days"
+  </dest>
+  <voice>
+    *: "2 days"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_EFFECTS
+  desc: Sound Settings: the menu of the DSP effects
+  user: core
+  <source>
+    *: "Effects"
+  </source>
+  <dest>
+    *: "Effects"
+  </dest>
+  <voice>
+    *: "Effects"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_OUTPUTS
+  desc: Sound Settings: the menu of USB DAC Sound and Dock and Car Sound
+  user: core
+  <source>
+    *: "Outputs"
+  </source>
+  <dest>
+    *: "Outputs"
+  </dest>
+  <voice>
+    *: "Outputs"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_OUTPUT_QUALITY
+  desc: Sound Settings: the menu of Dithering and the audio chip's options
+  user: core
+  <source>
+    *: "Output Quality"
+  </source>
+  <dest>
+    *: "Output Quality"
+  </dest>
+  <voice>
+    *: "Output Quality"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SURROUND_BALANCE
+  desc: Sound Settings > Effects > Spatial > Surround: left-right weighting
+  user: core
+  <source>
+    *: "Surround Balance"
+  </source>
+  <dest>
+    *: "Surround Balance"
+  </dest>
+  <voice>
+    *: "Surround Balance"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_PBE_PRECUT
+  desc: Sound Settings > Effects: Bass Enhancement's level cut
+  user: core
+  <source>
+    *: "Bass Enhancement Precut"
+  </source>
+  <dest>
+    *: "Bass Enhancement Precut"
+  </dest>
+  <voice>
+    *: "Bass Enhancement Precut"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SIGNAL_PATH_COMPUTER
+  desc: Signal Path: the source when a computer plays through the player
+  user: core
+  <source>
+    *: "Computer"
+  </source>
+  <dest>
+    *: "Computer"
+  </dest>
+  <voice>
+    *: "Computer"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SIGNAL_PATH_SOURCE
+  desc: Signal Path: the source, the playing file
+  user: core
+  <source>
+    *: "Source"
+  </source>
+  <dest>
+    *: "Source"
+  </dest>
+  <voice>
+    *: "Source"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SIGNAL_PATH_IDLE
+  desc: Signal Path: the only stage when nothing plays
+  user: core
+  <source>
+    *: "Nothing is playing"
+  </source>
+  <dest>
+    *: "Nothing is playing"
+  </dest>
+  <voice>
+    *: "Nothing is playing"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SIGNAL_PATH_START
+  desc: Signal Path: detail of the stage when nothing plays
+  user: core
+  <source>
+    *: "Start a track to see its path"
+  </source>
+  <dest>
+    *: "Start a track to see its path"
+  </dest>
+  <voice>
+    *: "Start a track to see its path"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SIGNAL_PATH_OVER_USB_16
+  desc: Signal Path: the computer's detail, the sample rate
+  user: core
+  <source>
+    *: "Over USB, %s, 16-bit"
+  </source>
+  <dest>
+    *: "Over USB, %s, 16-bit"
+  </dest>
+  <voice>
+    *: "Over USB"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SIGNAL_PATH_LOWERED
+  desc: Signal Path: a stage that lowers the level to leave headroom
+  user: core
+  <source>
+    *: "Level lowered"
+  </source>
+  <dest>
+    *: "Level lowered"
+  </dest>
+  <voice>
+    *: "Level lowered"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SIGNAL_PATH_FOR_EQ
+  desc: Signal Path: why the level is lowered
+  user: core
+  <source>
+    *: "For the Equalizer"
+  </source>
+  <dest>
+    *: "For the Equalizer"
+  </dest>
+  <voice>
+    *: "For the Equalizer"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SIGNAL_PATH_FOR_TONE
+  desc: Signal Path: why the level is lowered
+  user: core
+  <source>
+    *: "For Bass and Treble"
+  </source>
+  <dest>
+    *: "For Bass and Treble"
+  </dest>
+  <voice>
+    *: "For Bass and Treble"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SIGNAL_PATH_RATE
+  desc: Signal Path: the sample rate converter
+  user: core
+  <source>
+    *: "Rate change"
+  </source>
+  <dest>
+    *: "Rate change"
+  </dest>
+  <voice>
+    *: "Rate change"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SIGNAL_PATH_RATE_TO
+  desc: Signal Path: the rate change's detail, the rate from and the rate to
+  user: core
+  <source>
+    *: "%s to %s"
+  </source>
+  <dest>
+    *: "%s to %s"
+  </dest>
+  <voice>
+    *: ""
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SIGNAL_PATH_FILTERED
+  desc: Signal Path: the rate change runs its half-band filter
+  user: core
+  <source>
+    *: "Filtered"
+  </source>
+  <dest>
+    *: "Filtered"
+  </dest>
+  <voice>
+    *: "Filtered"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SIGNAL_PATH_DITHER
+  desc: Signal Path: the output stage's dither
+  user: core
+  <source>
+    *: "Dither"
+  </source>
+  <dest>
+    *: "Dither"
+  </dest>
+  <voice>
+    *: "Dither"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SIGNAL_PATH_ROUNDED
+  desc: Signal Path: what the dither stage does
+  user: core
+  <source>
+    *: "Rounded to 16 bits"
+  </source>
+  <dest>
+    *: "Rounded to 16 bits"
+  </dest>
+  <voice>
+    *: "Rounded to 16 bits"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SIGNAL_PATH_DB_IN_SAMPLES
+  desc: Signal Path: a USB DAC's volume applied to the samples, in decibels
+  user: core
+  <source>
+    *: "%d dB, in the samples"
+  </source>
+  <dest>
+    *: "%d dB, in the samples"
+  </dest>
+  <voice>
+    *: "In the samples"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SIGNAL_PATH_TONE
+  desc: Signal Path: the audio chip's bass and treble controls
+  user: core
+  <source>
+    *: "Bass and Treble"
+  </source>
+  <dest>
+    *: "Bass and Treble"
+  </dest>
+  <voice>
+    *: "Bass and Treble"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SIGNAL_PATH_IN_CHIP
+  desc: Signal Path: where Bass and Treble are applied
+  user: core
+  <source>
+    *: "In the audio chip"
+  </source>
+  <dest>
+    *: "In the audio chip"
+  </dest>
+  <voice>
+    *: "In the audio chip"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SIGNAL_PATH_DOCK_OR_CAR
+  desc: Signal Path: the output, a dock or car over USB
+  user: core
+  <source>
+    *: "Dock or car"
+  </source>
+  <dest>
+    *: "Dock or car"
+  </dest>
+  <voice>
+    *: "Dock or car"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SIGNAL_PATH_OVER_USB
+  desc: Signal Path: the dock's detail, the sample rate
+  user: core
+  <source>
+    *: "Over USB, %s"
+  </source>
+  <dest>
+    *: "Over USB, %s"
+  </dest>
+  <voice>
+    *: "Over USB"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SIGNAL_PATH_VOL_DOCK
+  desc: Signal Path: where the volume is applied
+  user: core
+  <source>
+    *: "Volume: on the dock or car"
+  </source>
+  <dest>
+    *: "Volume: on the dock or car"
+  </dest>
+  <voice>
+    *: "Volume on the dock or car"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SIGNAL_PATH_USB_DAC
+  desc: Signal Path: the output, a USB DAC
+  user: core
+  <source>
+    *: "USB DAC"
+  </source>
+  <dest>
+    *: "USB DAC"
+  </dest>
+  <voice>
+    *: "USB DAC"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SIGNAL_PATH_16_BIT
+  desc: Signal Path: the output's detail, the sample rate
+  user: core
+  <source>
+    *: "%s, 16-bit"
+  </source>
+  <dest>
+    *: "%s, 16-bit"
+  </dest>
+  <voice>
+    *: ""
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SIGNAL_PATH_VOL_DAC
+  desc: Signal Path: where the volume is applied
+  user: core
+  <source>
+    *: "Volume: in the DAC"
+  </source>
+  <dest>
+    *: "Volume: in the DAC"
+  </dest>
+  <voice>
+    *: "Volume in the DAC"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SIGNAL_PATH_VOL_SAMPLES
+  desc: Signal Path: where the volume is applied
+  user: core
+  <source>
+    *: "Volume: in the samples"
+  </source>
+  <dest>
+    *: "Volume: in the samples"
+  </dest>
+  <voice>
+    *: "Volume in the samples"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SIGNAL_PATH_DOCK_LINE_OUT
+  desc: Signal Path: the output, a dock's line out
+  user: core
+  <source>
+    *: "Dock, line out"
+  </source>
+  <dest>
+    *: "Dock, line out"
+  </dest>
+  <voice>
+    *: "Dock line out"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SIGNAL_PATH_HEADPHONES
+  desc: Signal Path: the output, the headphone socket
+  user: core
+  <source>
+    *: "Headphones"
+  </source>
+  <dest>
+    *: "Headphones"
+  </dest>
+  <voice>
+    *: "Headphones"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SIGNAL_PATH_VOL_CHIP
+  desc: Signal Path: where the volume is applied
+  user: core
+  <source>
+    *: "Volume: in the audio chip"
+  </source>
+  <dest>
+    *: "Volume: in the audio chip"
+  </dest>
+  <voice>
+    *: "Volume in the audio chip"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SIGNAL_PATH_MUTED
+  desc: Signal Path: the computer has muted the USB sound card
+  user: core
+  <source>
+    *: "Muted by the computer"
+  </source>
+  <dest>
+    *: "Muted by the computer"
+  </dest>
+  <voice>
+    *: "Muted by the computer"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SIGNAL_PATH_VOL_COMPUTER
+  desc: Signal Path: where the volume is applied
+  user: core
+  <source>
+    *: "Volume: set by the computer"
+  </source>
+  <dest>
+    *: "Volume: set by the computer"
+  </dest>
+  <voice>
+    *: "Volume set by the computer"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_USB_LINE_IN
+  desc: Now Playing's title while a computer plays through the USB sound card
+  user: core
+  <source>
+    *: none
+    usbdac: "Line In"
+  </source>
+  <dest>
+    *: none
+    usbdac: "Line In"
+  </dest>
+  <voice>
+    *: none
+    usbdac: "Line In"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_COMPRESSOR_LIGHT
+  desc: Compressor strength: a gentle one
+  user: core
+  <source>
+    *: "Light"
+  </source>
+  <dest>
+    *: "Light"
+  </dest>
+  <voice>
+    *: "Light"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_COMPRESSOR_MEDIUM
+  desc: Compressor strength: between Light and Strong
+  user: core
+  <source>
+    *: "Medium"
+  </source>
+  <dest>
+    *: "Medium"
+  </dest>
+  <voice>
+    *: "Medium"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_COMPRESSOR_STRONG
+  desc: Compressor strength: the most even level
+  user: core
+  <source>
+    *: "Strong"
+  </source>
+  <dest>
+    *: "Strong"
+  </dest>
+  <voice>
+    *: "Strong"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_COMPRESSOR_CUSTOM
+  desc: Compressor strength: the six settings below are set by hand
+  user: core
+  <source>
+    *: "Custom"
+  </source>
+  <dest>
+    *: "Custom"
+  </dest>
+  <voice>
+    *: "Custom"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_VINYL
+  desc: Vinyl: the sound as though played from a record
+  user: core
+  <source>
+    *: "Vinyl"
+  </source>
+  <dest>
+    *: "Vinyl"
+  </dest>
+  <voice>
+    *: "Vinyl"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_VINYL_NOISE
+  desc: Vinyl: how much surface noise, hiss and crackle
+  user: core
+  <source>
+    *: "Surface Noise"
+  </source>
+  <dest>
+    *: "Surface Noise"
+  </dest>
+  <voice>
+    *: "Surface Noise"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_VINYL_NOISE_LIGHT
+  desc: Vinyl surface noise: a clean record
+  user: core
+  <source>
+    *: "Light"
+  </source>
+  <dest>
+    *: "Light"
+  </dest>
+  <voice>
+    *: "Light"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_VINYL_NOISE_MEDIUM
+  desc: Vinyl surface noise: a played record
+  user: core
+  <source>
+    *: "Medium"
+  </source>
+  <dest>
+    *: "Medium"
+  </dest>
+  <voice>
+    *: "Medium"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_VINYL_NOISE_HEAVY
+  desc: Vinyl surface noise: a worn record
+  user: core
+  <source>
+    *: "Heavy"
+  </source>
+  <dest>
+    *: "Heavy"
+  </dest>
+  <voice>
+    *: "Heavy"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_VINYL_WOW
+  desc: Vinyl: the slow pitch wander of a turntable
+  user: core
+  <source>
+    *: "Wow and Flutter"
+  </source>
+  <dest>
+    *: "Wow and Flutter"
+  </dest>
+  <voice>
+    *: "Wow and Flutter"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_VALVE_AMP
+  desc: Sound effect: the sound of a valve (tube) power amplifier
+  user: core
+  <source>
+    *: "Valve Amp"
+  </source>
+  <dest>
+    *: "Valve Amp"
+  </dest>
+  <voice>
+    *: "Valve Amp"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_VALVE_SUBTLE
+  desc: Valve Amp: the least harmonic colour
+  user: core
+  <source>
+    *: "Subtle"
+  </source>
+  <dest>
+    *: "Subtle"
+  </dest>
+  <voice>
+    *: "Subtle"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_VALVE_WARM
+  desc: Valve Amp: moderate harmonic colour
+  user: core
+  <source>
+    *: "Warm"
+  </source>
+  <dest>
+    *: "Warm"
+  </dest>
+  <voice>
+    *: "Warm"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_VALVE_HOT
+  desc: Valve Amp: the most harmonic colour, an amplifier driven hard
+  user: core
+  <source>
+    *: "Hot"
+  </source>
+  <dest>
+    *: "Hot"
+  </dest>
+  <voice>
+    *: "Hot"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_VALVE_SAG
+  desc: Valve Amp: loud hits dip, as the amplifier's power supply gives way
+  user: core
+  <source>
+    *: "Valve Sag"
+  </source>
+  <dest>
+    *: "Valve Sag"
+  </dest>
+  <voice>
+    *: "Valve Sag"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_VALVE_DRIVE
+  desc: Valve Amp: what sets how hard the amplifier is driven
+  user: core
+  <source>
+    *: "Valve Drive"
+  </source>
+  <dest>
+    *: "Valve Drive"
+  </dest>
+  <voice>
+    *: "Valve Drive"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_VALVE_DRIVE_FIXED
+  desc: Valve Drive: the track's own level only
+  user: core
+  <source>
+    *: "Fixed"
+  </source>
+  <dest>
+    *: "Fixed"
+  </dest>
+  <voice>
+    *: "Fixed"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_VALVE_DRIVE_VOLUME
+  desc: Valve Drive: the volume control drives the amplifier too
+  user: core
+  <source>
+    *: "With Volume"
+  </source>
+  <dest>
+    *: "With Volume"
+  </dest>
+  <voice>
+    *: "With Volume"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_VALVE_STRENGTH
+  desc: Valve Amp: the row for LANG_VALVE_AMP in its own menu
+  user: core
+  <source>
+    *: "Strength"
+  </source>
+  <dest>
+    *: "Strength"
+  </dest>
+  <voice>
+    *: "Strength"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_VINYL_SOUND
+  desc: Vinyl: the row for LANG_VINYL in its own menu
+  user: core
+  <source>
+    *: "Record Sound"
+  </source>
+  <dest>
+    *: "Record Sound"
+  </dest>
+  <voice>
+    *: "Record Sound"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_CROSSFEED_TYPE
+  desc: Crossfeed: the row for LANG_CROSSFEED in its own menu
+  user: core
+  <source>
+    *: "Type"
+  </source>
+  <dest>
+    *: "Type"
+  </dest>
+  <voice>
+    *: "Type"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_COMPRESSOR_STRENGTH
+  desc: Compressor: the row for LANG_COMPRESSOR in its own menu
+  user: core
+  <source>
+    *: "Strength"
+  </source>
+  <dest>
+    *: "Strength"
+  </dest>
+  <voice>
+    *: "Strength"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_ROOM_SIZE
+  desc: Room: the row for LANG_ROOM in its own menu
+  user: core
+  <source>
+    *: "Room Size"
+  </source>
+  <dest>
+    *: "Room Size"
+  </dest>
+  <voice>
+    *: "Room Size"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SURROUND_DELAY
+  desc: Surround: the row for LANG_SURROUND in its own menu
+  user: core
+  <source>
+    *: "Delay"
+  </source>
+  <dest>
+    *: "Delay"
+  </dest>
+  <voice>
+    *: "Delay"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_EQUALIZER_HEADPHONE_CORRECTION
+  desc: in the equalizer menu: the correction file for these headphones, and its list
+  user: core
+  <source>
+    *: "Headphone Correction"
+  </source>
+  <dest>
+    *: "Headphone Correction"
+  </dest>
+  <voice>
+    *: "Headphone Correction"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_EQ_CORRECTION_EMPTY
+  desc: Headphone Correction list: the row shown when the folder holds no correction files
+  user: core
+  <source>
+    *: "Put files in /.rockbox/eqs/headphones"
+  </source>
+  <dest>
+    *: "Put files in /.rockbox/eqs/headphones"
+  </dest>
+  <voice>
+    *: "No correction files"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_EQ_CORRECTION_UNREADABLE
+  desc: Headphone Correction list: after a file name, why it cannot be used
+  user: core
+  <source>
+    *: "no filters found"
+  </source>
+  <dest>
+    *: "no filters found"
+  </dest>
+  <voice>
+    *: "no filters found"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_EQ_CORRECTION_TOO_MANY
+  desc: Headphone Correction list: after a file name, why it cannot be used: more than ten filters
+  user: core
+  <source>
+    *: "too many filters"
+  </source>
+  <dest>
+    *: "too many filters"
+  </dest>
+  <voice>
+    *: "too many filters"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_EQ_CORRECTION_BAD_FILTER
+  desc: Headphone Correction list: after a file name, why it cannot be used: a filter type the equalizer has not
+  user: core
+  <source>
+    *: "unknown filter type"
+  </source>
+  <dest>
+    *: "unknown filter type"
+  </dest>
+  <voice>
+    *: "unknown filter type"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_EQ_CORRECTION_OVERFLOW
+  desc: in the equalizer menu: what plays when Headphone Correction and the owner's bands cannot be fitted into ten
+  user: core
+  <source>
+    *: "If Too Many Bands"
+  </source>
+  <dest>
+    *: "If Too Many Bands"
+  </dest>
+  <voice>
+    *: "If Too Many Bands"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_EQ_KEEP_BOTH
+  desc: If Too Many Bands: play the correction and the owner's bands as they are, at a higher cost
+  user: core
+  <source>
+    *: "Keep Both"
+  </source>
+  <dest>
+    *: "Keep Both"
+  </dest>
+  <voice>
+    *: "Keep Both"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_EQ_CORRECTION_ONLY
+  desc: If Too Many Bands: play the correction alone
+  user: core
+  <source>
+    *: "Correction Only"
+  </source>
+  <dest>
+    *: "Correction Only"
+  </dest>
+  <voice>
+    *: "Correction Only"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_EQ_FILTERS_RUNNING
+  desc: Signal Path, under the equalizer with Headphone Correction on: how many filters it runs. %d is the number
+  user: core
+  <source>
+    *: "%d filters"
+  </source>
+  <dest>
+    *: "%d filters"
+  </dest>
+  <voice>
+    *: ""
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_EQ_COMPARE_CORRECTION
+  desc: in the EQ editor with Headphone Correction on: hear the correction without the owner's bands, as LANG_EQUALIZER_COMPARE does flat
+  user: core
+  <source>
+    *: "Compare with Correction"
+  </source>
+  <dest>
+    *: "Compare with Correction"
+  </dest>
+  <voice>
+    *: "Compare with Correction"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SYSINFO_CPU
+  desc: System Info: the processor card
+  user: core
+  <source>
+    *: "CPU"
+  </source>
+  <dest>
+    *: "CPU"
+  </dest>
+  <voice>
+    *: "C P U"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SYSINFO_MEMORY
+  desc: System Info: the memory card
+  user: core
+  <source>
+    *: "Memory"
+  </source>
+  <dest>
+    *: "Memory"
+  </dest>
+  <voice>
+    *: "Memory"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SYSINFO_CHARGING
+  desc: System Info: the battery is charging
+  user: core
+  <source>
+    *: "Charging"
+  </source>
+  <dest>
+    *: "Charging"
+  </dest>
+  <voice>
+    *: "Charging"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SYSINFO_TIME_LEFT
+  desc: System Info: battery time remaining; %s is the time
+  user: core
+  <source>
+    *: "%s left"
+  </source>
+  <dest>
+    *: "%s left"
+  </dest>
+  <voice>
+    *: "left"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SYSINFO_BOOSTED
+  desc: System Info: share of recent time the CPU ran boosted; %d is percent
+  user: core
+  <source>
+    *: "Boosted %d%% of the time"
+  </source>
+  <dest>
+    *: "Boosted %d%% of the time"
+  </dest>
+  <voice>
+    *: "Boosted"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SYSINFO_MUSIC_BUFFER
+  desc: System Info: memory given to the music buffer, of the player's RAM; the first %s is the buffer, the second the RAM
+  user: core
+  <source>
+    *: "%s of %s for music"
+  </source>
+  <dest>
+    *: "%s of %s for music"
+  </dest>
+  <voice>
+    *: "for music"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SYSINFO_BUFFERED
+  desc: System Info: music held in memory now; %s is a size
+  user: core
+  <source>
+    *: "%s buffered"
+  </source>
+  <dest>
+    *: "%s buffered"
+  </dest>
+  <voice>
+    *: "buffered"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SYSINFO_FREE
+  desc: System Info: free space on the disk; %s is a size
+  user: core
+  <source>
+    *: "%s free"
+  </source>
+  <dest>
+    *: "%s free"
+  </dest>
+  <voice>
+    *: "free"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SYSINFO_OF
+  desc: System Info: the disk's size, after its free space
+  user: core
+  <source>
+    *: "of %s"
+  </source>
+  <dest>
+    *: "of %s"
+  </dest>
+  <voice>
+    *: "of"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SYSINFO_LONGEST
+  desc: System Info: the running time's longest run before a reset; %s is the time
+  user: core
+  <source>
+    *: "longest %s"
+  </source>
+  <dest>
+    *: "longest %s"
+  </dest>
+  <voice>
+    *: "longest"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_PLAYLIST_ADD_AGAIN
+  desc: Yes/No when the one track being added to a saved playlist is already in it
+  user: core
+  <source>
+    *: "Already in this playlist. Add it again?"
+  </source>
+  <dest>
+    *: "Already in this playlist. Add it again?"
+  </dest>
+  <voice>
+    *: "Already in this playlist. Add it again?"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_PLAYLIST_REPEATS_LEFT_OUT
+  desc: Splash after adding several tracks to a saved playlist; %d is how many were in it already and not added
+  user: core
+  <source>
+    *: "%d already in the playlist, left out"
+  </source>
+  <dest>
+    *: "%d already in the playlist, left out"
+  </dest>
+  <voice>
+    *: "already in the playlist, left out"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_MENU_BUTTON
+  desc: Setting under System: whether Menu in lists goes to the main menu or back one level
+  user: core
+  <source>
+    *: "Menu Button"
+  </source>
+  <dest>
+    *: "Menu Button"
+  </dest>
+  <voice>
+    *: "Menu Button"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_CAPITALISE_WORDS
+  desc: Setting under System > Language & Text: typed text keeps each word's first letter a capital and the rest lower case
+  user: core
+  <source>
+    *: "Capitalise Words"
+  </source>
+  <dest>
+    *: "Capitalise Words"
+  </dest>
+  <voice>
+    *: "Capitalise Words"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_PV_SEC_YEARS
+  desc: Playback Report, a section heading: this year against the one before
+  user: core
+  <source>
+    *: "Year vs Year"
+  </source>
+  <dest>
+    *: "Year vs Year"
+  </dest>
+  <voice>
+    *: "Year vs Year"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_PV_YEAR_VS_YEAR
+  desc: Playback Report, the Year vs Year section's title band; the two %s are the years, this one first
+  user: core
+  <source>
+    *: "%s vs %s"
+  </source>
+  <dest>
+    *: "%s vs %s"
+  </dest>
+  <voice>
+    *: "versus"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_PV_VS_MORE
+  desc: Playback Report, Year vs Year: how much this year's figure is above last year's; %d is a percentage
+  user: core
+  <source>
+    *: "%d%% more"
+  </source>
+  <dest>
+    *: "%d%% more"
+  </dest>
+  <voice>
+    *: "more"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_PV_VS_FEWER
+  desc: Playback Report, Year vs Year: how much this year's figure is below last year's; %d is a percentage
+  user: core
+  <source>
+    *: "%d%% fewer"
+  </source>
+  <dest>
+    *: "%d%% fewer"
+  </dest>
+  <voice>
+    *: "fewer"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_PV_VS_SAME
+  desc: Playback Report, Year vs Year: this year's figure equals last year's
+  user: core
+  <source>
+    *: "No change"
+  </source>
+  <dest>
+    *: "No change"
+  </dest>
+  <voice>
+    *: "No change"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_PV_MOST_SKIPPED
+  desc: Playback Report, Year vs Year: heading of the card naming each year's most skipped song
+  user: core
+  <source>
+    *: "Most skipped"
+  </source>
+  <dest>
+    *: "Most skipped"
+  </dest>
+  <voice>
+    *: "Most skipped"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_PV_YEAR_SO_FAR_VS
+  desc: Playback Report, Year vs Year's title band while the year shown is still running, both counted to today's date; the two %s are the years, this one first
+  user: core
+  <source>
+    *: "%s so far vs %s"
+  </source>
+  <dest>
+    *: "%s so far vs %s"
+  </dest>
+  <voice>
+    *: "so far versus"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_PV_SAVE_TOP100
+  desc: Playback Report, the held-Menu list: save the 100 most played songs of the year shown as a playlist
+  user: core
+  <source>
+    *: "Save Top 100 as Playlist"
+  </source>
+  <dest>
+    *: "Save Top 100 as Playlist"
+  </dest>
+  <voice>
+    *: "Save Top 100 as Playlist"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_PV_TOP100_NAME
+  desc: Playback Report: the name a Top 100 playlist is saved under; %s is the year, or All time
+  user: core
+  <source>
+    *: "Top 100 %s"
+  </source>
+  <dest>
+    *: "Top 100 %s"
+  </dest>
+  <voice>
+    *: "Top 100"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_PV_TOP100_SAVED
+  desc: Playback Report: splash after saving a Top 100 playlist; %d is how many songs, %s the playlist's name
+  user: core
+  <source>
+    *: "Saved %d songs as %s"
+  </source>
+  <dest>
+    *: "Saved %d songs as %s"
+  </dest>
+  <voice>
+    *: "Saved"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SYSINFO_CPU_MAIN
+  desc: System Info: the card for the main processor, on a player with two
+  user: core
+  <source>
+    *: "Main CPU"
+  </source>
+  <dest>
+    *: "Main CPU"
+  </dest>
+  <voice>
+    *: "Main C P U"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SYSINFO_CPU_SECONDARY
+  desc: System Info: the card for the second processor, on a player with two
+  user: core
+  <source>
+    *: "Secondary CPU"
+  </source>
+  <dest>
+    *: "Secondary CPU"
+  </dest>
+  <voice>
+    *: "Secondary C P U"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SYSINFO_LOAD
+  desc: System Info: how much of a processor at full speed the last second used; %d is percent
+  user: core
+  <source>
+    *: "%d%% load"
+  </source>
+  <dest>
+    *: "%d%% load"
+  </dest>
+  <voice>
+    *: "load"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SIGNAL_PATH_CPU_SHARE
+  desc: Signal Path: the share of the processor a stage takes; %d is percent
+  user: core
+  <source>
+    *: "%d%% of the CPU"
+  </source>
+  <dest>
+    *: "%d%% of the CPU"
+  </dest>
+  <voice>
+    *: "of the C P U"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_ARCADE_FILL_SCREEN
+  desc: a game's pause menu, on the iPod photo: the game stretched to the screen's width, or at its own size
+  user: core
+  <source>
+    *: "Fill Screen"
+  </source>
+  <dest>
+    *: "Fill Screen"
+  </dest>
+  <voice>
+    *: "Fill Screen"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SCREEN_COLOUR
+  desc: in Appearance: the whole screen warmed or turned grey on its way to the panel; the menu and its Mode setting
+  user: core
+  <source>
+    *: none
+    lcd_colour_mode: "Screen Colour"
+  </source>
+  <dest>
+    *: none
+    lcd_colour_mode: "Screen Colour"
+  </dest>
+  <voice>
+    *: none
+    lcd_colour_mode: "Screen Colour"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SCREEN_COLOUR_NIGHT
+  desc: Screen Colour: warmer, with less blue light
+  user: core
+  <source>
+    *: none
+    lcd_colour_mode: "Night"
+  </source>
+  <dest>
+    *: none
+    lcd_colour_mode: "Night"
+  </dest>
+  <voice>
+    *: none
+    lcd_colour_mode: "Night"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SCREEN_COLOUR_GREY
+  desc: Screen Colour: every colour shown as a grey
+  user: core
+  <source>
+    *: none
+    lcd_colour_mode: "Black and White"
+  </source>
+  <dest>
+    *: none
+    lcd_colour_mode: "Black and White"
+  </dest>
+  <voice>
+    *: none
+    lcd_colour_mode: "Black and White"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_NIGHT_WARMTH
+  desc: in Appearance > Screen Colour: how warm Night makes the screen, as its white's colour temperature
+  user: core
+  <source>
+    *: none
+    lcd_colour_mode: "Night Warmth"
+  </source>
+  <dest>
+    *: none
+    lcd_colour_mode: "Night Warmth"
+  </dest>
+  <voice>
+    *: none
+    lcd_colour_mode: "Night Warmth"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SCREEN_COLOUR_AUTO
+  desc: Screen Colour: Night between Night From and Night Until by the clock, and off the rest of the day
+  user: core
+  <source>
+    *: none
+    lcd_colour_mode: "Auto Night"
+  </source>
+  <dest>
+    *: none
+    lcd_colour_mode: "Auto Night"
+  </dest>
+  <voice>
+    *: none
+    lcd_colour_mode: "Auto Night"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_NIGHT_FROM
+  desc: in Appearance > Screen Colour: the time of day Auto Night starts
+  user: core
+  <source>
+    *: none
+    lcd_colour_mode: "Night From"
+  </source>
+  <dest>
+    *: none
+    lcd_colour_mode: "Night From"
+  </dest>
+  <voice>
+    *: none
+    lcd_colour_mode: "Night From"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_NIGHT_UNTIL
+  desc: in Appearance > Screen Colour: the time of day Auto Night ends
+  user: core
+  <source>
+    *: none
+    lcd_colour_mode: "Night Until"
+  </source>
+  <dest>
+    *: none
+    lcd_colour_mode: "Night Until"
+  </dest>
+  <voice>
+    *: none
+    lcd_colour_mode: "Night Until"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SCREEN_COLOUR_MODE
+  desc: in Appearance > Screen Colour: the row choosing Off, Night, Black and White or Auto Night
+  user: core
+  <source>
+    *: none
+    lcd_colour_mode: "Mode"
+  </source>
+  <dest>
+    *: none
+    lcd_colour_mode: "Mode"
+  </dest>
+  <voice>
+    *: none
+    lcd_colour_mode: "Mode"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_EQ_FEWER_FILTERS
+  desc: in the equalizer menu: play the owner's bands through the fewest filters that stay close to the curve
+  user: core
+  <source>
+    *: "Fewer Filters"
+  </source>
+  <dest>
+    *: "Fewer Filters"
+  </dest>
+  <voice>
+    *: "Fewer Filters"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_EQ_LIGHT_ROUNDING
+  desc: in the equalizer menu: the higher bands drop the bits below each sample rather than carrying them, for less CPU
+  user: core
+  <source>
+    *: "Light Rounding"
+  </source>
+  <dest>
+    *: "Light Rounding"
+  </dest>
+  <voice>
+    *: "Light Rounding"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_CARD_REMOVED
+  desc: shown while the card the player runs from is out
+  user: core
+  <source>
+    *: none
+    card_as_main: "Card removed"
+  </source>
+  <dest>
+    *: none
+    card_as_main: "Card removed"
+  </dest>
+  <voice>
+    *: none
+    card_as_main: "Card removed"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_CARD_PUT_BACK
+  desc: under Card removed: what to do
+  user: core
+  <source>
+    *: none
+    card_as_main: "Put the card back to carry on"
+  </source>
+  <dest>
+    *: none
+    card_as_main: "Put the card back to carry on"
+  </dest>
+  <voice>
+    *: none
+    card_as_main: "Put the card back to carry on"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BLUETOOTH
+  desc: System > Bluetooth, and its on/off row
+  user: core
+  <source>
+    *: none
+    bluetooth: "Bluetooth"
+  </source>
+  <dest>
+    *: none
+    bluetooth: "Bluetooth"
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "Bluetooth"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BLUETOOTH_DEVICES
+  desc: System > Bluetooth: the list of headphones and speakers to connect
+  user: core
+  <source>
+    *: none
+    bluetooth: "Devices"
+  </source>
+  <dest>
+    *: none
+    bluetooth: "Devices"
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "Devices"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BLUETOOTH_ON_STARTUP
+  desc: System > Bluetooth: turn Bluetooth on at startup
+  user: core
+  <source>
+    *: none
+    bluetooth: "Enable on Startup"
+  </source>
+  <dest>
+    *: none
+    bluetooth: "Enable on Startup"
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "Enable on Startup"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BLUETOOTH_AUTO_OFF
+  desc: System > Bluetooth: turn off after this long with nothing connected
+  user: core
+  <source>
+    *: none
+    bluetooth: "Auto Off When Idle"
+  </source>
+  <dest>
+    *: none
+    bluetooth: "Auto Off When Idle"
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "Auto Off When Idle"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BLUETOOTH_CODEC
+  desc: System > Bluetooth: the codec tried first
+  user: core
+  <source>
+    *: none
+    bluetooth: "Preferred Codec"
+  </source>
+  <dest>
+    *: none
+    bluetooth: "Preferred Codec"
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "Preferred Codec"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BLUETOOTH_LDAC_QUALITY
+  desc: System > Bluetooth: LDAC's bit rate
+  user: core
+  <source>
+    *: none
+    bluetooth: "LDAC Quality"
+  </source>
+  <dest>
+    *: none
+    bluetooth: "LDAC Quality"
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "LDAC Quality"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BLUETOOTH_ADAPTIVE
+  desc: System > Bluetooth > LDAC Quality: follow the link
+  user: core
+  <source>
+    *: none
+    bluetooth: "Adaptive"
+  </source>
+  <dest>
+    *: none
+    bluetooth: "Adaptive"
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "Adaptive"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BLUETOOTH_FORGET
+  desc: System > Bluetooth: remove paired devices
+  user: core
+  <source>
+    *: none
+    bluetooth: "Forget Devices"
+  </source>
+  <dest>
+    *: none
+    bluetooth: "Forget Devices"
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "Forget Devices"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BLUETOOTH_FORGET_CONFIRM
+  desc: System > Bluetooth > Forget Devices: asked before one goes
+  user: core
+  <source>
+    *: none
+    bluetooth: "Forget this device?"
+  </source>
+  <dest>
+    *: none
+    bluetooth: "Forget this device?"
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "Forget this device?"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BLUETOOTH_NO_DEVICES
+  desc: System > Bluetooth > Forget Devices: there are none
+  user: core
+  <source>
+    *: none
+    bluetooth: "No paired devices"
+  </source>
+  <dest>
+    *: none
+    bluetooth: "No paired devices"
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "No paired devices"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_DEBUG_LOG_BLUETOOTH
+  desc: in Debug Logs: the Bluetooth log's switch
+  user: core
+  <source>
+    *: none
+    bluetooth: "Bluetooth Log"
+  </source>
+  <dest>
+    *: none
+    bluetooth: "Bluetooth Log"
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "Bluetooth Log"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BLUETOOTH_STARTING
+  desc: System > Bluetooth: while the radio starts
+  user: core
+  <source>
+    *: none
+    bluetooth: "Starting Bluetooth..."
+  </source>
+  <dest>
+    *: none
+    bluetooth: "Starting Bluetooth..."
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "Starting Bluetooth"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BLUETOOTH_START_FAILED
+  desc: Bluetooth: the radio did not start; %s is the step, %d the code
+  user: core
+  <source>
+    *: none
+    bluetooth: "Bluetooth failed to start (%s %d)"
+  </source>
+  <dest>
+    *: none
+    bluetooth: "Bluetooth failed to start (%s %d)"
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "Bluetooth failed to start"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BLUETOOTH_UNKNOWN_DEVICE
+  desc: Bluetooth > Devices: a paired device whose name is not known
+  user: core
+  <source>
+    *: none
+    bluetooth: "Unknown Paired Device"
+  </source>
+  <dest>
+    *: none
+    bluetooth: "Unknown Paired Device"
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "Unknown Paired Device"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BLUETOOTH_FIND
+  desc: Bluetooth > Devices: the row that searches for devices
+  user: core
+  <source>
+    *: none
+    bluetooth: "Find Nearby Devices"
+  </source>
+  <dest>
+    *: none
+    bluetooth: "Find Nearby Devices"
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "Find Nearby Devices"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BLUETOOTH_SEARCHING
+  desc: Bluetooth > Devices: that row while it searches
+  user: core
+  <source>
+    *: none
+    bluetooth: "Searching..."
+  </source>
+  <dest>
+    *: none
+    bluetooth: "Searching..."
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "Searching"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BLUETOOTH_SEARCH_FAILED
+  desc: Bluetooth > Devices: the search did not start; %d is the code
+  user: core
+  <source>
+    *: none
+    bluetooth: "Search failed (%d)"
+  </source>
+  <dest>
+    *: none
+    bluetooth: "Search failed (%d)"
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "Search failed"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BLUETOOTH_OTHER_DEVICE
+  desc: Bluetooth pairing: a device with no name, in the prompts below
+  user: core
+  <source>
+    *: none
+    bluetooth: "the other device"
+  </source>
+  <dest>
+    *: none
+    bluetooth: "the other device"
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "the other device"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BLUETOOTH_CONFIRM_CODE
+  desc: Bluetooth pairing: %s is the device, %06lu the code both show
+  user: core
+  <source>
+    *: none
+    bluetooth: "Does %s show %06lu?"
+  </source>
+  <dest>
+    *: none
+    bluetooth: "Does %s show %06lu?"
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "Check the code"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BLUETOOTH_TYPE_CODE
+  desc: Bluetooth pairing: %06lu is the code, %s the device to type it on
+  user: core
+  <source>
+    *: none
+    bluetooth: "Type %06lu on %s"
+  </source>
+  <dest>
+    *: none
+    bluetooth: "Type %06lu on %s"
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "Type the code"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BLUETOOTH_ENTER_PIN
+  desc: Bluetooth pairing: %s is the device asking for a PIN
+  user: core
+  <source>
+    *: none
+    bluetooth: "Enter the PIN for %s"
+  </source>
+  <dest>
+    *: none
+    bluetooth: "Enter the PIN for %s"
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "Enter the PIN"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BLUETOOTH_CONNECTING
+  desc: Bluetooth: %s is the device
+  user: core
+  <source>
+    *: none
+    bluetooth: "Connecting to %s..."
+  </source>
+  <dest>
+    *: none
+    bluetooth: "Connecting to %s..."
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "Connecting"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BLUETOOTH_CONNECTING_TRY
+  desc: Bluetooth: %s is the device, %d the try
+  user: core
+  <source>
+    *: none
+    bluetooth: "Connecting to %s (try %d of 3)..."
+  </source>
+  <dest>
+    *: none
+    bluetooth: "Connecting to %s (try %d of 3)..."
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "Connecting"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BLUETOOTH_SWITCHING
+  desc: Bluetooth: moving to another device; %s is the new one
+  user: core
+  <source>
+    *: none
+    bluetooth: "Switching to %s..."
+  </source>
+  <dest>
+    *: none
+    bluetooth: "Switching to %s..."
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "Switching"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BLUETOOTH_DISCONNECTING
+  desc: Bluetooth: while a device disconnects
+  user: core
+  <source>
+    *: none
+    bluetooth: "Disconnecting..."
+  </source>
+  <dest>
+    *: none
+    bluetooth: "Disconnecting..."
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "Disconnecting"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BLUETOOTH_CONNECT_FAILED
+  desc: Bluetooth: connecting did not start; %d is the code
+  user: core
+  <source>
+    *: none
+    bluetooth: "Connect failed to start (%d)"
+  </source>
+  <dest>
+    *: none
+    bluetooth: "Connect failed to start (%d)"
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "Connect failed to start"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BLUETOOTH_PAIRED_CONNECTING
+  desc: Bluetooth: paired, now connecting
+  user: core
+  <source>
+    *: none
+    bluetooth: "Paired, connecting audio..."
+  </source>
+  <dest>
+    *: none
+    bluetooth: "Paired, connecting audio..."
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "Paired, connecting audio"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BLUETOOTH_PAIRING_FAILED
+  desc: Bluetooth: pairing did not work
+  user: core
+  <source>
+    *: none
+    bluetooth: "Pairing failed, try again"
+  </source>
+  <dest>
+    *: none
+    bluetooth: "Pairing failed, try again"
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "Pairing failed, try again"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BLUETOOTH_CONNECTED
+  desc: Bluetooth: %s is the device
+  user: core
+  <source>
+    *: none
+    bluetooth: "Connected: %s"
+  </source>
+  <dest>
+    *: none
+    bluetooth: "Connected: %s"
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "Connected"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BLUETOOTH_HEADPHONES
+  desc: Bluetooth: a connected device with no name, in Connected: %s
+  user: core
+  <source>
+    *: none
+    bluetooth: "headphones"
+  </source>
+  <dest>
+    *: none
+    bluetooth: "headphones"
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "headphones"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BLUETOOTH_DISCONNECTED
+  desc: Bluetooth: the device disconnected
+  user: core
+  <source>
+    *: none
+    bluetooth: "Disconnected"
+  </source>
+  <dest>
+    *: none
+    bluetooth: "Disconnected"
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "Disconnected"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BLUETOOTH_CONNECTION_LOST
+  desc: Bluetooth: the device went out of range or off
+  user: core
+  <source>
+    *: none
+    bluetooth: "Connection lost"
+  </source>
+  <dest>
+    *: none
+    bluetooth: "Connection lost"
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "Connection lost"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BLUETOOTH_COULD_NOT_CONNECT
+  desc: Bluetooth: three tries failed
+  user: core
+  <source>
+    *: none
+    bluetooth: "Could not connect"
+  </source>
+  <dest>
+    *: none
+    bluetooth: "Could not connect"
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "Could not connect"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BLUETOOTH_STREAMING
+  desc: Bluetooth: %s is the codec
+  user: core
+  <source>
+    *: none
+    bluetooth: "Streaming: %s"
+  </source>
+  <dest>
+    *: none
+    bluetooth: "Streaming: %s"
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "Streaming"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BLUETOOTH_NO_CODEC
+  desc: Bluetooth: the device takes none of the codecs the player sends
+  user: core
+  <source>
+    *: none
+    bluetooth: "No supported codec on headphones"
+  </source>
+  <dest>
+    *: none
+    bluetooth: "No supported codec on headphones"
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "No supported codec on headphones"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_BLUETOOTH_SOUND
+  desc: Sound Settings > Outputs: which sound settings reach Bluetooth
+  user: core
+  <source>
+    *: none
+    bluetooth: "Bluetooth Sound"
+  </source>
+  <dest>
+    *: none
+    bluetooth: "Bluetooth Sound"
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "Bluetooth Sound"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_EDIT_BLUETOOTH_SOUND
+  desc: Sound Settings > Outputs > Bluetooth Sound: its own set
+  user: core
+  <source>
+    *: none
+    bluetooth: "Edit Bluetooth Sound"
+  </source>
+  <dest>
+    *: none
+    bluetooth: "Edit Bluetooth Sound"
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "Edit Bluetooth Sound"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_PLAYING_TO_BLUETOOTH
+  desc: Sound Settings: the top row while Bluetooth plays
+  user: core
+  <source>
+    *: none
+    bluetooth: "Playing to Bluetooth"
+  </source>
+  <dest>
+    *: none
+    bluetooth: "Playing to Bluetooth"
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "Playing to Bluetooth"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SIGNAL_PATH_BLUETOOTH
+  desc: Signal Path: the output, Bluetooth headphones or a speaker
+  user: core
+  <source>
+    *: none
+    bluetooth: "Bluetooth"
+  </source>
+  <dest>
+    *: none
+    bluetooth: "Bluetooth"
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "Bluetooth"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SIGNAL_PATH_CODEC_RATE
+  desc: Signal Path: Bluetooth's codec (%s first) and the rate (%s second)
+  user: core
+  <source>
+    *: none
+    bluetooth: "%s, %s"
+  </source>
+  <dest>
+    *: none
+    bluetooth: "%s, %s"
+  </dest>
+  <voice>
+    *: none
+    bluetooth: ""
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SIGNAL_PATH_VOL_BLUETOOTH
+  desc: Signal Path: the connected device sets the volume
+  user: core
+  <source>
+    *: none
+    bluetooth: "Volume: on the device"
+  </source>
+  <dest>
+    *: none
+    bluetooth: "Volume: on the device"
+  </dest>
+  <voice>
+    *: none
+    bluetooth: "Volume on the device"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_HEARING
+  desc: in the sound menu: the hearing test and its correction
+  user: core
+  <source>
+    *: "Hearing"
+  </source>
+  <dest>
+    *: "Hearing"
+  </dest>
+  <voice>
+    *: "Hearing"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_HEARING_TAKE_TEST
+  desc: in the Hearing menu: play tones to each ear to find what it needs
+  user: core
+  <source>
+    *: "Take Hearing Test"
+  </source>
+  <dest>
+    *: "Take Hearing Test"
+  </dest>
+  <voice>
+    *: "Take Hearing Test"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_HEARING_RESULT
+  desc: in the Hearing menu: show the kept hearing test
+  user: core
+  <source>
+    *: "Hearing Result"
+  </source>
+  <dest>
+    *: "Hearing Result"
+  </dest>
+  <voice>
+    *: "Hearing Result"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_HEARING_CORRECTION
+  desc: in the Hearing menu: how much of what each ear lacks is made up
+  user: core
+  <source>
+    *: "Hearing Correction"
+  </source>
+  <dest>
+    *: "Hearing Correction"
+  </dest>
+  <voice>
+    *: "Hearing Correction"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_HEARING_LIGHT
+  desc: Hearing Correction's strength: a quarter of what an ear lacks
+  user: core
+  <source>
+    *: "Light"
+  </source>
+  <dest>
+    *: "Light"
+  </dest>
+  <voice>
+    *: "Light"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_HEARING_MEDIUM
+  desc: Hearing Correction's strength: a third of what an ear lacks
+  user: core
+  <source>
+    *: "Medium"
+  </source>
+  <dest>
+    *: "Medium"
+  </dest>
+  <voice>
+    *: "Medium"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_HEARING_STRONG
+  desc: Hearing Correction's strength: half of what an ear lacks
+  user: core
+  <source>
+    *: "Strong"
+  </source>
+  <dest>
+    *: "Strong"
+  </dest>
+  <voice>
+    *: "Strong"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_HEARING_TEST
+  desc: the hearing test screen's title
+  user: core
+  <source>
+    *: "Hearing Test"
+  </source>
+  <dest>
+    *: "Hearing Test"
+  </dest>
+  <voice>
+    *: "Hearing Test"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_HEARING_INTRO
+  desc: hearing test start dialog: what to wear and where
+  user: core
+  <source>
+    *: "Wear the headphones you listen with, somewhere quiet. It takes about 3 minutes."
+  </source>
+  <dest>
+    *: "Wear the headphones you listen with, somewhere quiet. It takes about 3 minutes."
+  </dest>
+  <voice>
+    *: ""
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_HEARING_HOW
+  desc: hearing test start dialog: what to do
+  user: core
+  <source>
+    *: "Each ear hears seven tones. Turn each until it is only just there, then press Select."
+  </source>
+  <dest>
+    *: "Each ear hears seven tones. Turn each until it is only just there, then press Select."
+  </dest>
+  <voice>
+    *: ""
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_HEARING_NO_CORRECTION
+  desc: hearing test start dialog: no Headphone Correction is set
+  user: core
+  <source>
+    *: "With no headphone correction set, the result includes your headphones' own sound."
+  </source>
+  <dest>
+    *: "With no headphone correction set, the result includes your headphones' own sound."
+  </dest>
+  <voice>
+    *: ""
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_HEARING_SELECT
+  desc: hearing test footer: the key named over what it does
+  user: core
+  <source>
+    *: "Select"
+  </source>
+  <dest>
+    *: "Select"
+  </dest>
+  <voice>
+    *: ""
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_HEARING_LEFT_EAR
+  desc: hearing test title: the ear being tested
+  user: core
+  <source>
+    *: "Left Ear"
+  </source>
+  <dest>
+    *: "Left Ear"
+  </dest>
+  <voice>
+    *: "Left Ear"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_HEARING_RIGHT_EAR
+  desc: hearing test title: the ear being tested
+  user: core
+  <source>
+    *: "Right Ear"
+  </source>
+  <dest>
+    *: "Right Ear"
+  </dest>
+  <voice>
+    *: "Right Ear"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_HEARING_STEP_OF
+  desc: hearing test title: tone %d of %d
+  user: core
+  <source>
+    *: "%d of %d"
+  </source>
+  <dest>
+    *: "%d of %d"
+  </dest>
+  <voice>
+    *: ""
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_HEARING_TURN
+  desc: hearing test: what to do with the wheel
+  user: core
+  <source>
+    *: "Turn until the beeps are only just there"
+  </source>
+  <dest>
+    *: "Turn until the beeps are only just there"
+  </dest>
+  <voice>
+    *: ""
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_HEARING_TONE_LEVEL
+  desc: hearing test footer: the tone's level
+  user: core
+  <source>
+    *: "Tone level"
+  </source>
+  <dest>
+    *: "Tone level"
+  </dest>
+  <voice>
+    *: ""
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_HEARING_I_HEAR_IT
+  desc: hearing test footer: Select records the tone as just heard
+  user: core
+  <source>
+    *: "I hear it"
+  </source>
+  <dest>
+    *: "I hear it"
+  </dest>
+  <voice>
+    *: ""
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_HEARING_YOUR_HEARING
+  desc: hearing test result title
+  user: core
+  <source>
+    *: "Your Hearing"
+  </source>
+  <dest>
+    *: "Your Hearing"
+  </dest>
+  <voice>
+    *: "Your Hearing"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_HEARING_RELATIVE
+  desc: hearing test result: what the chart is and is not
+  user: core
+  <source>
+    *: "Relative, not medical"
+  </source>
+  <dest>
+    *: "Relative, not medical"
+  </dest>
+  <voice>
+    *: ""
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_HEARING_VARIES
+  desc: hearing test result: the 1 kHz retest disagreed with the first
+  user: core
+  <source>
+    *: "Results vary"
+  </source>
+  <dest>
+    *: "Results vary"
+  </dest>
+  <voice>
+    *: ""
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_HEARING_INCLUDES_HEADPHONES
+  desc: hearing test result: taken with no Headphone Correction
+  user: core
+  <source>
+    *: "Includes headphones"
+  </source>
+  <dest>
+    *: "Includes headphones"
+  </dest>
+  <voice>
+    *: ""
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_HEARING_MOST_BOOST
+  desc: hearing test result: the largest boost the correction makes
+  user: core
+  <source>
+    *: "Most boost"
+  </source>
+  <dest>
+    *: "Most boost"
+  </dest>
+  <voice>
+    *: ""
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_HEARING_NONE_NEEDED
+  desc: hearing test result: the correction boosts nothing
+  user: core
+  <source>
+    *: "None needed"
+  </source>
+  <dest>
+    *: "None needed"
+  </dest>
+  <voice>
+    *: ""
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_HEARING_DISCARD
+  desc: hearing test result: Menu asks before the test is thrown away
+  user: core
+  <source>
+    *: "Discard this test?"
+  </source>
+  <dest>
+    *: "Discard this test?"
+  </dest>
+  <voice>
+    *: ""
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_HEARING_UNPLUGGED
+  desc: hearing test: the headphones came out, so the test stopped
+  user: core
+  <source>
+    *: "Headphones unplugged"
+  </source>
+  <dest>
+    *: "Headphones unplugged"
+  </dest>
+  <voice>
+    *: ""
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_HEARING_NO_RESULT
+  desc: Hearing Result with no test kept
+  user: core
+  <source>
+    *: "No hearing test kept"
+  </source>
+  <dest>
+    *: "No hearing test kept"
+  </dest>
+  <voice>
+    *: ""
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_HEARING_VOLUME_UP
+  desc: hearing test refused with the volume muted: every tone is capped at the owner's volume
+  user: core
+  <source>
+    *: "Turn the volume up to where you usually listen, then start the test"
+  </source>
+  <dest>
+    *: "Turn the volume up to where you usually listen, then start the test"
+  </dest>
+  <voice>
+    *: ""
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_HEARING_IN_EQ
+  desc: Signal Path, Hearing Correction played inside the EQ's fit per ear (Fewer Filters)
+  user: core
+  <source>
+    *: "Played in the EQ"
+  </source>
+  <dest>
+    *: "Played in the EQ"
+  </dest>
+  <voice>
+    *: ""
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_DIALOG_BOX_RADIUS
+  desc: dialog settings, corner radius of the box
+  user: core
+  <source>
+    *: "Box Corner Radius"
+  </source>
+  <dest>
+    *: "Box Corner Radius"
+  </dest>
+  <voice>
+    *: "Box Corner Radius"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_DECADES
+  desc: playlist catalogue row: playlists of one decade each
+  user: core
+  <source>
+    *: "Decades"
+  </source>
+  <dest>
+    *: "Decades"
+  </dest>
+  <voice>
+    *: "Decades"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_GENRES
+  desc: playlist catalogue row: playlists of one genre each
+  user: core
+  <source>
+    *: "Genres"
+  </source>
+  <dest>
+    *: "Genres"
+  </dest>
+  <voice>
+    *: "Genres"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_DECADE_NAME
+  desc: a decade in the Decades list; %d is its first year, such as 1990
+  user: core
+  <source>
+    *: "%ds"
+  </source>
+  <dest>
+    *: "%ds"
+  </dest>
+  <voice>
+    *: ""
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_DECADE_GENRE_PLAYLIST
+  desc: in Playback - Playlists, whether a decade's or genre's playlist changes between runs
+  user: core
+  <source>
+    *: "Decades and Genres"
+  </source>
+  <dest>
+    *: "Decades and Genres"
+  </dest>
+  <voice>
+    *: "Decades and Genres"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_DECADE_GENRE_LENGTH
+  desc: in Playback - Playlists, how many tracks a decade's or genre's playlist holds
+  user: core
+  <source>
+    *: "Decades and Genres Length"
+  </source>
+  <dest>
+    *: "Decades and Genres Length"
+  </dest>
+  <voice>
+    *: "Decades and Genres Length"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_RADIO
+  desc: playlist catalogue row and the tuner's title: generated playlists played as radio stations
+  user: core
+  <source>
+    *: "Radio"
+  </source>
+  <dest>
+    *: "Radio"
+  </dest>
+  <voice>
+    *: "Radio"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_ALL_MUSIC
+  desc: Radio station that plays the whole music library
+  user: core
+  <source>
+    *: "All Music"
+  </source>
+  <dest>
+    *: "All Music"
+  </dest>
+  <voice>
+    *: "All Music"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_AROUND_THE_CLOCK
+  desc: Radio station whose mood follows the time of day
+  user: core
+  <source>
+    *: "Around the Clock"
+  </source>
+  <dest>
+    *: "Around the Clock"
+  </dest>
+  <voice>
+    *: "Around the Clock"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_ADD_STATION
+  desc: Radio presets list: add a station to the band
+  user: core
+  <source>
+    *: "Add Station"
+  </source>
+  <dest>
+    *: "Add Station"
+  </dest>
+  <voice>
+    *: "Add Station"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_RESET_STATIONS
+  desc: Radio presets list: put back the stations chosen from the library
+  user: core
+  <source>
+    *: "Reset Stations"
+  </source>
+  <dest>
+    *: "Reset Stations"
+  </dest>
+  <voice>
+    *: "Reset Stations"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_REMOVE_STATION
+  desc: Radio presets list: question before taking a station off the band
+  user: core
+  <source>
+    *: "Remove Station?"
+  </source>
+  <dest>
+    *: "Remove Station?"
+  </dest>
+  <voice>
+    *: "Remove Station?"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_STATIONS_FULL
+  desc: Radio presets list: nothing more can be added
+  user: core
+  <source>
+    *: "The band is full"
+  </source>
+  <dest>
+    *: "The band is full"
+  </dest>
+  <voice>
+    *: "The band is full"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_ADD_AS_STATION
+  desc: Holding Select on a decade, genre or mood: put it on the radio
+  user: core
+  <source>
+    *: "Add as Station"
+  </source>
+  <dest>
+    *: "Add as Station"
+  </dest>
+  <voice>
+    *: "Add as Station"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_REMOVE_AS_STATION
+  desc: Holding Select on a decade, genre or mood: take its station off the radio
+  user: core
+  <source>
+    *: "Remove Station"
+  </source>
+  <dest>
+    *: "Remove Station"
+  </dest>
+  <voice>
+    *: "Remove Station"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_SAVE_AS_PLAYLIST
+  desc: Holding Select on a decade, genre, mood or journey: save the list it plays
+  user: core
+  <source>
+    *: "Save as Playlist"
+  </source>
+  <dest>
+    *: "Save as Playlist"
+  </dest>
+  <voice>
+    *: "Save as Playlist"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_MIX_SAVED
+  desc: splash after saving a decade, genre, mood or journey as a playlist; %d is how many songs, %s the playlist's name
+  user: core
+  <source>
+    *: "Saved %d songs as %s"
+  </source>
+  <dest>
+    *: "Saved %d songs as %s"
+  </dest>
+  <voice>
+    *: "Saved"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_STATION_MEMORY
+  desc: in Playback - Playlists, how long a Radio station refuses a track that has played
+  user: core
+  <source>
+    *: "Station Memory"
+  </source>
+  <dest>
+    *: "Station Memory"
+  </dest>
+  <voice>
+    *: "Station Memory"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_STATION_MEMORY_DAY
+  desc: Station Memory value
+  user: core
+  <source>
+    *: "1 Day"
+  </source>
+  <dest>
+    *: "1 Day"
+  </dest>
+  <voice>
+    *: "1 Day"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_STATION_MEMORY_3DAYS
+  desc: Station Memory value
+  user: core
+  <source>
+    *: "3 Days"
+  </source>
+  <dest>
+    *: "3 Days"
+  </dest>
+  <voice>
+    *: "3 Days"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_STATION_MEMORY_WEEK
+  desc: Station Memory value
+  user: core
+  <source>
+    *: "1 Week"
+  </source>
+  <dest>
+    *: "1 Week"
+  </dest>
+  <voice>
+    *: "1 Week"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_STATION_MEMORY_2WEEKS
+  desc: Station Memory value
+  user: core
+  <source>
+    *: "2 Weeks"
+  </source>
+  <dest>
+    *: "2 Weeks"
+  </dest>
+  <voice>
+    *: "2 Weeks"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_STATION_MEMORY_MONTH
+  desc: Station Memory value
+  user: core
+  <source>
+    *: "1 Month"
+  </source>
+  <dest>
+    *: "1 Month"
+  </dest>
+  <voice>
+    *: "1 Month"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_RESTARTING
+  desc: shown while the firmware file is loaded and started
+  user: core
+  <source>
+    *: "Restarting..."
+  </source>
+  <dest>
+    *: "Restarting..."
+  </dest>
+  <voice>
+    *: "Restarting"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_RESTART_FAILED
+  desc: heading of the dialog when the firmware file would not load
+  user: core
+  <source>
+    *: "Could Not Restart"
+  </source>
+  <dest>
+    *: "Could Not Restart"
+  </dest>
+  <voice>
+    *: "Could not restart"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_RESET_LAYOUT
+  desc: in a menu editor's context menu: the menu's own rows and order again
+  user: core
+  <source>
+    *: "Reset to Default"
+  </source>
+  <dest>
+    *: "Reset to Default"
+  </dest>
+  <voice>
+    *: "Reset to default"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_EDIT_MENUS
+  desc: in Settings > Appearance > Menus: the list of menus whose rows can be hidden or moved
+  user: core
+  <source>
+    *: "Edit Menus"
+  </source>
+  <dest>
+    *: "Edit Menus"
+  </dest>
+  <voice>
+    *: "Edit menus"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_MOODS_MENU
+  desc: in Settings > Appearance > Menus > Edit Menus: the editor of Playlists > Moods' rows
+  user: core
+  <source>
+    *: "Moods Menu"
+  </source>
+  <dest>
+    *: "Moods Menu"
+  </dest>
+  <voice>
+    *: "Moods menu"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_MOVED
+  desc: shown briefly when a row being moved in a menu is dropped in its new place
+  user: core
+  <source>
+    *: "Moved"
+  </source>
+  <dest>
+    *: "Moved"
+  </dest>
+  <voice>
+    *: "Moved"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_REMOVE_MISSING_TRACKS
+  desc: playlist viewer menu row that takes out every track whose file is gone
+  user: core
+  <source>
+    *: "Remove Missing Tracks"
+  </source>
+  <dest>
+    *: "Remove Missing Tracks"
+  </dest>
+  <voice>
+    *: "Remove Missing Tracks"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_MISSING_TRACKS_REMOVED_N
+  desc: splash after Remove Missing Tracks; %d is how many tracks were taken out
+  user: core
+  <source>
+    *: "Missing tracks removed: %d"
+  </source>
+  <dest>
+    *: "Missing tracks removed: %d"
+  </dest>
+  <voice>
+    *: "Missing tracks removed"
   </voice>
 </phrase>
 <phrase>

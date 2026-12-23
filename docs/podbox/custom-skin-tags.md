@@ -1,10 +1,12 @@
 # Custom skin tags
 
 Extra skin tags added by this build on top of the standard
-Rockbox skin language. They work in `.wps` and `.sbs` files exactly like
-built-in tags.
+Rockbox skin language. They work in `.wps`, `.sbs` and `.fms` files exactly
+like built-in tags.
 
-There is no `.fms` screen in this build, so an `.fms` file is never rendered.
+The `.fms` is the radio's tuner, **Playlists > Radio**, named by `fms:` in
+the theme's `.cfg`. Its radio tags read the tuner's stations; see [the radio
+tags](#changed-behaviour-the-radio-tags-read-the-stations).
 
 **These tags are specific to this firmware.** A theme that uses them will not
 render correctly on stock Rockbox or on themes.rockbox.org — the tags simply
@@ -39,6 +41,7 @@ preceding group repeats.
 | [`%Vw`, `%Vh`](#vw--vh--current-viewport-width--height) | current viewport width, height |
 | [`%Vy([height])`](#vyheight--the-height-of-the-line-text-sits-in) | height of the line box |
 | [`%Vt(colour[, x, y, blur, opacity])`](#vtcolour-x-y-blur-opacity--drop-shadow-behind-the-text) | text shadow |
+| [`%Vk(top, height[, align])`](#vktop-height-align--stack-viewports-and-centre-them) | stack viewports and centre them |
 | [`%wr(n, text)`](#wrn-text--nth-word-wrapped-line) | nth word-wrapped line |
 | [`%wt(text[, align[, fallback]])`](#wttext-align-fallback--wrapped-aligned-text-box) | wrapped, aligned text box |
 | [`%sel(subject, key, value, ...[, default])`](#selsubject-key1-value1-key2-value2--default--pick-by-match) | pick by match |
@@ -50,6 +53,10 @@ preceding group repeats.
 | [`%Sb(bars[, align, radius, gap, peak, peakcolour, segment, segmentgap])`](#sbbars-align-radius-gap-peak-peakcolour-segment-segmentgap--spectrum-analyser) | spectrum analyser |
 | [`%bsp`](#bsp--sleep-timer-remaining-as-a-percentage) | sleep timer remaining, as a percentage |
 | [`%prb`, `%pbp`](#prb--pbp--the-audiobooks-time-left-and-how-much-is-heard) | the audiobook's time left, and how much is heard |
+| [`%ms`](#ms--scrubbing) | the wheel is moving the play position |
+| [`%Bt`](#bt--bluetooth) | Bluetooth off, on, connected, streaming or searching |
+| [`%Qkt`, `%Qkl`, `%Qkr`, `%Qkb`](#qkt--qkl--qkr--qkb--the-button-for-each-quickscreen-side) | the button for each quickscreen side |
+| [`%tP(x, y, width, height[, image])`](#tpx-y-width-height-image--the-radios-station-marks) | a mark at each radio station |
 | [`%lb`](#lb--background-index-building) | background work running |
 | [`%lw`](#lw--foreground-work-in-progress) | foreground work running |
 | [`%la`](#la--animated-spinner-frame) | spinner frame |
@@ -58,13 +65,16 @@ preceding group repeats.
 | [`%Lb(label, width, height[, tile, art height])`](#lblabel-width-height-tile-art-height--art-row-height) | changed: art row height |
 | [`%Lk`](#lk--what-kind-of-row-this-is) | kind of row |
 | [`%Lp`](#lp--the-rows-number-among-the-tracks) | row's number among the tracks |
+| [`%Ls`](#ls--the-rows-disc) | row's disc, on an album of several |
+| [`%Lz`](#lz--a-track-rows-length) | a track row's length |
 | [`%Lv`](#lv--a-setting-rows-value) | a setting row's value |
 | [`%Lr`](#lr--how-far-along-a-row-is) | how far along a number setting, book or episode is |
 | [`%LP`](#lp--is-this-row-playing) | is this row playing |
 | [`%Lm`](#lm--is-this-row-ticked) | is this row ticked |
 | [`%LH([field])`](#lhfield--the-lists-header) | the album, book or show over its tracks |
-| [`%Cl(...[, filters, radius, label])`](#changed-behaviour-cl-album-art-filters-rounded-corners-and-names) | changed: art filters, corners, names |
-| [`%Cd([name][, x, y, width, height][, reflect, strength])`](#showing-part-of-an-artwork) | changed: named art, a window of it, a reflection |
+| [`%LB(x, y, width, height, thumb)`](#lbx-y-width-height-thumb--a-scroll-bars-thumb) | changed: a scroll bar's thumb, sized to the page |
+| [`%Cl(...[, filters, radius, label])`](#changed-behaviour-cl-album-art-filters-rounded-corners-and-names) | changed: art filters, a reflection, a turn, corners, names |
+| [`%Cd([name][, x, y, width, height])`](#showing-part-of-an-artwork) | changed: named art, a window of it |
 | [`%dr(...[, opacity, radius])`](#changed-behaviour-dr-opacity-and-rounded-corners) | changed: tint, rounded corners |
 | [`!rrggbb`](#changed-behaviour-fixed-colours-rrggbb) | a colour dynamic colours leave alone |
 | [`accent`, `dominant`, `vivid`](#palette-colours-accent-dominant-and-vivid) | the album's colours |
@@ -72,6 +82,7 @@ preceding group repeats.
 | [`%QT` … `%Ql`](#changed-behaviour-the-q-tags-take-over-the-quickscreen) | changed: skin the quickscreen |
 | [`%Tl([seconds])`](#changed-behaviour-tl-means-any-recent-input) | changed: any recent input |
 | [`%ft(file, key)`](#changed-behaviour-ft-key-matching) | changed: key matching |
+| [`%pL(vu)`, `%pR(vu)`](#changed-behaviour-pl-and-pr-a-vu-reading) | changed: the peak level, moving like a VU needle |
 
 ---
 
@@ -132,6 +143,57 @@ the text against the top edge and inverts only a font-high stripe of the row.
 Like `%Vf` and `%Vb`, `%Vy` suppresses the line break, so declare it on the
 viewport's own line and put the content on the line after — anything sharing a
 line with it is carried into the next one.
+
+---
+
+## Stacks
+
+### `%Vk(top, height[, align])` — stack viewports and centre them
+
+Puts the viewport in a stack: every viewport naming the same `top` and
+`height` is one stack, laid out in the band of the screen from `top` down
+`height` pixels. The stack packs its members one under another and aligns the
+block in the band — `t` top, `c` centred (the default) or `b` bottom.
+
+What decides the layout is which members are **on show**. Each pass:
+
+- the members go in the order of the `y` you declared them at, and members
+  declared at the same `y` share a row;
+- a row is as tall as its tallest member on show, and a row with none on show
+  takes no room;
+- the rows are packed and the block aligned in the band.
+
+So a theme closes up a row by hiding it with `%Vd`, and swaps a one-line
+title for a two-line one by showing the taller viewport instead; either way
+the block re-centres. What a member holds is never weighed: a row showing an
+empty tag still takes its room, so hide it if it should close up.
+
+```
+# A title of one line or two, then two rows, centred together beside a
+# 120px cover at y=50.
+%?if(%tw(%it,3),>,176)<%Vd(Title2)|%Vd(Title1)>%Vd(Artist)%?id<%Vd(Album)>
+...
+%Vl(Title1,136,0,176,22,3)%Vk(50,120)
+%s%it
+%Vl(Title2,136,0,176,44,3)%Vk(50,120)
+%wt(%it,tl)
+%Vl(Artist,136,44,176,20,5)%Vk(50,120)
+%s%ia
+%Vl(Album,136,64,176,20,5)%Vk(50,120)
+%s%id
+```
+
+`Title1` and `Title2` both sit at `y` 0, so they share the first row, and
+whichever is on show sets its height.
+
+- Write `%Vk` on the viewport's own line, as `%Vf` is.
+- The stack is laid out when the skin reaches its first member, so the `%Vd`
+  that show or hide its members must come before it in the file.
+- When the layout changes, every member is cleared where it stood and drawn
+  again. Keep other viewports out of the band, or they may lose what they drew.
+- A `%VB` viewport cannot be a member.
+- Rows that add up to more than the band start at its top and run past its
+  bottom.
 
 ---
 
@@ -450,6 +512,61 @@ equal parts, lowest first:
 %?prb<%?pbp<%xd(Book,1)|%xd(Book,2)|%xd(Book,3)|%xd(Book,4)>>
 ```
 
+### `%ms` — scrubbing
+
+Non-empty (`"s"`) while the owner is scrubbing: a Now Playing button set to
+**Scrub** has been pressed and the wheel moves the play position instead of
+the volume. Select, Menu, Left, Right or five seconds untouched end it.
+While it is set, `%pb`, `%pc` and `%pr` already show where the wheel has got
+to, so a theme needs it only to draw scrubbing differently, as Apple's
+firmware swaps the progress bar for a scrubber:
+
+```
+%?ms<%xd(Scrubber)|%xd(Bar)>%pb(10,200,300,8)
+```
+
+### `%Bt` — Bluetooth
+
+Bluetooth's state as a number: `0` off, `1` on with nothing connected, `2`
+connected, `3` streaming to the device, `4` searching for devices. As a
+conditional it picks the branch one past the number, so `%?Bt<…|…|…|…|…>`
+takes five branches in that order. It is `0` on a player without Bluetooth,
+so a theme for several players can carry it. The first four numbers are the
+ones the earlier H2 Bluetooth builds used, so their themes still work.
+
+```
+%?Bt<|%xd(BtOn)|%xd(BtLinked)|%xd(BtLinked)|%xd(BtSearch)>
+```
+
+### `%tP(x, y, width, height[, image])` — the radio's station marks
+
+On the `.fms`, a mark at each station across the box, placed by its
+frequency on the 87.5–108.0 band, as `%pb` places the needle. With no image
+each mark is a one-pixel line the box's height in the foreground colour.
+With the label of an `%xl` image, its first frame is centred on each
+station, and a second frame, if it has one, marks the station tuned. It
+draws nothing on any other screen.
+
+`%pb` clears its box each time the needle moves, so put `%tP` after the
+`%pb` it marks, in the same viewport, and it is drawn again with it.
+
+```
+%V(5,140,230,38,-)%Vf(vivid>60:ffffff)
+%pb(0,0,228,38,nobar,noborder,slider,needle)%tP(1,0,228,3)
+```
+
+### `%Qkt`, `%Qkl`, `%Qkr`, `%Qkb` — the button for each quickscreen side
+
+On a player whose quickscreen sides are buttons rather than the click
+wheel's edges, the button that works the top, left, right or bottom side:
+`0` none (every iPod), `1` Back, `2` Menu, `3` Previous, `4` Next. As a
+conditional it picks the branch one past the number, so a theme can show the
+button's icon where an iPod would show the side's direction:
+
+```
+%?Qkt<%xd(ArrowUp)|%xd(Back)|%xd(Menu)|%xd(Prev)|%xd(Next)>
+```
+
 ### `%lb` — background index building
 
 Non-empty (`"b"`) while any of three background passes is running — the music
@@ -517,9 +634,9 @@ If a frame is a literal `|`, escape it as `%|` — a bare one ends the branch:
 ## List rows
 
 Tags for a skinned list: `%La`, `%Ld` and `%Lb`'s fifth argument draw cover
-art in the rows, and `%Lk`, `%Lp`, `%Lv`, `%Lr` and `%LP` say what a row is,
-beyond the text and icon `%LT` and `%LI` give. Those five take `%LT`'s arguments: an
-offset to ask about another row, and `nowrap`.
+art in the rows, and `%Lk`, `%Lp`, `%Ls`, `%Lz`, `%Lv`, `%Lr` and `%LP` say
+what a row is, beyond the text and icon `%LT` and `%LI` give. Those seven take
+`%LT`'s arguments: an offset to ask about another row, and `nowrap`.
 
 ### `%La(offset[, nowrap][, radius][, filters])` — list-item album art
 
@@ -547,7 +664,7 @@ offers rows one size, **44×44** — nothing above 64 pixels is offered to a row
 all — so make the viewport 44×44 and the cover fills it.
 
 A fourth argument filters the cover, with the same names `%Cl` takes and the
-same `+` joining them, minus `blur`. An unrecognised name fails the skin at
+same `+` joining them, minus `blur`, `reflect` and `angle`. An unrecognised name fails the skin at
 load rather than quietly drawing nothing.
 
 **The adaptive filters are refused here.** `scrim` is not available at all;
@@ -650,12 +767,12 @@ A number saying what choosing the row does:
 | `6` | container: a library item that lists its contents | an artist, album, genre, book or folder |
 | `7` | track: something that plays | a database track, a playlist entry, an audio file, a chapter |
 | `8` | file: any other file | an image, a text file, a playlist file |
-| `9` | option: one of a setting's values | Off, One and All in Repeat's list |
+| `9` | option: never comes up in this build | a setting's values, a theme option's and a button's actions are chosen from a card, not a list |
 | `10` | custom: one of the player owner's own views, from `tagnavi_custom.config` | its row in Custom menu, or on the main menu |
 | `11` | custom menu: opens one of the owner's own menus | Custom menu, and a menu written inside it |
 
 The menus, the settings, the database and file browsers, the playlist viewer,
-a setting's list of values, the equalizer's band lists, chapter lists, the
+the equalizer's band lists, chapter lists, the
 Audiobooks shelf and Featured Artists all answer. Every other list's rows are `0`. The numbers never change;
 a new kind is given the next one.
 
@@ -676,11 +793,38 @@ The owner names their own rows, so a skin cannot recognise them by `%LT`;
 
 The row's place among the list's track rows, from `1`, and empty on any other
 row. A list's [Random] or [Resume] row does not shift the numbers, nor does a
-folder or an image among a folder's files.
+folder or an image among a folder's files. On an album whose tracks are on
+more than one disc, it starts again at `1` on each; [`%Ls`](#ls--the-rows-disc)
+says which disc.
 
 ```
 %?Lp<%Lp|>                     # numbers on tracks, nothing elsewhere
 %?if(%Lp,>,99)<...narrow digits...>
+```
+
+### `%Ls` — the row's disc
+
+The disc a track row is on, on an album, book or show whose tracks are on
+more than one disc. Empty on every other row and list, and on a track that
+names no disc.
+
+```
+%?Ls<%Ls->%Lp                  # 1-1 ... 1-12, 2-1 ...
+```
+
+An album tagged disc 2 of 2 with no disc 1 in the library is one disc here.
+Leave room for it: `12-12` is more than twice as wide as `12`. Draw these
+from the left rather than centred, or `2-9` and `2-10` sit a digit apart and
+the hyphens do not line up.
+
+### `%Lz` — a track row's length
+
+The length of the track a row stands for, `m:ss` or `h:mm:ss`, on any list of
+tracks in the library. Empty on every other row, on a track the database has
+no length for, and in the file browser.
+
+```
+%?Lz<%Lz|>                     # 3:42 beside each track
 ```
 
 ### `%Lv` — a setting row's value
@@ -757,9 +901,10 @@ With a word it gives one field:
 | `name` | the album, book or show |
 | `artist` | its album artist, which is a book's author; empty where several albums share the name |
 | `year` | empty when untagged |
+| `genre` | the genre every track in the list names; empty when they differ or any is untagged |
 | `tracks` | the tracks this list shows: chapters, episodes |
 | `length` | their total, `m:ss` or `h:mm:ss` |
-| `discs` | the highest disc number; empty for one disc |
+| `discs` | the highest disc number, where the tracks are on more than one disc and [`%Ls`](#ls--the-rows-disc) numbers them; empty otherwise. For choosing a `%Lb` row layout with room for `2-1` |
 | `art` | draws the cover in the middle of the viewport; `%LH(art, 6)` rounds its corners, as `%La` does a row's |
 
 A word it does not know fails the skin. A skin that uses `%LH` anywhere draws
@@ -779,6 +924,43 @@ Give the shorter list its own `%Vi` and switch to it, as for episode notes:
 %Vl(AlbumHead,84,46,220,20,-)
 %s%LH(name)
 ```
+
+### `%LB(x, y, width, height, thumb)` — a scroll bar's thumb
+
+A change to the standard `%LB`: with `thumb` among its options it draws a scroll
+bar's thumb, as long as the share of the list on screen and placed at the
+first row showing, in the viewport's foreground colour. Without it `%LB` is a
+bar filled to the selected row, as on stock Rockbox. A vertical thumb runs
+top to bottom; `invert` turns it over. In a long list the thumb stays a
+sixteenth of the screen's height, or half the bar if that is less, and still
+reaches the bar's ends at the top and bottom of the list.
+
+```
+%V(312,20,8,220,-)%Vf(accent<50:3c8cde)
+%?LB<%LB(0,0,8,220,vertical,noborder,thumb)>
+```
+
+With a border the thumb sits in a 1px outline; with `noborder` it fills the
+box, and the rest of the box is cleared to the backdrop. Put the track in the
+`%VB` layer and it shows through. For shading, draw narrower thumbs over a
+wider one in viewports of their own, each with its own colour; they keep
+step.
+
+`%?LB` is true while the list runs past the screen, and it has the answer
+before the rows draw, so it can choose a row layout: narrower rows only while
+the bar shows.
+
+```
+%?LB<%Lb(RowsN,312,24)|%Lb(Rows,320,24)>
+```
+
+While the bar shows beside rows narrower than the list's `%Vi`, the list
+leaves the strip right of its rows to the skin, so a bar drawn there does not
+flicker as the list moves.
+
+To follow the Scroll Bar setting, read it with `%?St(scrollbar)<off|left|right>`.
+A theme that draws its own bar sets `scrollbar:` in its `.cfg` to the default it
+wants.
 
 ---
 
@@ -821,6 +1003,8 @@ than quietly drawing nothing.
 | `dither` | — | — | Ordered 8×8 Bayer |
 | `pixellate` | 2…64 | `8` | Block average, block edge in pixels |
 | `blur` | 1…16 | `4` | Softness, but see below |
+| `reflect` | 1…100 | `15` | The cover's reflection under it — see [A reflection](#a-reflection) |
+| `angle` | −60…60 | `25` | The cover turned in perspective — see [A turned cover](#a-turned-cover) |
 
 Eight filters per chain. An amount outside its range is a parse error, so the
 skin fails to load rather than drawing something you did not ask for.
@@ -987,29 +1171,80 @@ then split the result: blurred across x=80–240, crisp across 240–320.
 ### A reflection
 
 ```
-%Cd([name], -, -, -, -, reflect [, strength])
+%Cl(x, y, width, height, xalign, yalign, reflect[height][:strength])
 ```
 
-Draws the artwork's bottom rows upside down from the top of the viewport,
-fading out towards its foot — the reflection under a cover. Put it in a
-viewport of its own directly below the cover's: **the viewport's height is the
-reflection's height**, and the artwork keeps the x it has in `%Cl`, so give the
-two viewports the same x and width.
-
-`strength` is how opaque the top row is, `1` to `100`; leave it out for `35`.
-The fade blends with whatever the viewport clears to, so it reaches the page
-colour however dynamic colours have set it, and draws nothing at all when there
-is no artwork.
+`reflect` in the filter chain draws the cover's bottom rows upside down under
+it, fading out towards their foot. **The box holds both**: the cover is fitted
+into the top of it and the reflection takes the rest. `height` is the
+reflection's height as a percentage of the cover's, `15` if you leave it out,
+so a box 150 wide and 174 tall with `reflect16` holds a 150px cover and a
+24px reflection under it.
 
 ```
-%V(8,32,150,150,-)
-%Cl(0,0,150,150,c,c)%Cd
-%V(8,182,150,24,-)
-%Cd(-,-,-,-,-,reflect,35)
+%V(8,32,150,174,-)
+%Cl(0,0,150,174,c,c,reflect16)%Cd
 ```
 
-It reuses the cover's own pixels, so it costs no second artwork size. A
-reflection has no window: write the four as `-`.
+`:strength` is how opaque the reflection's top row is, `1` to `100`; leave it
+out for `35`. It joins the rest of the chain like any filter, so
+`darker20+reflect16:40` darkens the cover and reflects it.
+
+- **The cover is fitted into its share of the box**, the box's height less the
+  reflection. That share is the artwork size the player buffers, so to share
+  one with another `%Cl` (see the next section), work it out from the cover:
+  a 132px cover with a 20px reflection is a 152px box with `reflect15`.
+- **A wide cover gets a shorter reflection**, and `yalign` places the cover
+  and its reflection in the box together.
+- **The fade blends with whatever the viewport clears to**, so it reaches the
+  page colour however dynamic colours have set it, and draws nothing at all
+  when there is no artwork.
+- **A `%Cd` window shows the cover only**, without its reflection.
+
+It reuses the cover's own pixels, so it costs no second artwork size.
+
+**Deprecated:** `%Cd([name],-,-,-,-,reflect[,strength])`, in a viewport of
+its own directly under the cover's, draws the reflection as tall as that
+viewport, at the cover's x. Existing themes that use it still draw, but it
+may be removed: move them to `reflect` in `%Cl`, and don't use it in a new
+theme.
+
+### A turned cover
+
+```
+%Cl(x, y, width, height, xalign, yalign, angle[degrees][+reflect...])
+```
+
+`angle` turns the cover about its upright axis, in perspective, as Cover
+Flow turns the covers beside the middle one: the near edge grows taller, the
+top and bottom edges slope, and a `reflect` hangs under the sloping bottom
+edge. `degrees` is `1` to `60`, `25` if you leave it out; a positive angle
+turns the right edge away, `angle-25` the left. A right-to-left language
+mirrors it.
+
+```
+%V(8,26,132,167,-)
+%Cl(0,0,132,167,l,t,angle25+reflect15)%Cd
+```
+
+- **The box holds the turned picture**, reflection included, and `xalign`
+  and `yalign` place it there. The picture is the largest square cover whose
+  turn fits: the box above, 132 wide, turns a 132px cover with a 145px near
+  edge. At `angle25` a box as wide as the cover and 1.1 times as tall before
+  the reflection fits it exactly; a larger angle needs a taller box.
+- **It costs no art size of its own when it can borrow one.** It is drawn
+  from the smallest cover another `%Cl` in either skin file already buffers
+  at that size or larger, shrunk to fit, so a turned cover beside a larger
+  menu cover takes nothing more. Only with none does it claim its own size;
+  with no slot left either, it stretches the largest there is. A `%Cl` whose
+  chain has colour filters borrows only from one with the same chain.
+- **It blends with whatever the viewport clears to**, the edges smoothed
+  into it, so dynamic colours and backdrops show around it.
+- **A `%Cd` window clips the turned picture** to that part of the box.
+- **It cannot take `blur` or a corner radius**; either fails the skin.
+
+The turned picture is worked out once per cover and kept, about 2.5 bytes
+for each pixel of the box, so a theme pays that for each turned `%Cl`.
 
 ## Changed behaviour: `%dr` opacity and rounded corners
 
@@ -1071,8 +1306,8 @@ after the reveal.
   art's — that viewport clears its rectangle first, but if the rectangle fills
   it, nothing is lost.
 - **Use an antialiased font for text over a tint**, or the point is lost: the
-  blending happens at the glyph edges. Every font shipped with Themify_2 is
-  antialiased; one you convert yourself with `convbdf` is not.
+  blending happens at the glyph edges. A font converted with `convttf` is
+  antialiased by default; one converted with `convbdf` is not.
 - **Eight tints per viewport**; beyond that the extras are dropped.
 - **A conditional in a `%VB` viewport that changes branch repaints the whole
   skin**, because what the old branch drew there cannot be taken back out any
@@ -1161,7 +1396,7 @@ Three things worth knowing:
   color`, the line selector — are the theme's roles, and they do not take the
   prefix.
 
-With `Settings > Appearance > Interface Colours > Dynamic Colors` off,
+With `Settings > Appearance > Interface Colours > Dynamic Colours` off,
 `!rrggbb` and `rrggbb` are the same colour; nothing is being remapped either
 way.
 
@@ -1231,9 +1466,25 @@ tone of the same colour is written, such as the lower half of a glossy bar:
 %pb(0,0,-,-,noborder)
 ```
 
+### Mix
+
+Add `~` with a target and an amount to mix the colour that far toward the
+target, from `0` (unchanged) to `100` (the target), applied last. The target
+is a word, or an `rrggbb` used exactly as written:
+
+```
+%Vf(accent~dominant40)      # 40 percent of the way to the album's background
+%Vf(vivid<60~ffffff70)      # 70 percent of the way to white
+```
+
+`dominant` as a target is exactly the colour your skin's background becomes
+under dynamic colours, so mixing toward it fades a colour into the page, such
+as a reflection under a progress bar. Over a background you fixed with `!`, mix
+toward that colour instead.
+
 ### With no album colours
 
-Before anything has played, or with **Dynamic Colors** off, a word is the
+Before anything has played, or with **Dynamic Colours** off, a word is the
 theme's foreground colour (`dominant`: its background), bounded and shaded the
 same way. Add `:rrggbb` to give a colour of your own instead, used exactly as
 written, so the skin looks as designed until something plays:
@@ -1243,10 +1494,43 @@ written, so the skin looks as designed until something plays:
 %Vf(vivid>40.75:2a7fd6)
 ```
 
-The parts go in that order: word, bound, shade, fallback. Like `!`, the words
-are skin-only; a `.cfg` does not take them.
+The parts go in that order: word, bound, shade, mix, fallback. Like `!`, the
+words are skin-only; a `.cfg` does not take them.
 
 ---
+
+## Changed behaviour: the radio tags read the stations
+
+The radio's stations are generated playlists, so on the `.fms` the radio
+tags describe the tuner and its stations rather than a tuner chip:
+
+| Tag | On the `.fms` |
+|---|---|
+| `%tf`, `%pb` | the needle's frequency, and its place on the band; `%pb(…, track)` is the track's progress instead |
+| `%ta`, `%tb` | 87.5 and 108.0 |
+| `%tr`, `%tl`, `%th` | how clearly the station comes in, growing as the needle nears it. As a number it is a made-up figure from 20 (between stations) to 65 (locked on), so `%tr dBuV` reads as a tuner's would; as a bar, its fill |
+| `%tt` | a station is tuned in: within half a MHz its music plays under the static, and clear once the needle locks on it |
+| `%tm` | never: the radio does not scan |
+| `%ts` | the station tuned in is playing: the stereo light |
+| `%Ti`, `%Tn`, `%Tf`, `%Tc` | the station tuned: its number, name and frequency, and how many there are. In `%Vp(n, ...)` they are the station `n` on from it |
+| `%ty`, `%tz` | the station's name, and what it is playing as title - artist |
+| `%tp`, `%tx` | always true |
+
+The music tags (`%it`, `%ia`, `%C`, `%pr`, ...) read the track the station is
+playing, as on Now Playing. For the track's progress bar as well as the
+needle, add `track` to its options: `%pb(…, track)` is the track's progress
+on any screen.
+
+```
+%pb(0,0,255,28,nobar,noborder,slider,needle)   # the needle
+%pb(0,0,-,-,noborder,track)                     # the track playing
+```
+
+Between stations `%tt`, `%ts`, `%Ti`, `%Tn`, `%Tf`,
+`%ty` and `%tz` are empty.
+
+`%St(force fm mono)` is always off, and `%Sx(Preset)` and `%Sx(Station:)`
+are translated, so a theme made for a player with a tuner draws as it is.
 
 ## Changed behaviour: `%cs` screen numbers
 
@@ -1259,17 +1543,17 @@ upstream does not. The numbers never change; a new screen gets the next one.
 | 1 main menu | 11 *reserved* | 21 USB | 31 playback report |
 | 2 while playing | 12 option chooser | 22 album covers | 32 settings search |
 | 3 *unused* | 13 playlist catalogue | 23 text viewer | 33 featured artists |
-| 4 *unused* | 14 *unused* | 24 image viewer | 34 *unused* |
+| 4 radio | 14 *unused* | 24 image viewer | 34 *unused* |
 | 5 playlist viewer | 15 context menu | 25 folder picker | 35 file search |
 | 6 settings | 16 system screen | 26 album charts | 36 playlist search |
 | 7 files | 17 time and date | 27 documents | 37 listening progress |
 | 8 database | 18 bookmarks | 28 images | 38 book shelf |
 | 9 *unused* | 19 shortcuts | 29 search | 39 *unused* |
 
-3, 4, 9, 11, 14, 34 and 39 never come up in this build. A skin may test them; it will
+3, 9, 11, 14, 34 and 39 never come up in this build. A skin may test them; it will
 never match.
 
-Two are worth knowing about before you write a branch for them:
+Three are worth knowing about before you write a branch for them:
 
 - **21, the USB screen, is never reached.** The firmware draws that screen
   itself and your `.sbs` is not rendered at all while the cable is in. A theme
@@ -1277,6 +1561,10 @@ Two are worth knowing about before you write a branch for them:
 - **22, the album covers carousel, draws only your status bar** — and only
   while `Settings > Appearance > Carousel > Status Bar` is on. The rest of the screen is the
   carousel's, coloured from the `.cfg` rather than from your skin.
+- **12, the option chooser, is not a setting's values.** Those, a theme
+  option's and a button's actions open as a card over the screen they were
+  chosen from, and `%cs` keeps that screen's number while the card is open.
+  12 is the lists of Moods, Journeys, Decades and the radio's presets.
 
 ---
 
@@ -1329,6 +1617,27 @@ value**. In practice this means:
 If you previously relied on `%ft` returning a value's leading space verbatim
 (e.g. reading a line whose value is a single space), that no longer works —
 compute spacing in the skin instead.
+
+---
+
+## Changed behaviour: `%pL` and `%pR`, a VU reading
+
+`%pL(vu)` and `%pR(vu)` are the left and right peak levels moving like a VU
+meter's needle: they rise to a new level in about 300 ms and fall back over
+about 1.5 s. Plain `%pL` is the loudest peak since the screen last drew, so a
+needle drawn from it jumps. The range is plain `%pL`'s, 0 to 32768 as text,
+on the scale set for the peak meter.
+
+```
+%?if(%pL(vu), >, 54, 6)<%xd(Red)|>    # light when the level passes 90%
+```
+
+The fourth argument of `%if` is the scale, and it is read in tenths: `6`
+scales the level to 0–60, and `600` to 0–6000. Leave it out and `%if`
+compares the 0–32768 the tag shows.
+
+The meters redraw 10 times a second, so a needle still moves in steps, but
+smaller ones.
 
 ---
 

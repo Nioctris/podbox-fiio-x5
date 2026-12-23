@@ -290,7 +290,9 @@ struct mp3entry {
     bool has_toc;           /* True if there is a VBR header in the file */
     unsigned char toc[100]; /* table of contents */
 
-    /* Added for AAC HE SBR */
+    /* Added for AAC HE SBR: the file counts the AAC core's samples, which
+       SBR doubles; without CODEC_AAC_SBR_DEC, it counts at the SBR rate,
+       twice the core's samples decoded */
     bool needs_upsampling_correction; /* flag used by aac codec */
 
     /* these following two fields are used for local buffering */
@@ -341,6 +343,14 @@ struct mp3entry {
 
     /* MP4 container has a video track */
     bool has_video;
+
+    /* The book's place in its series, as series_part.h says; 0 for none */
+    int series_part;
+
+    /* What the media type names, as media_kind.h says; 0 for neither */
+    unsigned char media_kind;
+    /* The genre media_kind_fold() writes, where it writes one */
+    char media_genre[64];
 };
 
 unsigned int probe_file_format(const char *filename); /* returns audio_fmt */
@@ -352,8 +362,9 @@ void copy_mp3entry(struct mp3entry *dest, const struct mp3entry *orig);
 void wipe_mp3entry(struct mp3entry *id3);
 
 /* Called by the chapter readers with the start and UTF-8 title of each
- * chapter */
-typedef void chapter_add_fn(void *ctx, unsigned long ms, const char *title);
+ * chapter. Returns false once a chapter starting later could not be kept,
+ * so a reader whose chapters come in time order can stop there. */
+typedef bool chapter_add_fn(void *ctx, unsigned long ms, const char *title);
 
 void id3_read_chapters(int fd, int size, bool v24, chapter_add_fn *add,
                        void *ctx);

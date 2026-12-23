@@ -80,6 +80,8 @@ static const struct testcase cases[] = {
 { "Song (ft:Guest One)",             { "Guest One", NULL }, NULL },
 { "Song (duet with Guest One)",      { "Guest One", NULL }, NULL },
 { "Song (Duet With Guest One)",      { "Guest One", NULL }, NULL },
+{ "Boohoo (with Guest One)",         { "Guest One", NULL }, NULL },
+{ "Song [With Guest One & Guest Two]", { "Guest One", "Guest Two", NULL }, NULL },
 { "Song duet w/ Guest One",          { "Guest One", NULL }, NULL },
 { "Song (feat.Guest One)",           { "Guest One", NULL }, NULL },
 { "feat. Guest One",                 { "Guest One", NULL }, NULL },
@@ -91,6 +93,8 @@ static const struct testcase cases[] = {
 { "Soft Machine",                    { NULL }, NULL },
 { "Aftermath",                       { NULL }, NULL },
 { "Song with a Broken Heart",        { NULL }, NULL },
+{ "With or Without You",             { NULL }, NULL },
+{ "Song (Live with Orchestra)",      { NULL }, NULL },
 { "Song w/o Vocals",                 { NULL }, NULL },
 { "Song (Duet Version)",             { NULL }, NULL },
 { "Half/Life",                       { NULL }, NULL },
@@ -106,6 +110,17 @@ static const struct testcase cases[] = {
 { "Song (feat. Guest One (Live))",        { "Guest One", NULL }, NULL },
 { "Song feat. Guest One",                 { "Guest One", NULL }, NULL },
 { "Song feat. Guest One (Live)",          { "Guest One", NULL }, NULL },
+
+/* --- Unicode spaces, as pasted from a web page ------------------- */
+{ "Song (feat.\xC2\xA0" "50 Cent)",           { "50 Cent", NULL }, NULL },
+{ "Song (feat\xC2\xA0" "50 Cent)",            { "50 Cent", NULL }, NULL },
+{ "Song\xC2\xA0" "feat. Guest One",           { "Guest One", NULL }, NULL },
+{ "Song (feat. 454 &\xC2\xA0" "50 Cent)",     { "454", "50 Cent", NULL }, NULL },
+{ "Song (feat.\xE2\x80\x8B" "Guest One\xE2\x80\x8B)",
+  { "Guest One", NULL }, NULL },
+{ "Song (feat. \xE3\x80\x80Guest One\xEF\xBB\xBF)",
+  { "Guest One", NULL }, NULL },
+{ "Song (feat. Guest\xC2\xA0One)",     { "Guest\xC2\xA0One", NULL }, NULL },
 
 /* --- splitting --------------------------------------------------- */
 { "Song (feat. Drake & Rihanna)",     { "Drake", "Rihanna", NULL }, NULL },

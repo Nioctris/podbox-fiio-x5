@@ -74,6 +74,7 @@ struct IAPContext {
     /* iap_feed_hid_report */
     uint8_t* hid_recv_buf;
     size_t   hid_recv_buf_cursor;
+    size_t   hid_recv_held; /* a request's size, held until the frame being sent is out, or 0 */
     /* _iap_send_packet, _iap_send_hid_reports */
     uint8_t* send_buf;
     size_t   send_buf_sending_cursor;
@@ -102,7 +103,9 @@ struct IAPContext {
     uint8_t                      db_record_type;
     uint8_t                      trans_id_support; /* TransIDSupport */
     uint8_t                      auth_major;       /* accessory's auth protocol */
+    IAPBool                      auth_challenged;  /* its signature asked for */
     uint32_t                     lingoes;          /* IdentifyDeviceLingoes' bits, 0 by IDPS */
+    uint32_t                     idps_lingoes;     /* IDPS IdentifyToken's, as those bits */
     uint32_t                     acc_info_caps;    /* RetAccessoryInfo's, those we ask */
     uint32_t                     acc_info_asked;   /* GetAccessoryInfo types sent */
     /* notification.c */
@@ -121,6 +124,7 @@ struct IAPContext {
     IAPBool  flushing_notifications : 1;
     IAPBool  waiting_for_audio_attrs_ack : 1;
     IAPBool  power_off_pending : 1; /* NotifyIPodStateChange to send */
+    int32_t  audio_attrs_trans_id; /* the TrackNewAudioAttributes owed an ack */
 
     uint8_t phase; /* IAPPhase */
 };

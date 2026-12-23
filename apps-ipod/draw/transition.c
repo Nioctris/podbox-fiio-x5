@@ -13,19 +13,25 @@
  * for a button, get_action() calls transition_run(), and the slide is sent
  * frame by frame, each row from the copy and from the framebuffer, so the
  * new screen is never disturbed. A screen that takes longer than the hold
- * to draw ends it and simply appears.
+ * to draw ends it and simply appears. A screen that waits for a button before
+ * it first draws, as the carousel does, calls transition_defer() and then
+ * transition_run_deferred() once its first frame is in the framebuffer.
  *
  * What slides is the theme's list area, the UI viewport its %Vi gives, or
  * the bounding box of the old and new ones when they differ. Everything
  * outside it, the status bar and any panel, changes at once as the slide
  * starts. A change to or from a screen with no list, such as Now Playing,
- * slides the whole screen. Columns are kept even, as the 5G's BCM takes
- * pixels in pairs.
+ * slides the whole screen, less a status bar the two screens share. Columns
+ * are kept even, as the 5G's BCM takes pixels in pairs.
  *
  * The copy is static: taken from the heap when the setting is switched on,
  * it would come out of the audio buffer and stop the music.
  *
- * Parts: the list area, the slide's frames, then the three calls. */
+ * The copy is lent between slides to a box that must put back what it
+ * covered (transition_keep_screen()); no slide begins while it is lent.
+ *
+ * Parts: the list area, the slide's frames, the three calls, then the copy
+ * lent. */
 
 #include "config.h"
 #include <string.h>
@@ -49,9 +55,11 @@ struct area
 };
 
 static fb_data old_screen[LCD_WIDTH * LCD_HEIGHT];
+static bool lent;       /* old_screen holds a box's screen, not a slide's */
 static bool armed;
 static bool whole;
 static int below;              /* 0: the list area */
+static bool deferred;
 static enum transition_dir armed_dir;
 static struct area old_area;
 
@@ -94,6 +102,32 @@ static void area_union(struct area *a, const struct area *b)
     a->y = y0;
     a->w = x1 - x0;
     a->h = y1 - y0;
+}
+
+/* A whole-screen slide keeps a status bar still when both screens have one:
+ * the band above the list area, where the old and new pixels mostly agree.
+ * Its title may differ and changes at once, as it does between lists; a
+ * screen with art or anything else up there differs and slides with the
+ * rest. Taller than this is not a bar. */
+#define BAR_MAX     40
+#define BAR_SAME_PC 60
+
+static void keep_bar(struct area *a, const fb_data *screen)
+{
+    struct area now;
+    list_area(&now);
+    int band = MAX(old_area.y, now.y);
+    if (band <= 0 || band > BAR_MAX)
+        return;
+
+    int same = 0;
+    for (int i = 0; i < LCD_WIDTH * band; i++)
+        same += old_screen[i] == screen[i];
+    if (same * 100 < LCD_WIDTH * band * BAR_SAME_PC)
+        return;
+
+    a->y = band;
+    a->h = LCD_HEIGHT - band;
 }
 
 /* ---- the slide's frames ------------------------------------------------- */
@@ -147,7 +181,7 @@ void transition_begin(enum transition_dir dir)
         return;
     }
     transition_cancel();
-    if (!global_settings.screen_transitions || !is_backlight_on(true))
+    if (lent || !global_settings.screen_transitions || !is_backlight_on(true))
         return;
 #ifdef HAVE_LCD_SLEEP
     if (!lcd_active())
@@ -163,6 +197,7 @@ void transition_begin(enum transition_dir dir)
     armed = true;
     whole = false;
     below = 0;
+    deferred = false;
     lcd_hold_updates(HOLD_TICKS);
 }
 
@@ -176,8 +211,27 @@ void transition_below(int y)
     below = y;
 }
 
+bool transition_defer(void)
+{
+    if (!armed || !lcd_updates_held())
+        return false;
+    deferred = true;
+    whole = true;
+    lcd_hold_updates(HOLD_TICKS);
+    return true;
+}
+
+void transition_run_deferred(void)
+{
+    if (!deferred)
+        return;
+    deferred = false;
+    transition_run();
+}
+
 void transition_cancel(void)
 {
+    deferred = false;
     if (!armed)
         return;
     armed = false;
@@ -188,7 +242,7 @@ void transition_cancel(void)
 
 void transition_run(void)
 {
-    if (!armed)
+    if (!armed || deferred)
         return;
     armed = false;
 
@@ -204,6 +258,8 @@ void transition_run(void)
         list_area(&a);
         area_union(&a, &old_area);
     }
+    else
+        keep_bar(&a, FBADDR(0, 0));
     if (!lcd_updates_held() || area_empty(&a))
     {
         lcd_release_updates();
@@ -242,5 +298,39 @@ void transition_run(void)
     cpu_boost(false);
 
     lcd_release_updates();
+    lcd_set_viewport(vp);
+}
+
+/* ---- the copy lent ------------------------------------------------------ */
+
+bool transition_keep_screen(void)
+{
+    if (lent || armed)
+        return false;
+
+    struct viewport *vp = lcd_set_viewport(NULL);
+    memcpy(old_screen, FBADDR(0, 0), sizeof(old_screen));
+    lcd_set_viewport(vp);
+    lent = true;
+    return true;
+}
+
+void transition_put_back(int x, int y, int w, int h)
+{
+    if (!lent)
+        return;
+    lent = false;
+
+    x = MAX(x, 0);
+    y = MAX(y, 0);
+    w = MIN(x + w, LCD_WIDTH) - x;
+    h = MIN(y + h, LCD_HEIGHT) - y;
+    if (w <= 0 || h <= 0)
+        return;
+
+    struct viewport *vp = lcd_set_viewport(NULL);
+    for (int row = y; row < y + h; row++)
+        memcpy(FBADDR(x, row), &old_screen[row * LCD_WIDTH + x],
+               w * sizeof(fb_data));
     lcd_set_viewport(vp);
 }

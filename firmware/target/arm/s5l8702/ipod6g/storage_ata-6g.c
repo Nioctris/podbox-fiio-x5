@@ -34,6 +34,7 @@
 #include "fs_defines.h"
 #include "logf.h"
 #include "backlight.h"
+#include "fat_report.h"
 
 #ifndef ATA_RETRIES
 #define ATA_RETRIES 3
@@ -62,6 +63,8 @@
 #define CEATA_COMMAND_TIMEOUT 1000000
 #define CEATA_DAT_NONBUSY_TIMEOUT 5000000
 #define CEATA_MMC_RCA 1
+
+#define ATA_TRANSFER_TIMEOUT 2000000 /* 2 seconds */
 
 /** static, private data **/
 static uint8_t ceata_taskfile[16] STORAGE_ALIGN_ATTR;
@@ -565,6 +568,9 @@ static int ata_identify(uint16_t* buf)
     {
         PASS_RC(ata_wait_for_not_bsy(10000000), 1, 0);
         ata_write_cbr(&ATA_PIO_DVR, 0);
+        /* A SATA bridge clears BSY before its link is up, and drops a
+         * command written before it sets DRDY. */
+        PASS_RC(ata_wait_for_rdy(10000000), 1, 0);
         ata_write_cbr(&ATA_PIO_CSD, CMD_IDENTIFY);
         PASS_RC(ata_wait_for_start_of_transfer(10000000), 1, 1);
         for (i = 0; i < ATA_IDENTIFY_WORDS; i++)
@@ -726,7 +732,15 @@ static int ata_power_up(void)
         ATA_CFG = BIT(6);
         while (!(ATA_PIO_READY & BIT(1))) yield();
 
-        PASS_RC(ata_identify(identify_info), 3, 3);
+        if (IS_ERR(ata_identify(identify_info)))
+        {
+            /* A bridge can still lose the first command: reset the
+             * device and ask once more. */
+            ata_write_cbr(&ATA_PIO_DAD, BIT(1) | BIT(2));
+            udelay(10);
+            ata_write_cbr(&ATA_PIO_DAD, 0);
+            PASS_RC(ata_identify(identify_info), 3, 3);
+        }
 
         uint32_t piotime = 0x11f3; /* PIO0-2? */
         if (identify_info[53] & BIT(1)) /* Word 64..70 valid */
@@ -799,6 +813,18 @@ static int ata_power_up(void)
     return 0;
 }
 
+/* Releases the ATA pins to inputs, then cuts the drive's rail: pins left
+ * driving an unpowered drive can keep it from resetting. */
+static void ata_power_cut(void)
+{
+    PCON(7) = 0;
+    PCON(8) = 0;
+    PCON(9) = 0;
+    PCON(10) &= ~0xffff;
+    PCON(11) &= ~0xf;
+    ide_power_enable(false);
+}
+
 static void ata_power_down(void)
 {
     if (!ata_powered)
@@ -806,12 +832,7 @@ static void ata_power_down(void)
 
     logf("ata POWERDOWN %ld", current_tick);
 
-    PCON(7) = 0;
-    PCON(8) = 0;
-    PCON(9) = 0;
-    PCON(10) &= ~0xffff;
-    PCON(11) &= ~0xf;
-    ide_power_enable(false);
+    ata_power_cut();
     ata_powered = false;
     ata_needs_full_init = true;
 }
@@ -880,7 +901,7 @@ static int ata_rw_chunk_internal(uint64_t sector, uint32_t cnt, void* buffer, bo
 #ifdef HAVE_ATA_DMA
         if (ata_dma)
         {
-            PASS_RC(ata_wait_for_start_of_transfer(500000), 2, 1);
+            PASS_RC(ata_wait_for_start_of_transfer(ATA_TRANSFER_TIMEOUT), 2, 1);
             if (write)
             {
                 ATA_SBUF_START = buffer;
@@ -900,7 +921,7 @@ static int ata_rw_chunk_internal(uint64_t sector, uint32_t cnt, void* buffer, bo
             ATA_IRQ = BITRANGE(0, 4);
             ATA_IRQ_MASK = BIT(0);
             ATA_COMMAND = BIT(0);
-            if (semaphore_wait(&ata_wakeup, 500000 * HZ / 1000000) == OBJ_WAIT_TIMEDOUT)
+            if (semaphore_wait(&ata_wakeup, ATA_TRANSFER_TIMEOUT * HZ / 1000000) == OBJ_WAIT_TIMEDOUT)
             {
                 ATA_COMMAND = BIT(1);
                 ATA_CFG &= ~(BITRANGE(2, 3) | BIT(12));
@@ -915,7 +936,7 @@ static int ata_rw_chunk_internal(uint64_t sector, uint32_t cnt, void* buffer, bo
             while (cnt--)
             {
                 uint16_t i;
-                PASS_RC(ata_wait_for_start_of_transfer(500000), 2, 1);
+                PASS_RC(ata_wait_for_start_of_transfer(ATA_TRANSFER_TIMEOUT), 2, 1);
                 if (write)
                     for (i = 0; i < log_sector_size/2; i++)
                         ata_write_cbr(&ATA_PIO_DTR, ((uint16_t*)buffer)[i]);
@@ -925,7 +946,7 @@ static int ata_rw_chunk_internal(uint64_t sector, uint32_t cnt, void* buffer, bo
                 buffer += log_sector_size;
             }
         }
-        PASS_RC(ata_wait_for_end_of_transfer(100000), 2, 3);
+        PASS_RC(ata_wait_for_end_of_transfer(ATA_TRANSFER_TIMEOUT), 2, 3);
         return 0;
     }
 }
@@ -940,8 +961,17 @@ static int ata_rw_chunk(uint64_t sector, uint32_t cnt, void* buffer, bool write)
 
 static int ata_transfer_sectors(uint64_t sector, int count, void* buffer, int write)
 {
-    if (!ata_powered)
-        ata_power_up();
+    if (!ata_powered && IS_ERR(ata_power_up()))
+    {
+        /* One power cycle and a second try, as ata_reset() gives a drive
+         * that stops answering. A failed power-up leaves ata_powered false,
+         * so ata_power_down() would not cut the rail. */
+        ata_power_cut();
+        sleep(HZ * 3);
+        int prc = ata_power_up();
+        fat_report(FAT_REPORT_ATA_POWER, 0, prc);
+        PASS_RC(prc, 1, 0);
+    }
     if (sector + count > total_sectors)
         RET_ERR(0);
     ata_set_active();
@@ -962,6 +992,10 @@ static int ata_transfer_sectors(uint64_t sector, int count, void* buffer, int wr
         uint32_t cnt = MIN(ata_lba48 ? 65536 : 256, count);
         int rc = -1;
         rc = ata_rw_chunk(sector, cnt, buffer, write);
+        bool failed = rc != 0;
+        if (failed)
+            fat_report3(write ? FAT_REPORT_ATA_WRITE : FAT_REPORT_ATA_READ,
+                        sector, rc, cnt);
         if (rc && ata_error_srst)
             ata_reset();
         if (rc && ata_retries)
@@ -983,6 +1017,8 @@ static int ata_transfer_sectors(uint64_t sector, int count, void* buffer, int wr
                 buf += log_sector_size;
             }
         }
+        if (failed)
+            fat_report3(FAT_REPORT_ATA_RETRIED, sector, rc, write);
         PASS_RC(rc, 1, 1);
         buffer += log_sector_size * cnt;
         sector += cnt;
@@ -998,7 +1034,7 @@ int ata_soft_reset(void)
     int rc;
     mutex_lock(&ata_mutex);
     if (!ata_powered)
-        PASS_RC(ata_power_up(), 1, 0);
+        PASS_RC_MTX(ata_power_up(), 1, 0, &ata_mutex);
     ata_set_active();
     if (ceata)
     {
@@ -1021,7 +1057,7 @@ int ata_hard_reset(void)
 {
     mutex_lock(&ata_mutex);
     ata_needs_full_init = true; /* a reset never takes the fast path */
-    PASS_RC(ata_power_up(), 0, 0);
+    PASS_RC_MTX(ata_power_up(), 0, 0, &ata_mutex);
     ata_set_active();
     mutex_unlock(&ata_mutex);
     return 0;
@@ -1032,7 +1068,7 @@ static int ata_reset(void)
     int rc;
     mutex_lock(&ata_mutex);
     if (!ata_powered)
-        PASS_RC(ata_power_up(), 2, 0);
+        PASS_RC_MTX(ata_power_up(), 2, 0, &ata_mutex);
     ata_set_active();
     rc = ata_soft_reset();
     if (IS_ERR(rc))
@@ -1049,6 +1085,7 @@ static int ata_reset(void)
         }
         else rc = 1;
     }
+    fat_report(FAT_REPORT_ATA_RESET, 0, rc);
     ata_set_active();
     mutex_unlock(&ata_mutex);
     return rc;
@@ -1154,7 +1191,9 @@ void ata_sleepnow(void)
      * cache corrupts the filesystem. If the flush fails or times out,
      * keep the drive powered and try again after another idle period.
      */
-    if (ata_flush_cache()) {
+    int frc = ata_flush_cache();
+    if (frc) {
+        fat_report(FAT_REPORT_ATA_FLUSH, 0, frc);
         logf("ata FLUSH failed, not powering down");
         ata_set_active();
         mutex_unlock(&ata_mutex);
@@ -1202,13 +1241,19 @@ void ata_sleepnow(void)
     mutex_unlock(&ata_mutex);
 }
 
+/* Powers flash up ahead of its first access. A power-up that fails leaves
+ * the rail and pins on with ata_powered false, which nothing would turn off:
+ * they are cut, and the next transfer powers the drive up again. */
 void ata_spin(void)
 {
     if (ata_ssd_mode && !ata_powered)
     {
         mutex_lock(&ata_mutex);
-        if (!ata_powered)
-            ata_power_up();
+        if (!ata_powered && IS_ERR(ata_power_up()))
+        {
+            ata_power_cut();
+            ata_needs_full_init = true;
+        }
         mutex_unlock(&ata_mutex);
     }
     ata_set_active();
@@ -1393,17 +1438,12 @@ int ata_event(long id, intptr_t data)
                 if (!ata_powered && !ata_needs_full_init)
                 {
                     logf("ata SSD DEEP %ld", current_tick);
-                    PCON(7) = 0;
-                    PCON(8) = 0;
-                    PCON(9) = 0;
-                    PCON(10) &= ~0xffff;
-                    PCON(11) &= ~0xf;
-                    ide_power_enable(false);
+                    ata_power_cut();
                     ata_needs_full_init = true;
                 }
                 mutex_unlock(&ata_mutex);
             }
-            STG_EVENT_ASSERT_ACTIVE(STORAGE_ATA);
+            STG_EVENT_ASSERT_ACTIVE(STORAGE_ATA_BIT);
         }
     }
     else if (id == Q_STORAGE_SLEEPNOW)
@@ -1416,23 +1456,16 @@ int ata_event(long id, intptr_t data)
     }
     else if (id == Q_STORAGE_PRE_WAKE)
     {
-        if (ata_ssd_mode && !ata_powered)
-        {
-            mutex_lock(&ata_mutex);
-            if (!ata_powered)
-                ata_power_up();
-            mutex_unlock(&ata_mutex);
-        }
-        ata_set_active();
+        ata_spin();
     }
     else if (id == SYS_USB_CONNECTED)
     {
-        STG_EVENT_ASSERT_ACTIVE(STORAGE_ATA);
+        STG_EVENT_ASSERT_ACTIVE(STORAGE_ATA_BIT);
     }
     else
     {
         rc = storage_event_default_handler(id, data, ata_last_activity_value,
-                                           STORAGE_ATA);
+                                           STORAGE_ATA_BIT);
     }
 
     return rc;

@@ -51,6 +51,7 @@
 #include "events.h"
 #include "system/appevents.h"
 #include "database/db_spoken.h"
+#include "database/db_names.h"
 #include "database/path_key.h"
 #include "database/tagcache.h"
 #include "metadata/book_resume.h"
@@ -154,14 +155,19 @@ bool book_resume_id_of(long album_seek, long artist_seek, char *buf,
     char album[BOOK_KEY_MAX];
     char author[BOOK_KEY_MAX];
     struct tagcache_album al;
+    long part = db_names_is_handle(artist_seek) ? artist_seek : -1;
     int n;
 
-    /* The book of that name if there is one, else whoever's album it is */
+    /* The book of that name if there is one, else whoever's album it is. A
+     * split artist's handle is no author: it picks the album naming them. */
+    if (part != -1)
+        artist_seek = -1;
     for (n = tagcache_album_find_name(album_seek);
          artist_seek < 0 && n >= 0 && tagcache_album_get(n, &al)
          && al.album_seek == album_seek; n++)
     {
-        if (db_spoken_album_kind(&al) == 1)
+        if (part != -1 ? db_names_match(part, al.artist_seek)
+                       : db_spoken_album_kind(&al) == 1)
             artist_seek = al.artist_seek;
     }
     if (artist_seek < 0 && n > 0 && tagcache_album_get(n - 1, &al)
@@ -311,23 +317,37 @@ static bool scan(bool (*fn)(const struct entry *e, void *data), void *data)
     }
     if (fd < 0)
     {
-        /* A damaged file is set aside, or every save, mark and rekey that
-         * copies it would fail until it was deleted by hand. One that could
-         * not be read, or is from a later version, is kept and refused:
-         * those do not mean the positions in it are lost. */
-        if (fd == LIBFILE_BAD
-            && rename(BOOK_RESUME_FILE, BOOK_RESUME_FILE ".bad") == 0)
+        bool gone = libfile_replaceable(BOOK_RESUME_FILE, fd);
+
+        if (gone && fd == LIBFILE_BAD)
             writes++;
-        return !file_exists(BOOK_RESUME_FILE);
+        return gone;
     }
 
-    while (read(fd, &r, sizeof(r)) == (ssize_t)sizeof(r))
+    /* The header counts bytes, not books. A read that fails before they are
+     * all read fails the scan: a rewrite from what came before it would
+     * drop every book after it. */
+    uint32_t left = h.count;
+    bool ok = true;
+
+    while (left > 0)
     {
         struct entry e;
 
-        if (r.path_len >= sizeof(path) || r.left >= ARRAYLEN(left_words)
-            || read(fd, path, r.path_len) != r.path_len)
+        if (left < sizeof(r) || read(fd, &r, sizeof(r)) != (ssize_t)sizeof(r))
+        {
+            ok = false;
             break;
+        }
+        left -= sizeof(r);
+        if (r.path_len >= sizeof(path) || r.path_len > left
+            || r.left >= ARRAYLEN(left_words)
+            || read(fd, path, r.path_len) != r.path_len)
+        {
+            ok = false;
+            break;
+        }
+        left -= r.path_len;
         path[r.path_len] = '\0';
         e.book = r.book;
         e.path = r.path_len ? path : NULL;
@@ -342,7 +362,7 @@ static bool scan(bool (*fn)(const struct entry *e, void *data), void *data)
     }
 
     close(fd);
-    return true;
+    return ok;
 }
 
 /* ------------------------------------------------------------------ *
@@ -406,6 +426,49 @@ bool book_resume_get(const char *book, struct book_resume *pos)
         && pos->left == BOOK_LEFT_PARTWAY && pos->track != 0;
 }
 
+/* A book the file has no place for, from where the database last left each
+ * of its tracks, which the finish event keeps for spoken word: the track
+ * played most recently, partway or ended. So a book dropped from the file,
+ * or the file lost, still resumes. Needs the RAM copy. */
+static bool find_in_database(uint64_t key, struct book_resume *pos)
+{
+    long best = -1;
+    int n, idx;
+
+    for (n = 0; n < tagcache_album_count(); n++)
+    {
+        struct tagcache_album al;
+        char id[BOOK_ID_MAX];
+
+        if (!tagcache_album_get(n, &al) || db_spoken_album_kind(&al) != 1
+            || !book_resume_id_of(al.album_seek, al.artist_seek, id,
+                                  sizeof(id))
+            || book_resume_key(id) != key)
+            continue;
+        for (idx = al.first; idx <= al.last; idx++)
+        {
+            long played, elapsed, offset;
+            uint64_t track;
+
+            if (tagcache_album_of(idx) != n
+                || !tagcache_entry_numeric(idx, tag_lastplayed, &played)
+                || played <= best
+                || !tagcache_entry_numeric(idx, tag_lastelapsed, &elapsed)
+                || !tagcache_entry_numeric(idx, tag_lastoffset, &offset)
+                || (track = tagcache_entry_key(idx)) == 0)
+                continue;
+            best = played;
+            pos->track = track;
+            pos->index = -1;
+            pos->elapsed = elapsed;
+            pos->offset = offset;
+            pos->left = elapsed > 0 ? BOOK_LEFT_PARTWAY : BOOK_LEFT_ENDED;
+        }
+        break;
+    }
+    return best > 0;
+}
+
 static void rekey(void);
 
 bool book_resume_find(const char *book, struct book_resume *pos)
@@ -419,6 +482,8 @@ bool book_resume_find(const char *book, struct book_resume *pos)
     rekey();
     ctx.book = book_resume_key(book);
     scan(find_one, &ctx);
+    if (!ctx.found)
+        ctx.found = find_in_database(ctx.book, pos);
     mutex_unlock(&book_mutex);
     return ctx.found;
 }
@@ -839,6 +904,9 @@ void book_resume_save(void)
 
 static struct semaphore idle_saved;
 static volatile bool idle_armed;
+/* The UI thread runs the callbacks too, at USB and at shutdown, when the
+ * background thread throws the event away; it has the stack to save itself */
+static unsigned int idle_ui_thread;
 
 static bool book_playing(void)
 {
@@ -861,12 +929,20 @@ static struct bg_task idle_save_task = {
     .tick = idle_save_tick,
 };
 
-/* Storage thread. The callback is one-shot, so the tick arms it again. */
+/* Storage thread, or the UI thread. The callback is one-shot, so the tick
+ * arms it again. */
 static void storage_idle(void)
 {
     idle_armed = false;
     if (!book_playing())
         return;
+    if (thread_self() == idle_ui_thread)
+    {
+        book_resume_save();
+        return;
+    }
+    /* A save that finished after an earlier wait gave up leaves its release */
+    semaphore_wait(&idle_saved, 0);
     bg_task_post(&idle_save_task, IDLE_SAVE_EVENT);
     semaphore_wait(&idle_saved, IDLE_SAVE_WAIT);
 }
@@ -893,5 +969,6 @@ static void idle_save_tick(void)
 void book_resume_idle_init(void)
 {
     semaphore_init(&idle_saved, 1, 0);
+    idle_ui_thread = thread_self();
     bg_task_init(&idle_save_task);
 }

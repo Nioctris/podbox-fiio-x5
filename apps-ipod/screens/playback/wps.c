@@ -22,10 +22,11 @@
  *
  * Parts, in order:
  *   - state init and the track-change event hook
- *   - seeking: ff/rewind, track skip, and the "hop" by time or track
+ *   - seeking: ff/rewind, track skip, the "hop" by time or track, and Scrub
  *   - backlight and LCD activation handling
  *   - entering and leaving: theme teardown, restore, and exit paths
  *   - gui_wps_show(): the input loop, one case per action
+ *   - gui_wps_show_line_in(): the screen while the USB sound card plays
  ****************************************************************************/
 #include <stdio.h>
 #include <string.h>
@@ -40,6 +41,7 @@
 #include "backlight.h"
 #include "rbpaths.h"
 #include "input/action.h"
+#include "button.h"         /* button_apply_acceleration */
 #include "kernel.h"
 #include "files/filetypes.h"
 #include "settings/settings.h"
@@ -62,11 +64,13 @@
 #include "sound.h"
 #include "screens/context_menu.h"
 #include "screens/settings/exported_settings.h"  /* theme_toggle_press */
+#include "screens/settings/sound_profiles.h"
 #include "audio/ab_repeat.h"
 #include "audio/playback.h"
 #include "widgets/splash.h"
 #include "metadata/cuesheet.h"
 #include "ata_idle_notify.h"
+#include "idle_sleep.h"     /* idle_sleep_keep_press */
 #include "root_menu.h"
 #include "screens/covers/album_covers.h"
 #include "speech/announce.h"
@@ -88,6 +92,9 @@
 #include "skin/wps_internals.h"
 #include "speech/talk.h"
 #include "audio/spoken_speed.h"   /* spoken_word_track, the rewinds */
+#ifdef USB_ENABLE_AUDIO
+#include "usbstack/usb_audio.h"   /* whether the sound card streams */
+#endif
 
 #define FF_REWIND_MAX_PERCENT 3 /* cap ff/rewind step size at max % of file */
                                 /* 3% of 30min file == 54s step size */
@@ -95,8 +102,6 @@
 
 static struct wps_state wps_state;
 
-/* initial setup of wps_data  */
-static void wps_state_init(void);
 static void track_info_callback(unsigned short id, void *param);
 
 #define WPS_DEFAULTCFG WPS_DIR "/rockbox_default.wps"
@@ -342,27 +347,35 @@ static void change_dir(int direction)
     action_wait_for_release();
 }
 
-/* The album of the playlist entry steps away, "" when it has none. False at
- * either end of the playlist. */
-static bool peek_album(int steps, char *album, size_t size)
+enum peek_result
+{
+    PEEK_END,       /* past either end of the playlist */
+    PEEK_UNKNOWN,   /* a track the database's RAM copy does not have */
+    PEEK_FOUND,
+};
+
+/* The album of the playlist entry steps away, "" when it has none. Read from
+ * the RAM copy only: anything else opens the file, on the UI thread. */
+static enum peek_result peek_album(int steps, char *album, size_t size)
 {
     static struct mp3entry id3;
     char buf[MAX_PATH];
     const char *name = playlist_peek(steps, buf, sizeof(buf));
 
     if (!name)
-        return false;
-    if (!tagcache_fill_tags(&id3, name) && !get_metadata(&id3, -1, name))
-        id3.album = NULL;
+        return PEEK_END;
+    if (!tagcache_fill_tags(&id3, name))
+        return PEEK_UNKNOWN;
     strlcpy(album, id3.album ? id3.album : "", size);
-    return true;
+    return PEEK_FOUND;
 }
 
 /* Skips by album tag rather than by folder, so it works however the
  * playlist was built: forward to the first track of the next album, or back
- * to the first track of the one before the current album. Each step can
- * read the disk on the UI thread, so without the database in RAM it skips
- * by folder instead, and it looks no further than ALBUM_SCAN_MAX tracks. */
+ * to the first track of the one before the current album. Each step reads
+ * the database's RAM copy, so without one it skips by folder instead; a
+ * track the copy lacks counts as another album. It looks no further than
+ * ALBUM_SCAN_MAX tracks. */
 #define ALBUM_SCAN_MAX 200
 
 static void change_album(int direction)
@@ -372,6 +385,7 @@ static void change_album(int direction)
     char current[MAX_PATH];
     char album[MAX_PATH];
     int steps = direction;
+    enum peek_result peek = PEEK_END;
 
     if (global_settings.prevent_skip || !state->id3)
         return;
@@ -385,20 +399,23 @@ static void change_album(int direction)
 
     while (abs(steps) < amount)
     {
-        if (!peek_album(steps, album, sizeof(album)))
+        peek = peek_album(steps, album, sizeof(album));
+        if (peek == PEEK_END)
             return;
-        if (strcmp(album, current))
+        if (peek == PEEK_UNKNOWN || strcmp(album, current))
             break;
         steps += direction;
     }
     if (abs(steps) >= amount)
         return;
 
-    if (direction < 0)
+    /* An unknown track is an album of one, so only a named one is walked
+     * back to its first track */
+    if (direction < 0 && peek == PEEK_FOUND)
     {
         strlcpy(current, album, sizeof(current));
         while (abs(steps - 1) < amount
-               && peek_album(steps - 1, album, sizeof(album))
+               && peek_album(steps - 1, album, sizeof(album)) == PEEK_FOUND
                && !strcmp(album, current))
             steps--;
     }
@@ -523,6 +540,139 @@ static void play_hop(int direction)
     audio_ff_rewind(elapsed);
 }
 
+/* Scrub, as Select does on Apple's firmware: the wheel moves the play
+ * position. The music plays on until the wheel rests, then jumps there, so a
+ * turn is one seek rather than one per click. The progress tags draw the
+ * target through ff_rewind_count, which they add to the elapsed time. */
+#define SCRUB_SETTLE    (HZ*4/10)   /* the wheel still this long: seek */
+#define SCRUB_IDLE      (HZ*5)      /* no button this long: scrubbing ends */
+#define SCRUB_STEPS     200         /* one click moves length / SCRUB_STEPS */
+
+static struct
+{
+    bool on;
+    bool pending;           /* a target not yet sought to */
+    long target;            /* ms into the track */
+    long last_turn;
+    long last_input;
+    struct mp3entry *id3;   /* the track being scrubbed */
+} scrub;
+
+bool wps_scrubbing(void)
+{
+    return scrub.on;
+}
+
+static bool scrub_start(void)
+{
+    struct wps_state *state = get_wps_state();
+
+    if (global_settings.party_mode || !state->id3 || !state->id3->length)
+        return false;
+    scrub.on = true;
+    scrub.pending = false;
+    scrub.id3 = state->id3;
+    scrub.last_input = current_tick;
+    return true;
+}
+
+/* Seeks to the target, if the wheel has moved it */
+static void scrub_seek(void)
+{
+    struct wps_state *state = get_wps_state();
+
+    if (scrub.pending && state->id3 == scrub.id3)
+    {
+        state->id3->elapsed = scrub.target;
+        audio_pre_ff_rewind();
+        audio_ff_rewind(scrub.target);
+        if (global_settings.talk_menu)
+            talk_value(scrub.target / 1000, UNIT_TIME, false);
+    }
+    scrub.pending = false;
+    state->ff_rewind_count = 0;
+}
+
+/* 'seek' false drops a target the wheel had not yet reached */
+static void scrub_end(bool seek)
+{
+    if (!seek)
+        scrub.pending = false;
+    scrub_seek();
+    scrub.on = false;
+}
+
+static void scrub_turn(int direction)
+{
+    struct wps_state *state = get_wps_state();
+    long length = state->id3->length;
+    long step = MAX(1000, length / SCRUB_STEPS);
+    int clicks = 1;
+
+#ifdef HAVE_WHEEL_ACCELERATION
+    clicks = MAX(1, button_apply_acceleration(get_action_data()));
+#endif
+    if (!scrub.pending)
+        scrub.target = state->id3->elapsed;
+    scrub.target = MIN(MAX(scrub.target + direction * step * clicks, 0),
+                       length);
+    scrub.pending = true;
+    scrub.last_turn = current_tick;
+    state->ff_rewind_count = scrub.target - state->id3->elapsed;
+}
+
+/* A button while scrubbing. The wheel and Select are Scrub's own and Play
+ * pauses as ever; anything else ends it and then does its usual thing, Menu
+ * leaving as Apple's does. Left and Right drop an unsought target, so they
+ * skip from where the music is. */
+static long scrub_action(long button)
+{
+    struct wps_state *state = get_wps_state();
+
+    if (state->id3 != scrub.id3)    /* the track ended under the wheel */
+    {
+        scrub_end(false);
+        return button;
+    }
+    switch (button)
+    {
+        case ACTION_WPS_VOLUP:
+        case ACTION_WPS_VOLDOWN:
+            scrub.last_input = current_tick;
+            scrub_turn(button == ACTION_WPS_VOLUP ? 1 : -1);
+            return ACTION_NONE;
+        case ACTION_WPS_BROWSE:
+            scrub_end(true);
+            return ACTION_NONE;
+        case ACTION_WPS_PLAY:
+        case ACTION_UNKNOWN:    /* a press, whose release is the action */
+            scrub.last_input = current_tick;
+            return button;
+        case ACTION_WPS_SKIPPREV:
+        case ACTION_WPS_SKIPNEXT:
+        case ACTION_WPS_SEEKBACK:
+        case ACTION_WPS_SEEKFWD:
+        case ACTION_WPS_STOPSEEK:
+            scrub_end(false);
+            return button;
+        case ACTION_NONE:
+        case ACTION_REDRAW:
+            if (scrub.pending)
+            {
+                if (TIME_AFTER(current_tick, scrub.last_turn + SCRUB_SETTLE))
+                    scrub_seek();
+                else    /* the music moves on under a still target */
+                    state->ff_rewind_count = scrub.target - state->id3->elapsed;
+            }
+            if (TIME_AFTER(current_tick, scrub.last_input + SCRUB_IDLE))
+                scrub_end(true);
+            return button;
+        default:
+            scrub_end(true);
+            return button;
+    }
+}
+
 /*
  * If the user is unable to see the wps, because the display is deactivated,
  * we suppress updates until the wps is activated again (the lcd driver will
@@ -610,6 +760,7 @@ static void leave_for_list(void)
 {
     transition_begin(TRANSITION_BACK);
     transition_whole_screen();
+    sb_skin_hold();
     gwps_leave_wps(true);
 }
 
@@ -656,6 +807,7 @@ static long do_party_mode(long action)
             case ACTION_WPS_NEXT_ALBUM:
             case ACTION_WPS_PREV_ALBUM:
             case ACTION_WPS_STOP:
+            case ACTION_WPS_LONG_PLAY:
                 return ACTION_NONE;
                 break;
             default:
@@ -671,8 +823,14 @@ static bool show_album_covers(long *go_to)
 {
     int ret;
 
+    transition_begin(TRANSITION_FORWARD);
+    transition_whole_screen();
     gwps_leave_wps(false);
     ret = album_covers(NULL);
+    /* The carousel took the picture; this sets the way: on to an album's
+     * tracks, or back to here or the root */
+    transition_begin(ret == GO_TO_ALBUM_COVERS_TRACKS ? TRANSITION_FORWARD
+                                                      : TRANSITION_BACK);
     if (ret == GO_TO_ALBUM_COVERS_TRACKS || ret == GO_TO_ROOT)
         *go_to = ret;
     /* audio stopped in Album covers; return to WPS
@@ -753,6 +911,7 @@ long gui_wps_show(void)
 
     ab_reset_markers();
 
+    scrub.on = false;
     wps_state_init();
     while ( 1 )
     {
@@ -811,7 +970,14 @@ long gui_wps_show(void)
         if (button && !IS_SYSEVENT(button) )
             storage_spin();
 
-        button = skin_wait_for_action(WPS, CONTEXT_WPS|ALLOW_SOFTLOCK, HZ/5);
+        /* The bar's blurred cover, a band per pass with a short wait between,
+         * so that leaving finds it done. With the light off, a panel that
+         * reads unlit needs only the clock and position, once a second: each
+         * partial update redraws the spectrum and bars whether or not they
+         * changed. */
+        button = skin_wait_for_action(WPS, CONTEXT_WPS|ALLOW_SOFTLOCK,
+                                      sb_skin_prefilter() ? HZ/20 :
+                                      skin_screen_seen() ? HZ/5 : HZ);
 
         /* Exit if audio has stopped playing. This happens e.g. at end of
            playlist or if using the sleep timer. */
@@ -825,6 +991,25 @@ long gui_wps_show(void)
         button = do_party_mode(button); /* block select actions in party mode */
 
         button = action_wpsab_single(button); /* iPods/X5/M5 */
+
+        if (scrub.on)
+            button = scrub_action(button);
+
+#ifdef HAVE_IDLE_SLEEP
+        /* Held Play, acted on now and not slept on. Stop waits for the
+         * release instead, so a hold into the sleep does not stop. */
+        if (button == ACTION_WPS_LONG_PLAY)
+        {
+            if (HK_CTX_GET(0, global_settings.wps_long_press_play_action)
+                == HOTKEY_STOP)
+                button = ACTION_NONE;
+            else
+            {
+                idle_sleep_keep_press();
+                button = ACTION_WPS_STOP;
+            }
+        }
+#endif
 
         switch(button)
         {
@@ -882,10 +1067,22 @@ long gui_wps_show(void)
                 }
                 if (act == HOTKEY_OFF)
                     break;
+                if (act == HOTKEY_SCRUB)
+                {
+                    update = scrub_start();
+                    break;
+                }
                 /* Changes the theme in place, so the screen stays */
                 if (act == HOTKEY_THEME_TOGGLE)
                 {
                     theme_toggle_press();
+                    update = true;
+                    break;
+                }
+                /* So too a sound profile, which only changes the sound */
+                if (act == HOTKEY_NEXT_SOUND_PROFILE)
+                {
+                    sound_profile_next();
                     update = true;
                     break;
                 }
@@ -1157,6 +1354,109 @@ long gui_wps_show(void)
     return GO_TO_ROOT; /* unreachable - just to reduce compiler warnings */
 }
 
+#ifdef USB_ENABLE_AUDIO
+/* Now Playing while a computer plays through the sound card: the skin shows a
+ * stand-in track with playback's Line In picture as its art. Only the volume
+ * and the ways out work; the screen is left when the stream stops. */
+static struct mp3entry line_in_id3;
+
+bool wps_line_in_showing(void)
+{
+    return get_wps_state()->id3 == &line_in_id3;
+}
+
+long gui_wps_show_line_in(void)
+{
+    struct wps_state *state = get_wps_state();
+    bool restore = true;
+    bool art_drawn = false;
+    long ret = GO_TO_PREVIOUS;
+
+    wipe_mp3entry(&line_in_id3);
+    line_in_id3.title = str(LANG_USB_LINE_IN);
+    line_in_id3.artist = str(LANG_SIGNAL_PATH_COMPUTER);
+    line_in_id3.album = str(LANG_USB_DAC);
+    state->id3 = &line_in_id3;
+    state->nid3 = NULL;
+    state->paused = false;
+    state->ff_rewind_count = 0;
+    audio_show_line_in_art(true);
+
+    while (usb_audio_get_active() && usb_audio_get_playing())
+    {
+        if (restore)
+        {
+            restore = false;
+            add_event(LCD_EVENT_ACTIVATION, wps_lcd_activation_hook);
+            sb_skin_set_update_delay(0);
+            skin_request_full_update(WPS);
+            skin_restart_input_timer();
+            gwps_enter_wps(true);
+        }
+        else if (lcd_active())
+        {
+            /* The picture loads behind the screen's first frame */
+            if (!art_drawn && audio_line_in_art_loaded())
+            {
+                art_drawn = true;
+                skin_request_full_update(WPS);
+            }
+            FOR_NB_SCREENS(i)
+                skin_update(WPS, i, skin_do_full_update(WPS, i) ?
+                            SKIN_REFRESH_ALL : SKIN_REFRESH_NON_STATIC);
+        }
+
+        long button = skin_wait_for_action(WPS, CONTEXT_WPS|ALLOW_SOFTLOCK,
+                                           HZ/5);
+        switch (button)
+        {
+            case ACTION_WPS_VOLUP:
+            case ACTION_WPS_VOLDOWN:
+                adjust_volume(button == ACTION_WPS_VOLUP ? 1 : -1);
+                setvol();
+                talk_settle();
+                if (global_settings.talk_menu)
+                    talk_value_decimal(sound_val2phys(SOUND_VOLUME,
+                                                      global_status.volume),
+                                       UNIT_DB, sound_numdecimals(SOUND_VOLUME),
+                                       false);
+                break;
+
+            case ACTION_WPS_MENU:
+            case ACTION_WPS_BROWSE:
+                leave_for_list();
+                goto out;
+
+            case ACTION_REDRAW:
+                skin_request_full_update(WPS);
+                skin_request_full_update(CUSTOM_STATUSBAR);
+                break;
+
+            case ACTION_NONE:
+                break;
+
+            default:
+                if (default_event_handler(button) == SYS_USB_CONNECTED)
+                {
+                    gwps_leave_wps(true);
+                    ret = GO_TO_ROOT;
+                    goto out;
+                }
+                break;
+        }
+    }
+
+    /* The stream stopped */
+    transition_begin(TRANSITION_BACK);
+    transition_whole_screen();
+    gwps_leave_wps(true);
+out:
+    audio_show_line_in_art(false);
+    state->id3 = NULL;
+    return ret;
+}
+#endif /* USB_ENABLE_AUDIO */
+
 struct wps_state *get_wps_state(void)
 {
     return &wps_state;
@@ -1197,7 +1497,7 @@ static void track_info_callback(unsigned short id, void *param)
     skin_request_full_update(WPS);
 }
 
-static void wps_state_init(void)
+void wps_state_init(void)
 {
     struct wps_state *state = get_wps_state();
     state->paused = false;

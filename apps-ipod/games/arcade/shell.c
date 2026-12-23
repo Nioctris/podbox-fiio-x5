@@ -29,6 +29,9 @@
 #include "kernel.h"
 #include "usb.h"                /* usb_inserted */
 #include "lcd.h"
+#ifdef HAVE_LCD_SHADOW_GREY
+#include "lcd-shadow-grey.h"  /* lcd_lab_set_overdrive */
+#endif
 #include "font.h"
 #include "button.h"
 #include "backlight.h"
@@ -55,10 +58,16 @@
 #include "games/arcade/shell_suspend.h"
 #include "games/arcade/shell_store.h"
 #include "games/arcade/shell_font.h"
+#include "games/arcade/fit.h"
 #include "speech/talk.h"           /* talk_text, talk_shutup */
 #include "audio/voice_thread.h"    /* voice_is_playing */
 #include "pcm_mixer.h"
+#ifdef HAVE_CS42L55
+#include "audiohw.h"          /* audiohw_idle_powerup */
+#endif
+#ifdef HAVE_HARDWARE_CLICK
 #include "piezo.h"
+#endif
 #include "audio.h"            /* audio_status, audio_current_track */
 #include "metadata.h"         /* struct mp3entry */
 #include "string-extra.h"     /* strmemccpy */
@@ -70,6 +79,7 @@
 #include "audio/spectrum_meter.h"
 #include "database/path_key.h"
 #include "database/sound_index.h"
+#include "input/pad.h"
 
 /* The engine's memory: the app buffer, no more than the smaller player's. */
 #define ARENA_MAX (512 * 1024)
@@ -82,10 +92,24 @@
  * work on the disk or the library can cost far more time than its units.
  * A dialog's frames don't count, since they wait on the owner. */
 #define STALL (10 * HZ)
+/* A walk over the library is timed apart: STALL runs from its last step,
+ * and a call's walks all stop it this long after the call began */
+#define WALK_STALL (60 * HZ)
 
 /* Untouched this long, the game pauses: the pause menu hands the
  * backlight, the CPU and idle power-off back to their settings. */
 #define IDLE_PAUSE (5 * 60 * HZ)
+
+/* The most frames a second the screen is drawn; the game still ticks at its
+ * own rate. The 4G's panel takes longer than a tick to change, so moving
+ * things smear at a full rate and stay sharp held this long. */
+#ifdef HAVE_LCD_SHADOW_GREY
+#ifndef PANEL_FPS
+#define PANEL_FPS 12
+#endif
+#else
+#define PANEL_FPS 50
+#endif
 
 
 /* ---- the cart file and the save file ------------------------------------- */
@@ -209,17 +233,22 @@ static void sound_fill(void);
 
 static struct vm *sound_vm;     /* while a cart runs and may sound */
 static long call_began;         /* the current tick of a call or dialog frame */
+static long walk_stepped;       /* the tick of a library walk's last step */
 
 void shell_walk_yield(void)
 {
-    call_began = current_tick;
+    if (sound_vm && TIME_AFTER(current_tick, call_began + WALK_STALL))
+        arcade_set_ceiling(sound_vm, 0);
+    walk_stepped = current_tick;
     yield();
 }
 
 static void host_yield(void *ctx)
 {
     (void)ctx;
-    if (sound_vm && TIME_AFTER(current_tick, call_began + STALL))
+    long from = TIME_AFTER(walk_stepped, call_began) ? walk_stepped
+                                                     : call_began;
+    if (sound_vm && TIME_AFTER(current_tick, from + STALL))
         arcade_set_ceiling(sound_vm, 0);
     sound_fill();
 #ifdef HAVE_LCD_UPDATE_ASYNC
@@ -263,7 +292,11 @@ static const struct arcade_speak speak_host = {
 static void host_click(void *ctx, int beep)
 {
     (void)ctx;
+#ifdef HAVE_HARDWARE_CLICK
     piezo_button_beep(beep, false);
+#else
+    (void)beep;
+#endif
 }
 
 static void host_date(void *ctx, int32_t out[7])
@@ -491,8 +524,8 @@ static const struct arcade_beat beat_host = {
 static void beat_stamp(struct vm *vm, long b)
 {
     int i = b == BUTTON_LEFT ? 0 : b == BUTTON_RIGHT ? 1 :
-            b == BUTTON_MENU && arcade_menu_is_game(vm) ? 2 :
-            b == BUTTON_PLAY ? 3 : b == BUTTON_SELECT ? 4 : -1;
+            b == PAD_BACK && arcade_menu_is_game(vm) ? 2 :
+            b == PAD_PLAY ? 3 : b == PAD_OK ? 4 : -1;
     if (i >= 0 && beat_press[i] < 0)
         beat_press[i] = (int32_t)music_clock_now();
 }
@@ -661,6 +694,12 @@ static void sound_fill(void)
         mixer_channel_set_amplitude(PCM_MIXER_CHAN_BEEP, MIX_AMP_UNITY);
         mixer_channel_play_data(PCM_MIXER_CHAN_BEEP, &sound_cbs, sound_quiet,
                                 sizeof(sound_quiet));
+#ifdef HAVE_CS42L55
+        /* pcmbuf_play_stop() leaves the codec powered down; it leaves
+         * PDN_CODEC only with MCLK running, so after the channel starts */
+        if (mixer_channel_status(PCM_MIXER_CHAN_PLAYBACK) == CHANNEL_STOPPED)
+            audiohw_idle_powerup();
+#endif
         sound_on = true;
     } else if (!sounding && sound_on && sound_head == sound_tail)
         sound_stop();
@@ -710,6 +749,30 @@ static void present_rows(const struct arcade_screen *s, int r0, int r1)
         arcade_present_pair(s, lut2, (uint16_t *)FBADDR(0, PANEL_Y(y)),
                             stride, y);
 }
+#else
+/* Panel rows to a game row: two where the screen is twice the game's 160
+ * wide, else one, as on the iPod 4G's 160x128 and the photo's 220x176,
+ * centred both ways; the photo's fills its width instead with Fill Screen
+ * (fit.h) */
+#define PRESENT_SCALE (LCD_WIDTH >= 2 * 160 ? 2 : 1)
+#define PRESENT_X0    ((LCD_WIDTH - 160 * PRESENT_SCALE) / 2)
+#define PRESENT_Y0    ((LCD_HEIGHT - 120 * PRESENT_SCALE) / 2)
+
+#if PRESENT_SCALE == 1
+static void present_rows(const struct arcade_screen *s, void *fb, int stride,
+                         int r0, int r1)
+{
+    int w = MIN(s->width, LCD_WIDTH);
+
+    for (int y = r0; y <= r1; y++) {
+        const uint8_t *src = s->px + y * s->width;
+        uint16_t *d = (uint16_t *)fb + (PRESENT_Y0 + y) * stride
+                      + PRESENT_X0;
+
+        for (int x = 0; x < w; x++)
+            d[x] = (uint16_t)lut2[src[x]];
+    }
+}
 #elif defined(CPU_ARM)
 void present_row_arm(const uint8_t *src, uint32_t *d0, uint32_t *d1,
                      const uint32_t lut2[256], int n);
@@ -731,6 +794,7 @@ static void present_rows(const struct arcade_screen *s, int r0, int r1)
                         (int)(FBADDR(0, 1) - FBADDR(0, 0)), r0, r1);
 }
 #endif
+#endif /* PANEL_FIVE_HALVES */
 
 /* An achievement just earned: a banner across the top of the game for a
  * while, in the dialogs' style, laid over each frame as it is presented
@@ -798,8 +862,15 @@ static void present(struct vm *vm, bool all)
 
     if (s->palette_changed || all) {
         arcade_present_lut(s, lut2, pack);
+#if ARCADE_FIT
+        fit_palette(lut2);
+#endif
         all = true;
     }
+#if ARCADE_FIT
+    fit_on = arcade_fill(vm);
+    fit_begin();
+#endif
     int r0 = all ? 0 : s->dirty_lo, r1 = all ? s->height - 1 : s->dirty_hi;
     int under = banner_due(vm);
     if (under) {
@@ -845,7 +916,12 @@ static void present(struct vm *vm, bool all)
             present_rows(s, y, y);
         pair = y / 2;
 #else
-        present_rows(s, y, y);
+#if ARCADE_FIT
+        if (fit_on)
+            fit_rows(s->px, s->width, FBADDR(0, 0), stride, y, y);
+        else
+#endif
+        present_rows(s, FBADDR(0, 0), stride, y, y);
 #endif
         last = y;
     }
@@ -871,8 +947,19 @@ static void present(struct vm *vm, bool all)
 #ifdef HAVE_LCD_UPDATE_ASYNC
         lcd_update_start(first * 2, (last - first + 1) * 2);
 #else
+#ifdef PANEL_FIVE_HALVES
         lcd_update_rect(0, PANEL_Y(first), LCD_WIDTH,
                         PANEL_LEN(last - first + 1));
+#else
+#if ARCADE_FIT
+        if (fit_on)
+            lcd_update_rect(0, fit_top(first), LCD_WIDTH,
+                            fit_end(last) - fit_top(first));
+        else
+#endif
+        lcd_update_rect(0, PRESENT_Y0 + first * PRESENT_SCALE, LCD_WIDTH,
+                        (last - first + 1) * PRESENT_SCALE);
+#endif
 #endif
     }
     if (banner_ach >= 0)
@@ -937,7 +1024,7 @@ static long menu_since;
 /* True once MENU has been held for a second: the pause menu. */
 static bool menu_held_long(int status)
 {
-    if (!(status & BUTTON_MENU))
+    if (!(status & PAD_BACK))
         return false;
     if (!menu_down) {
         menu_down = true;
@@ -955,9 +1042,9 @@ static unsigned buttons(struct vm *vm, int status)
     unsigned held = 0;
     if (status & BUTTON_LEFT)   held |= ARCADE_PREV;
     if (status & BUTTON_RIGHT)  held |= ARCADE_NEXT;
-    if (status & BUTTON_PLAY)   held |= ARCADE_PLAY;
-    if (status & BUTTON_SELECT) held |= ARCADE_SELECT;
-    if (menu_down && !(status & BUTTON_MENU)) {
+    if (status & PAD_PLAY)   held |= ARCADE_PLAY;
+    if (status & PAD_OK) held |= ARCADE_SELECT;
+    if (menu_down && !(status & PAD_BACK)) {
         if (!menu_paused && arcade_menu_is_game(vm))
             held |= ARCADE_MENU;
         else if (!menu_paused)
@@ -1009,16 +1096,27 @@ static void hold_backlight(bool hold)
 /* The screen handed to the game, and handed back: each once, whichever
  * way the game ends, because the boost and the theme are counted. */
 static bool screen_held;
+#ifdef HAVE_LCD_SHADOW_GREY
+/* The 4G panel overdriven while a game has the screen, PANEL_OVERDRIVE ms;
+ * what it was outside, as the LCD lab left it, comes back after */
+#define PANEL_OVERDRIVE 20
+static int overdrive_outside;
+#endif
 
 static void take_screen(struct viewport *vp)
 {
     if (screen_held)
         return;
     screen_held = true;
+#ifdef HAVE_LCD_SHADOW_GREY
+    overdrive_outside = lcd_lab_set_overdrive(PANEL_OVERDRIVE * HZ / 1000);
+#endif
     if (banner_ach >= 0)
         banner_until += current_tick - banner_away;
     viewportmanager_theme_enable(SCREEN_MAIN, false, vp);
     lcd_set_backdrop(NULL);
+    /* black around a game smaller than the screen, whatever the theme's */
+    lcd_set_background(LCD_BLACK);
     lcd_clear_display();
     lcd_update();
     wheel_events(false);
@@ -1034,6 +1132,9 @@ static void give_screen(void)
     sound_stop();
     present_wait();
     screen_held = false;
+#ifdef HAVE_LCD_SHADOW_GREY
+    lcd_lab_set_overdrive(overdrive_outside);
+#endif
     banner_away = current_tick;
     cpu_boost(false);
     hold_backlight(false);
@@ -1121,9 +1222,9 @@ static int host_frame(void *ctx, unsigned *held, int *wheel)
     unsigned h = 0;
     if (status & BUTTON_LEFT)   h |= ARCADE_PREV;
     if (status & BUTTON_RIGHT)  h |= ARCADE_NEXT;
-    if (status & BUTTON_PLAY)   h |= ARCADE_PLAY;
-    if (status & BUTTON_SELECT) h |= ARCADE_SELECT;
-    if (status & BUTTON_MENU)   h |= ARCADE_MENU;
+    if (status & PAD_PLAY)   h |= ARCADE_PLAY;
+    if (status & PAD_OK) h |= ARCADE_SELECT;
+    if (status & PAD_BACK)   h |= ARCADE_MENU;
     *held = h;
     *wheel = wheel_clicks(pos);
     if (status || pos >= 0 || *wheel) {
@@ -1134,7 +1235,9 @@ static int host_frame(void *ctx, unsigned *held, int *wheel)
 }
 
 /* A system event: saved first, since USB or a shutdown may follow; the
- * game redrawn after, over any splash the event showed. */
+ * game redrawn after, over any splash the event showed. USB ends the game,
+ * so the screen is handed back first: the USB screen then has the
+ * backlight's own timeouts and no boost. */
 static int event(struct vm *vm, long button)
 {
     sound_stop();
@@ -1142,6 +1245,8 @@ static int event(struct vm *vm, long button)
     save_write(vm);
     shell_options_keep(vm);
     shell_scores_write(vm, false);
+    if (button == SYS_USB_CONNECTED)
+        give_screen();
     /* the screen an event shows reads the wheel: the USB screen's wheel
      * is the volume while the player is a sound card */
     if (screen_held)
@@ -1157,7 +1262,8 @@ static int event(struct vm *vm, long button)
 
 /* The saves first, as event() writes them; the game to resume only where
  * none of the cart's code is running -- between ticks, in the pause menu or
- * the hold pause -- since inside a call the arena is mid-step */
+ * the hold pause -- since inside a call the arena is mid-step. Then the
+ * owner's playlist put back, before the shutdown saves the playlist. */
 void shell_power_off(void)
 {
     struct vm *vm = sound_vm;
@@ -1168,17 +1274,19 @@ void shell_power_off(void)
     shell_scores_write(vm, false);
     if (arcade_between_calls(vm))
         shell_suspend_write(vm);
+    shell_tracks_end();
 }
 
 /* The pause menu's rows: Resume, the cart's own (menuitem), Settings,
  * High Scores when it has boards, Help when it has any, Now Playing,
- * Restart, Quit; Settings holds the cart's options and Game Sound. A row
+ * Restart, Quit; Settings holds the cart's options, Game Sound and, on a
+ * screen between one and two times the game's width, Fill Screen. A row
  * that opens a list is a menu row, an option a setting, the rest plain. */
-enum { ROW_RESUME, ROW_ITEM, ROW_SETTINGS, ROW_OPTION, ROW_SOUND,
+enum { ROW_RESUME, ROW_ITEM, ROW_SETTINGS, ROW_OPTION, ROW_SOUND, ROW_FILL,
        ROW_SCORES, ROW_HELP, ROW_MUSIC, ROW_RESTART, ROW_QUIT };
 static char item_label[5][32];
 static int item_index[5];
-static int row_kind[1 + 5 + ARCADE_OPTIONS + 5], row_item[ARRAYLEN(row_kind)];
+static int row_kind[1 + 5 + ARCADE_OPTIONS + 6], row_item[ARRAYLEN(row_kind)];
 static int row_count;
 
 static const char *menu_row(int row, void *data, char *buf, size_t len)
@@ -1190,6 +1298,7 @@ static const char *menu_row(int row, void *data, char *buf, size_t len)
     case ROW_SETTINGS: return str(LANG_SETTINGS);
     case ROW_OPTION:  return shell_option_title(data, row_item[row]);
     case ROW_SOUND:   return str(LANG_ARCADE_GAME_SOUND);
+    case ROW_FILL:    return str(LANG_ARCADE_FILL_SCREEN);
     case ROW_SCORES:  return str(LANG_HIGH_SCORES);
     case ROW_HELP:    return str(LANG_GAME_HELP);
     case ROW_MUSIC:   return str(LANG_NOW_PLAYING);
@@ -1200,7 +1309,7 @@ static const char *menu_row(int row, void *data, char *buf, size_t len)
 
 static enum list_row_kind menu_kind(int row, void *data)
 {
-    if (row_kind[row] == ROW_SOUND)
+    if (row_kind[row] == ROW_SOUND || row_kind[row] == ROW_FILL)
         return LIST_ROW_TOGGLE;
     if (row_kind[row] == ROW_SETTINGS || row_kind[row] == ROW_SCORES ||
         row_kind[row] == ROW_HELP || row_kind[row] == ROW_MUSIC)
@@ -1215,6 +1324,8 @@ static const char *menu_value(int row, void *data, char *buf, size_t len)
      * for those words */
     if (row_kind[row] == ROW_SOUND)
         return str(arcade_muted(data) ? LANG_SET_BOOL_NO : LANG_SET_BOOL_YES);
+    if (row_kind[row] == ROW_FILL)
+        return str(arcade_fill(data) ? LANG_SET_BOOL_YES : LANG_SET_BOOL_NO);
     return row_kind[row] == ROW_OPTION
         ? shell_option_value(data, row_item[row], buf, len) : NULL;
 }
@@ -1270,8 +1381,8 @@ static bool music_menu(void)
     }
 }
 
-/* Settings: the cart's options, then Game Sound, in the pause menu's
- * rows, which it builds again when this closes. Open until backed out of;
+/* Settings: the cart's options, then Game Sound and Fill Screen, in the
+ * pause menu's rows, which it builds again when this closes. Open until backed out of;
  * true for out to the root (MENU or USB). */
 static bool settings_menu(struct vm *vm)
 {
@@ -1282,6 +1393,9 @@ static bool settings_menu(struct vm *vm)
         for (int i = 0; i < arcade_options(vm)->count; i++)
             add_row(ROW_OPTION, i);
         add_row(ROW_SOUND, 0);
+#if ARCADE_FIT
+        add_row(ROW_FILL, 0);
+#endif
         simplelist_info_init(&info, str(LANG_SETTINGS), row_count, vm);
         info.get_name = menu_row;
         info.get_kind = menu_kind;
@@ -1295,6 +1409,12 @@ static bool settings_menu(struct vm *vm)
         selection = info.selection;
         if (row_kind[selection] == ROW_SOUND)
             shell_mute_toggle(vm);
+#if ARCADE_FIT
+        else if (row_kind[selection] == ROW_FILL) {
+            shell_fill_toggle(vm);
+            fit_on = arcade_fill(vm);
+        }
+#endif
         else if (shell_option_edit(vm, row_item[selection]))
             return true;
     }
@@ -1549,11 +1669,17 @@ static int run(const char *path, void *mem, size_t size)
     last_wheel = -1;
     menu_down = menu_paused = menu_tapped = false;
     beat_start();
+    if (resumed)
+        beat_listen(NULL, arcade_listening(vm));
     shell_tracks_start();
     sound_path[0] = '\0';         /* the track's record is read afresh */
     int status = PLAYING;
     bool suspend = false;           /* left by the pause menu's Quit */
     call_began = current_tick;
+#ifdef HAVE_LCD_SHADOW_GREY
+    if (!resumed)
+        arcade_set_greys(vm, 4);
+#endif
     if (!resumed && !arcade_start(vm))
         status = FAILED;
     present(vm, true);
@@ -1676,7 +1802,8 @@ static int run(const char *path, void *mem, size_t size)
         arcade_input(vm, held, wheel_clicks(pos), pos);
         beat_tick(vm);
         call_began = current_tick;
-        if (!arcade_tick(vm, 1)) {
+        bool draw = frame % ((rate + PANEL_FPS - 1) / PANEL_FPS) == 0;
+        if (!arcade_tick(vm, draw)) {
             status = FAILED;
             break;
         }
@@ -1694,7 +1821,8 @@ static int run(const char *path, void *mem, size_t size)
                 break;
             }
         }
-        present(vm, false);
+        if (draw)
+            present(vm, false);
         int rank, board = arcade_score_shown(vm, &rank);
         if (board >= 0) {
             status = show_scores(vm, &vp, board, rank);

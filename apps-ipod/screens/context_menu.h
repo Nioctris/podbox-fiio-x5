@@ -76,6 +76,9 @@ enum hotkey_action {
     HOTKEY_ADD_TO_PLAYLIST,
     HOTKEY_THEME_TOGGLE,
     HOTKEY_NOTES,
+    HOTKEY_SPOKEN_SPEED,
+    HOTKEY_SCRUB,       /* wps.c's own: the wheel moves the play position */
+    HOTKEY_NEXT_SOUND_PROFILE,
     /* Append here, never insert: these values are packed HK_CTX_BITS at a
        time into the saved hotkey integers, so renumbering one repoints every
        hotkey the user has already configured. */
@@ -130,13 +133,13 @@ enum context_menu_kind {
 /* Whether the row labelled 'lang_id' is hidden from 'kind's menu */
 bool context_menu_row_hidden(int kind, int lang_id);
 
-/* For the screen that turns rows back on: a kind's name, and the labels of
- * the rows it can hide, in order -- row i is bit i of
- * global_settings.context_hidden[kind]. */
+/* For the screen that turns rows back on: a kind's name, and its layout,
+ * the rows it can hide */
+struct menu_layout;
 int context_menu_kind_label(int kind);
-int context_menu_kind_rows(int kind, const short **rows);
+const struct menu_layout *context_menu_kind_layout(int kind);
 
-/* config.cfg handlers for global_settings.context_hidden[] */
+/* config.cfg handlers for global_settings.context_layout[] */
 void context_hidden_load_from_cfg(void *setting, char *value);
 char *context_hidden_write_to_cfg(void *setting, char *buf, int buf_len);
 bool context_hidden_is_changed(void *setting, void *defaultval);
@@ -164,8 +167,9 @@ int context_menu_notes_result(int go_to);
 /* Go to Artist under Split Album Artists: makes *seek, an album-artist seek,
  * the handle of the artist to browse -- asking which, for a joint string --
  * so the artist's joint albums come too. Leaves the seek as it is with the
- * setting off. False if the list was left without a choice. */
-bool context_menu_pick_artist(long *seek);
+ * setting off. False if the list was left without a choice, and then
+ * *to_root says it was left for the root menu, by MENU or a USB connect. */
+bool context_menu_pick_artist(long *seek, bool *to_root);
 
 /* Returns ONPLAY_START_PLAY when a row started playback. 'in_order' leaves
  * out the shuffled rows, for something heard in order, such as a book. */

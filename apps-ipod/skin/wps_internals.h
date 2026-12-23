@@ -134,6 +134,13 @@ struct progressbar {
     bool nofill;
     bool noborder;
     bool nobar;
+    /* %pb(..., track): the track's progress even on the FM screen, where a
+     * bare %pb is the tuner's needle */
+    bool track;
+    /* %LB(..., thumb): a scroll bar's thumb, as long as the share of the
+     * list on screen and placed at its first row, rather than a bar filled
+     * to the selected row */
+    bool thumb;
     /* peak meter bars: fall back at the peak release rate and mark the
      * held peak */
     bool hold;
@@ -144,6 +151,16 @@ struct progressbar {
 
     OFFSETTYPE(struct gui_img *) backdrop;
     const struct settings_list *setting;
+};
+
+/* %tP: where the radio's station marks go, and the %xl image to draw them
+ * with, or none for a line */
+struct station_marks {
+    int16_t x;
+    int16_t y;
+    int16_t width;
+    int16_t height;
+    OFFSETTYPE(char *) label;
 };
 
 struct draw_rectangle {
@@ -214,10 +231,30 @@ struct skin_viewport {
      * viewport overlaps it, or a line in it scrolls -- so they are drawn
      * every pass, never held (skin_render_viewport()) */
     bool no_hold;
+    /* A %VB viewport holds something a hashed run would step twice, so it
+     * always redraws; else vb_key is the hash of what it last drew into the
+     * backdrop buffer, 0 for none (skin_render.c, the backdrop layer kept) */
+    bool vb_unkeepable;
+    uint32_t vb_key;
+    /* %Vk: the stack's region and alignment, stack_height 0 for none; the y
+     * the skin wrote, which orders the members; whether this is the first,
+     * which lays the stack out; and whether that moved it this pass */
+    int16_t stack_top, stack_height, stack_decl_y;
+    char stack_align;
+    bool stack_first;
+    bool stack_moved;
     struct gradient_config start_gradient;
     unsigned int dc_orig_fg; /* original parsed fg for dynamic colors */
     unsigned int dc_orig_bg; /* original parsed bg for dynamic colors */
 };
+
+static inline bool skin_vp_same_stack(const struct skin_viewport *a,
+                                      const struct skin_viewport *b)
+{
+    return a->stack_height && a->stack_height == b->stack_height
+           && a->stack_top == b->stack_top
+           && a->stack_align == b->stack_align;
+}
 struct viewport_colour {
     unsigned colour;
     bool is_default; /* true if parsed from `-` (theme default) */
@@ -248,7 +285,8 @@ struct playlistviewer {
  * the cover shows through, which is what lets one buffered art serve several
  * cut-outs without a second slot. w == 0 means no window.
  *
- * reflect, when not 0, draws the art's bottom rows upside down from the top of
+ * reflect, when not 0, is the older way to draw a reflection, which %Cl's
+ * own `reflect` supersedes: the art's bottom rows upside down from the top of
  * the viewport instead, starting at that percentage of opacity and fading to
  * nothing at the viewport's foot. It never has a window. */
 struct skin_albumart_draw {
@@ -304,8 +342,8 @@ struct skin_albumart {
      * `filtered_gen` is which run of art it belongs to. A handle id on its
      * own is not enough of an answer: buflib hands the same id back for the
      * next track's art often enough, and the render is then skipped and the
-     * previous cover drawn. skin_albumart_gen() counts track changes, and a
-     * buffer stamped with an older count is stale whatever its handle says. */
+     * previous cover drawn. skin_albumart_gen() stamps each handle's opens,
+     * and a buffer stamped with another is stale whatever its handle says. */
     int filter_handle;
     int filtered_art;
     unsigned filtered_gen;
@@ -324,6 +362,25 @@ struct skin_albumart {
      * whatever size it turns out to be. See draw/round_rect.h. */
     uint8_t radius;
     OFFSETTYPE(unsigned char *) mask;
+
+    /* The chain's `reflect`: the cover's bottom rows drawn upside down under
+     * it, reflect_height per cent of the cover tall, reflect_strength per
+     * cent opaque at the top. `height` above is the cover's share of the box,
+     * so the art is fitted and buffered at that; box_height is the whole box
+     * the cover and reflection are aligned in together. 0 for none. */
+    uint8_t reflect_height;
+    uint8_t reflect_strength;
+    int16_t box_height;
+
+    /* The chain's `angle`: the cover turned about its upright axis by that
+     * many degrees, 0 for flat (draw/tilt.h). The turned picture and its
+     * reflection are drawn once per art into tilt_handle, a buflib block
+     * allocated at skin load like filter_handle, and blended from there on
+     * each draw; tilted_art and tilted_gen say which art it holds. */
+    int8_t angle;
+    int tilt_handle;
+    int tilted_art;
+    unsigned tilted_gen;
 };
 
 /* The art hanging off one node of wps_data->albumart. `buf` is the buffer the
@@ -494,6 +551,7 @@ struct wps_data
     OFFSETTYPE(int16_t *) font_ids;
     int16_t font_count;
     int16_t backdrop_id;
+    int16_t max_depth;
     bool use_extra_framebuffer;
     /* Owed: redraw the viewports holding a busy indicator in full. */
     bool busy_redraw;
@@ -547,6 +605,9 @@ const char *get_token_value(struct gui_wps *gwps,
                            struct wps_token *token, int offset,
                            char *buf, int buf_size,
                            int *intval);
+/* On for the length of one %Vp pass: each row's track is looked up once,
+ * however many tags its line reads. */
+void skin_tokens_offset_memo(bool on);
 
 /* Get the id3 fields from the cuesheet */
 /* whole-playlist progress backing %pX (number and bar forms) */

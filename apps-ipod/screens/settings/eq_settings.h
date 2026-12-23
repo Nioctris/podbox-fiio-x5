@@ -28,8 +28,20 @@
 extern struct eq_band_setting eq_defaults[EQ_NUM_BANDS];
 
 /* Sends every EQ setting to the DSP, first setting precut from the curve
- * when Auto Headroom is on. */
+ * when Auto Headroom is on. With Headphone Correction, a fit playing now
+ * plays on until the new one lands. */
 void eq_apply(void);
+/* eq_apply() for a list that plays as it scrolls: what is chosen plays at
+ * once, its kept fit or else exactly; while its fit is made, a second
+ * later, the half that changed plays alone (eq_correction.c). */
+void eq_audition(void);
+/* The exact set, no fit. */
+void eq_play_exact(void);
+/* The owner's bands silent or back, a correction playing on: the EQ
+ * editor's compare. Leaves the exact set playing; eq_apply() fits again. */
+void eq_owner_mute(bool mute);
+/* Sends one band to the DSP; flat if it does not fit either output rate. */
+void eq_apply_band(int band);
 /* The DSP's output rate, which the filters are designed at. */
 unsigned int eq_dsp_frequency(void);
 /* Asks for a name and saves the bands to EQS_DIR, leaving the path written
@@ -47,6 +59,9 @@ const char* eq_precut_format(char* buffer, size_t buffer_size, int value,
 
 /* callbacks for settings_list.c */
 void eq_enabled_option_callback(bool enabled);
+void eq_correction_overflow_set(int choice);
+void eq_crossfeed_set(int type);
+void eq_crossfeed_angle_set(int angle);
 
 /* Applies the curve on leaving the item. Any menu carrying an EQ setting needs
    this, including the copy of Enable EQ on the basic settings page. */

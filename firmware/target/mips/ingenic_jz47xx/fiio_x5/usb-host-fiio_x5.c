@@ -1271,9 +1271,15 @@ void fiiox5_host_audio_note(void)
     fiiox5_host_note("sound now: %s, %lu Hz (reads %lu), %d cB (%d by the DAC), %u packets, "
                      "%u lost, %u errors, feedback %u ok %u bad %08lx",
                      a->state, (unsigned long)a->rate_set,
-                     (unsigned long)a->rate_read, a->gain_cb, a->dac_cb, st.frames,
+                     (unsigned long)a->rate_read, a->gain_cb,
+                     a->dac_volume ? a->dac_cb : 0, st.frames,
                      st.underruns, st.errors, st.fb_ok, st.fb_bad,
                      (unsigned long)st.fb_raw);
+}
+
+/* audio_update() looks at it itself */
+void usb_host_volume_changed(void)
+{
 }
 
 static void audio_stop(void)

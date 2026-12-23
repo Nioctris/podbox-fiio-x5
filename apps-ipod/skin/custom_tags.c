@@ -1,8 +1,8 @@
 /***************************************************************************
  * This build's extra skin tags, kept out of lib/skin_parser/tag_table.c so
- * that file can track RockBox unchanged. find_tag() falls back to
- * find_custom_tag() (weak-linked there) when a tag isn't in the upstream
- * table.
+ * that file can track RockBox unchanged. find_tag() asks find_custom_tag()
+ * (weak-linked there) first, and the upstream table only when this one has
+ * no match.
  * GNU General Public License (version 2+)
  *
  * Registry of this fork's non-upstream skin tags, kept separate so the
@@ -34,6 +34,25 @@ static const struct tag_info custom_tags[] =
      * audiobook. Names stop at three letters (MAX_TAG_LENGTH). */
     TAG(SKIN_TOKEN_BOOK_TIME_LEFT,     "prb", "",    SKIN_REFRESH_DYNAMIC),
     TAG(SKIN_TOKEN_BOOK_HEARD_PERCENT, "pbp", "",    SKIN_REFRESH_DYNAMIC),
+    /* True while Scrub has the wheel moving the play position, for a theme
+     * to draw its scrubber; the progress tags already show the target. */
+    TAG(SKIN_TOKEN_SCRUBBING,          "ms", "",     SKIN_REFRESH_DYNAMIC),
+    /* The button that works each side of the quickscreen, for a player whose
+     * sides are not the click wheel's edges: 0 none, 1 Back, 2 Menu, 3
+     * Previous, 4 Next */
+    TAG(SKIN_TOKEN_QS_BUTTON_TOP,      "Qkt", "",    SKIN_REFRESH_DYNAMIC),
+    TAG(SKIN_TOKEN_QS_BUTTON_LEFT,     "Qkl", "",    SKIN_REFRESH_DYNAMIC),
+    TAG(SKIN_TOKEN_QS_BUTTON_RIGHT,    "Qkr", "",    SKIN_REFRESH_DYNAMIC),
+    TAG(SKIN_TOKEN_QS_BUTTON_BOTTOM,   "Qkb", "",    SKIN_REFRESH_DYNAMIC),
+    /* Bluetooth's state, numbered as BlackIsBlack's port numbers it so its
+     * themes still work, with searching added after: 0 off, 1 on, 2
+     * connected, 3 streaming, 4 searching. 0 on a player without it. */
+    TAG(SKIN_TOKEN_BLUETOOTH_STATUS,   "Bt", "",     SKIN_REFRESH_DYNAMIC),
+    /* %tP(x, y, width, height[, image]): a mark at each radio station's
+     * frequency across the box, on the FM screen only. A drawing tag like
+     * %Sb, so DYNAMIC: it draws again each time the %pb under it does. */
+    TAG(SKIN_TOKEN_STATION_MARKS,      "tP", "[IP][IP][ip][ip]|s",
+        SKIN_REFRESH_DYNAMIC),
     /* The wrap argument is lowercase 's' for the same reason as the filter
      * chain after it: upstream's 'S' would make the arguments past it
      * reachable only by also writing wrap or nowrap.
@@ -72,10 +91,10 @@ static const struct tag_info custom_tags[] =
     TAG(SKIN_TOKEN_ALBUMART_LOAD, "Cl", "[iP][iP][iP][iP]|sssis", 0|NOBREAK),
 
     /* Shadows upstream's %Cd (""): the same token, now able to name which %Cl
-     * it draws, to reveal only a window of it, or to draw its reflection.
-     * Bare, it draws the nearest %Cl above it whole, which is what every
-     * existing theme means by it. The window's four are lowercase so each
-     * accepts '-', which is how a reflection reaches past them. */
+     * it draws, to reveal only a window of it, or to draw its reflection the
+     * older way. Bare, it draws the nearest %Cl above it whole, which is what
+     * every existing theme means by it. The window's four are lowercase so
+     * each accepts '-', which is how a reflection reaches past them. */
     TAG(SKIN_TOKEN_ALBUMART_DISPLAY, "Cd", "|s[ip][ip][ip][ip]si",
         SKIN_REFRESH_STATIC),
 
@@ -118,11 +137,14 @@ static const struct tag_info custom_tags[] =
 
     /* What the row's list says of it, beyond the text and icon upstream's %LT
      * and %LI give: its kind (enum list_row_kind -- values never change), its
-     * number among the list's tracks, a setting row's value and where a number
-     * sits in its range, and whether it is playing. The arguments are %LT's:
-     * an offset to another row, and "nowrap". */
+     * number among the list's tracks and its disc on a list of several, a
+     * track row's length, a setting row's value and where a number sits in
+     * its range, and whether it is playing. The arguments are %LT's: an
+     * offset to another row, and "nowrap". */
     TAG(SKIN_TOKEN_LIST_ITEM_KIND,     "Lk", "|IS",        SKIN_REFRESH_DYNAMIC),
     TAG(SKIN_TOKEN_LIST_ITEM_POSITION, "Lp", "|IS",        SKIN_REFRESH_DYNAMIC),
+    TAG(SKIN_TOKEN_LIST_ITEM_DISC,     "Ls", "|IS",        SKIN_REFRESH_DYNAMIC),
+    TAG(SKIN_TOKEN_LIST_ITEM_LENGTH,   "Lz", "|IS",        SKIN_REFRESH_DYNAMIC),
     TAG(SKIN_TOKEN_LIST_ITEM_VALUE,    "Lv", "|IS",        SKIN_REFRESH_DYNAMIC),
     TAG(SKIN_TOKEN_LIST_ITEM_RANGE,    "Lr", "|IS",        SKIN_REFRESH_DYNAMIC),
     TAG(SKIN_TOKEN_LIST_ITEM_PLAYING,  "LP", "|IS",        SKIN_REFRESH_DYNAMIC),
@@ -140,8 +162,8 @@ static const struct tag_info custom_tags[] =
 
     /* The list's header, from the browser's state as %LD is: bare, the kind
      * of header ("album") or empty; with a field word, that field (name,
-     * artist, year, tracks, length, discs); with "art", the cover drawn in
-     * the middle of the viewport, and a corner radius after it. */
+     * artist, year, tracks, length, discs, genre); with "art", the cover
+     * drawn in the middle of the viewport, and a corner radius after it. */
     TAG(SKIN_TOKEN_LIST_HEADER,        "LH", "|SI",        SKIN_REFRESH_DYNAMIC),
 
     /* %wt(text[,align]): draw text word-wrapped and aligned to fill the current
@@ -170,6 +192,16 @@ static const struct tag_info custom_tags[] =
      * wholesale, so a shadow written as one would have to be re-stated after
      * every colour or gradient change. */
     TAG(SKIN_TOKEN_VIEWPORT_TEXTSHADOW, "Vt", "s|iiii",
+        SKIN_REFRESH_STATIC | NOBREAK),
+
+    /* %Vk(top,height[,align]), on a viewport's own line: the viewport joins
+     * the stack of every other naming the same region. Members keep their
+     * order by declared y, and those declared at one y share a row. Each pass
+     * a row is as tall as its tallest member on show -- 0 when none is -- and
+     * the rows are packed and aligned t, c (the default) or b in the region.
+     * A member that moves is cleared where it stood, which can take pixels
+     * from a viewport outside the stack drawn earlier in the pass. */
+    TAG(SKIN_TOKEN_VIEWPORT_STACK,     "Vk", "ii|s",
         SKIN_REFRESH_STATIC | NOBREAK),
 
     TAG(SKIN_TOKEN_UNKNOWN,            "",   "",      0)   /* terminator */

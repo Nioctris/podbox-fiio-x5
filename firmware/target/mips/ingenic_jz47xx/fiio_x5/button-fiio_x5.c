@@ -188,8 +188,3 @@ void fiiox5_recovery_tick(void)
         fiiox5_return_to_hwstub();
 }
 #endif
-
-bool button_hold(void)
-{
-    return false;
-}

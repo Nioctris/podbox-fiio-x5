@@ -51,6 +51,9 @@ enum usb_log_type
     USB_LOG_XFER_FAIL,   /* a transfer the controller would not start:
                           * a = endpoint, b = error, c, d = registers */
     USB_LOG_ISO_ERROR,   /* a = endpoint, c = status, d = length */
+    USB_LOG_ISO_FLUSH,   /* a packet the host left untaken, dropped for the
+                          * next: a = endpoint, b = frame, c = how many so
+                          * far on that endpoint */
     USB_LOG_ISO_PARITY,  /* a high-speed isochronous IN endpoint's microframe
                           * parity: a = endpoint, b = 1 odd; c = 0 switched
                           * away from it, or 1 the host took a packet on it;
@@ -60,6 +63,11 @@ enum usb_log_type
     USB_LOG_AUDIO,       /* a = USB_LOG_AUDIO_*, c, d as named there */
     USB_LOG_STREAM,      /* a = frames dropped, b = errored packets,
                           * c = packets, d = shortest | longest << 16 */
+    USB_LOG_STREAM_TIMING, /* over the same packets: a = fewest buffers
+                          * queued as playback took one, 255 if it took
+                          * none, b = most, c = longest gap between packets
+                          * in microseconds, d = packets queued twice to
+                          * keep the queue from running dry */
     USB_LOG_FEEDBACK,    /* c = value as sent, d = bytes */
     USB_LOG_SYNC,        /* a = timed out, c = microseconds waited */
     /* The player as a USB host */
@@ -167,6 +175,7 @@ enum usb_log_type
                           * its switch saved, d = its first caller */
     USB_LOG_OUTPUT,      /* Pause on Unplug: a = USB_LOG_OUTPUT_*, b = the
                           * output, 0 the jack, 1 a DAC, 2 an accessory,
+                          * 3 Bluetooth,
                           * c = 1 if it paused or resumed, d = the setting |
                           * audio_status() << 8; for a serial reset, b = the
                           * line said it departed, c = lingoes, d = the
@@ -212,6 +221,8 @@ static inline void usb_log_iap_error_args(int unused, ...)
 #define USB_LOG_AUDIO_UNDERFLOW   5
 #define USB_LOG_AUDIO_OVERFLOW    6
 #define USB_LOG_AUDIO_THREAD_START 7 /* playback started on the USB thread */
+#define USB_LOG_AUDIO_WAIT_LOCAL  8 /* stream start waits for local playback
+                                     * to stop */
 
 /* The last sixteen commands are written as a pair of HISTORY entries each
  * when the host ends the configuration with the cable in */
@@ -281,9 +292,10 @@ static inline void usb_log_iap_error_args(int unused, ...)
                                     * the car asked for */
 #define USB_LOG_IAP2_COVER      11 /* c = AA_SOURCE_* << 24 | bytes, d = ms
                                     * to find it, and encode a cache one */
-#define USB_LOG_IAP2_RECONNECT  13 /* a car, while the sound card is on: the
-                                    * player leaves the bus and comes back
-                                    * without it */
+#define USB_LOG_IAP2_RECONNECT  13 /* the player leaves the bus and comes
+                                    * back: b = 0 a car, while the sound card
+                                    * is on, without it; b = 1 a car setting
+                                    * changed, with it */
 #define USB_LOG_IAP2_AUDIO_START 15 /* c = the mixer's rate, d = the stream's */
 #define USB_LOG_IAP2_AUDIO_TAKEN 16 /* b = ms counted, c = bytes the stream
                                      * took from playback, d = in chunks */
@@ -293,6 +305,8 @@ static inline void usb_log_iap_error_args(int unused, ...)
 #define USB_LOG_IAP2_AUDIO_USB   18 /* c = times the USB queue ran empty,
                                      * d = packets that failed, b = of
                                      * those, buffer errors */
+#define USB_LOG_IAP2_GAP         19 /* c = the car's packets lost, d = the
+                                     * sequence taken after them */
 
 #define USB_LOG_IAP_ART_REPORTED 0 /* told the accessory whether it has art */
 #define USB_LOG_IAP_ART_SENT     1 /* the accessory asked, and it is sent */

@@ -43,11 +43,15 @@ SECTIONS
 {
     . = DRAMORIG;
 
-    .text :
+    .startup :
     {
         loadaddress = .;
         _loadaddress = .;
-        *(.init.text);
+        *(.startup.text);
+    } > DRAM
+
+    .text :
+    {
         *(.text*);
 #ifndef HAVE_INIT_ATTR
         *(.init*);
@@ -162,3 +166,8 @@ SECTIONS
         *(.rel.dyn);
     }
 }
+
+#if defined(HAVE_NOCROSSREFS_TO) && defined(HAVE_INIT_ATTR)
+/* Prevent accidental references to the .init section from other sections */
+NOCROSSREFS_TO(.init .text .iram);
+#endif

@@ -38,10 +38,13 @@
 #include "draw/viewport.h"
 #include "draw/color.h"
 #include "skin/skin_albumart_color.h"
+#include "draw/grey_art.h"      /* grey_exact */
 #include "games/arcade/arcade.h"
 #include "games/arcade/core_font.h"
 #include "games/arcade/panel.h"
 #include "games/arcade/shell_table.h"
+#include "input/pad.h"
+#include "games/arcade/fit.h"
 
 /* ---- drawing ------------------------------------------------------------- */
 
@@ -73,6 +76,12 @@ static void colours(void)
     c_accent = color_fit_contrast(c_accent, c_bg, ACCENT_CONTRAST);
     c_dim = mix(c_fg, c_bg, 3);
     c_faint = mix(c_fg, c_bg, 5);
+    /* flat greys on a grey panel, each off the ground's, so none is dithered */
+    c_bg = grey_exact(c_bg);
+    c_fg = grey_exact_apart(c_fg, c_bg);
+    c_accent = grey_exact_apart(c_accent, c_bg);
+    c_dim = grey_exact_apart(c_dim, c_bg);
+    c_faint = grey_exact_apart(c_faint, c_bg);
 }
 
 static void box(int x, int y, int w, int h, unsigned c)
@@ -226,7 +235,29 @@ static void played_page(const struct pages *p, int page, bool clearable)
     }
 }
 
-static void draw_page(const struct pages *p, int page, int rank, bool clearable)
+/* The drawn page to the panel: on a screen wider than the game's, where the
+ * game would be */
+static void show(void)
+{
+#if ARCADE_FIT
+    fit_page(c_bg);
+#endif
+    lcd_update();
+}
+
+/* Clear's question over the page */
+static void clear_question(void)
+{
+    box(8, 44, 144, 32, c_accent);
+    box(9, 45, 142, 30, c_bg);
+    text(str(LANG_CLEAR_HIGH_SCORES), 14, 50, 146, c_fg);
+    text("SELECT: YES   LEFT: NO", 14, 64, 146, c_dim);
+}
+
+/* The page, with Clear's question over it when asking: drawn whole each
+ * time, since show() moves it */
+static void draw_page(const struct pages *p, int page, int rank, bool clearable,
+                      bool asking)
 {
     wipe();
     if (page < p->boards)
@@ -235,7 +266,9 @@ static void draw_page(const struct pages *p, int page, int rank, bool clearable)
         ach_page(p, page, (page - p->boards) * ACH_PER_PAGE);
     else
         played_page(p, page, clearable);
-    lcd_update();
+    if (asking)
+        clear_question();
+    show();
 }
 
 /* Which button the last ACTION_STD_OK came from: Right and the remote's
@@ -250,20 +283,15 @@ static bool ok_was(unsigned buttons)
 
 #if BUTTON_REMOTE != 0
 #define RIGHTS (BUTTON_RIGHT | BUTTON_RC_RIGHT)
-#define SELECTS (BUTTON_SELECT | BUTTON_RC_SELECT)
+#define SELECTS (PAD_OK | BUTTON_RC_SELECT)
 #else
 #define RIGHTS BUTTON_RIGHT
-#define SELECTS BUTTON_SELECT
+#define SELECTS PAD_OK
 #endif
 
-/* Clear's question over the page: true for yes */
+/* The answer to Clear's question, on the screen: true for yes */
 static bool ask_clear(void)
 {
-    box(8, 44, 144, 32, c_accent);
-    box(9, 45, 142, 30, c_bg);
-    text(str(LANG_CLEAR_HIGH_SCORES), 14, 50, 146, c_fg);
-    text("SELECT: YES   LEFT: NO", 14, 64, 146, c_dim);
-    lcd_update();
     for (;;) {
         int a = get_action(CONTEXT_LIST, TIMEOUT_BLOCK);
         if (a == ACTION_STD_OK && ok_was(SELECTS))
@@ -293,7 +321,7 @@ bool shell_table(struct arcade_scores *s, int board, int rank,
     for (;;) {
         bool clearable = clear && s->count > 0;
         int a;
-        draw_page(&p, page, page == rank_on ? rank : 0, clearable);
+        draw_page(&p, page, page == rank_on ? rank : 0, clearable, false);
         a = get_action(CONTEXT_LIST, TIMEOUT_BLOCK);
         if (a == ACTION_STD_NEXT || a == ACTION_STD_NEXTREPEAT) {
             if (page < p.total - 1)
@@ -310,9 +338,10 @@ bool shell_table(struct arcade_scores *s, int board, int rank,
             if (ok_was(RIGHTS)) {
                 if (page < p.total - 1)
                     page++;
-            } else if (ok_was(SELECTS) && clearable && page == p.total - 1
-                       && ask_clear()) {
-                clear(s, ctx);
+            } else if (ok_was(SELECTS) && clearable && page == p.total - 1) {
+                draw_page(&p, page, 0, clearable, true);
+                if (ask_clear())
+                    clear(s, ctx);
             }
         } else if (default_event_handler(a) == SYS_USB_CONNECTED) {
             to_root = true;
@@ -344,7 +373,7 @@ static void list_page(const char *title, const char *(*name)(int row),
             box(2, y - 2, 156, ROW_H, c_accent);
         text(name(top + k), 4, y, W - 4, on ? c_bg : c_fg);
     }
-    lcd_update();
+    show();
 }
 
 bool shell_table_list(const char *title, const char *(*name)(int row),

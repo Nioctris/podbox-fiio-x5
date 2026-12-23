@@ -26,10 +26,11 @@
 #include "playlist/playlist.h"
 #include "screens/playback/wps.h"   /* pause_action, unpause_action */
 #include "backlight.h"
+#include "usb.h"
 #include "usb_log.h"
 #include "output_pause.h"
 
-enum paused_by { BY_NONE, BY_JACK, BY_DAC, BY_ACCESSORY };
+enum paused_by { BY_NONE, BY_JACK, BY_DAC, BY_ACCESSORY, BY_BLUETOOTH };
 
 static enum paused_by paused_by;
 static int paused_index;
@@ -76,9 +77,23 @@ static void note(int what, enum paused_by by, bool acted)
             global_settings.unplug_mode | audio_status() << 8);
 }
 
+/* A car that starts playback itself is left to: it presses play on finding
+ * the player paused, which would pause it again had it resumed here */
+static bool drives_playback(enum paused_by by)
+{
+#ifdef USB_ENABLE_IAP
+    return by == BY_ACCESSORY && usb_iap_drives_playback();
+#else
+    (void)by;
+    return false;
+#endif
+}
+
 static void output_event(unsigned short id, void *data)
 {
-    enum paused_by by = (intptr_t)data == OUTPUT_DAC ? BY_DAC : BY_ACCESSORY;
+    enum paused_by by = (intptr_t)data == OUTPUT_DAC ? BY_DAC
+                      : (intptr_t)data == OUTPUT_BLUETOOTH ? BY_BLUETOOTH
+                      : BY_ACCESSORY;
     bool acted = false;
 
     if (id == SYS_EVENT_OUTPUT_GONE)
@@ -93,7 +108,8 @@ static void output_event(unsigned short id, void *data)
     }
     else
     {
-        if (global_settings.unplug_mode > 1 && still_ours(by))
+        if (global_settings.unplug_mode > 1 && still_ours(by) &&
+            !drives_playback(by))
         {
             queue_broadcast(SYS_OUTPUT_RESUME, by);
             acted = true;

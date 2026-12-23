@@ -41,6 +41,7 @@
 #include "system/debug_log.h"
 #include "settings/settings.h"
 #include "settings/settings_list.h"
+#include "settings/menu_layout.h"
 #include "draw/screen_access.h"
 #include "draw/viewport.h"
 #include "draw/icon.h"
@@ -139,6 +140,7 @@ bool sb_set_title_text(const char *title, enum themable_icons icon,
 
 int sb_get_backdrop(enum screen_type screen) { (void)screen; return -1; }
 void sb_skin_has_title(enum screen_type screen) { (void)screen; }
+bool sb_skin_owe(void) { return false; }
 void sb_skin_uses_header(enum screen_type screen) { (void)screen; }
 void sb_skin_uses_mark(enum screen_type screen) { (void)screen; }
 void sb_skin_uses_rows(enum screen_type screen) { (void)screen; }
@@ -308,6 +310,8 @@ void backlight_set_fade_out(int value) { (void)value; }
 void backlight_set_on_button_hold(int index) { (void)index; }
 void backlight_set_timeout(int value) { (void)value; }
 void backlight_set_timeout_plugged(int value) { (void)value; }
+void codec_supply_set(bool full) { (void)full; }
+void cs42l55_set_hp_supply_full(bool full) { (void)full; }
 
 bool context_hidden_is_changed(void *setting, void *defaultval)
 {
@@ -349,12 +353,36 @@ void dsp_set_crossfeed_cross_params(long lf_gain, long hf_gain, long cutoff)
 void dsp_set_crossfeed_direct_gain(int gain) { (void)gain; }
 void dsp_set_crossfeed_type(int type) { (void)type; }
 void dsp_set_eq_precut(int precut) { (void)precut; }
+void dsp_set_eq_light_rounding(bool light) { (void)light; }
+void dsp_valve_set_preset(int preset) { (void)preset; }
+void dsp_valve_set_sag(int sag) { (void)sag; }
+void valve_set_drive(int mode) { (void)mode; }
+void hearing_correction_set(int strength) { (void)strength; }
+void hearing_afr_set(int value) { (void)value; }
+void hearing_channels_set(int value) { (void)value; }
+void hearing_pbe_set(int value) { (void)value; }
+void hearing_surround_set(int value) { (void)value; }
+void hearing_valve_set(int value) { (void)value; }
+void dsp_room_set_preset(int preset) { (void)preset; }
+void dsp_room_set_level(int percent) { (void)percent; }
+void dsp_room_set_reflections(int choice) { (void)choice; }
+void dsp_room_set_tail(bool on) { (void)on; }
+void wm8758_set_vmid_normal(bool normal) { (void)normal; }
 void dsp_surround_enable(int var) { (void)var; }
 void dsp_surround_mix(int var) { (void)var; }
 void dsp_surround_set_balance(int delay_ms) { (void)delay_ms; }
 void dsp_surround_set_cutoff(int frq_l, int frq_h) { (void)frq_l; (void)frq_h; }
 void dsp_surround_side_only(bool var) { (void)var; }
+void dsp_vinyl_enable(bool on) { (void)on; }
+void dsp_vinyl_set_noise(int level) { (void)level; }
+void dsp_vinyl_set_wow(bool on) { (void)on; }
+void loudness_enable(bool on) { (void)on; }
+void loudness_set_reference(int reference) { (void)reference; }
+void output_sound_choice_set(int choice) { (void)choice; }
 void eq_enabled_option_callback(bool enabled) { (void)enabled; }
+void eq_correction_overflow_set(int choice) { (void)choice; }
+void eq_crossfeed_set(int type) { (void)type; }
+void eq_crossfeed_angle_set(int angle) { (void)angle; }
 
 const char *eq_precut_format(char *buffer, size_t buffer_size, int value,
                              const char *unit)
@@ -365,15 +393,46 @@ const char *eq_precut_format(char *buffer, size_t buffer_size, int value,
 
 void iap_bitrate_set(int ratenum) { (void)ratenum; }
 void iap_enable(bool enable) { (void)enable; }
+void iap_identity_set(int choice) { (void)choice; }
 #ifdef USB_ENABLE_IAP
 void iap_on_repeat_state(int state) { (void)state; }
 void iap_on_shuffle_state(bool state) { (void)state; }
 #endif
+/* The menu layouts' CUSTOM_SETTING handlers, which only settings.c calls.
+ * LAYOUT_CFG_DECLARE keeps each stub's signature that of the real one. */
+#define CHECKWPS_LAYOUT_STUBS(prefix)                                       \
+    LAYOUT_CFG_DECLARE(prefix);                                             \
+    void prefix##_load_from_cfg(void *setting, char *value)                 \
+    { (void)setting; (void)value; }                                         \
+    char *prefix##_write_to_cfg(void *setting, char *buf, int buf_len)      \
+    { (void)setting; (void)buf_len; return buf; }                           \
+    bool prefix##_is_changed(void *setting, void *defaultval)               \
+    { (void)setting; (void)defaultval; return false; }                      \
+    void prefix##_set_default(void *setting, void *defaultval)              \
+    { (void)setting; (void)defaultval; }
+
+CHECKWPS_LAYOUT_STUBS(music_layout)
+CHECKWPS_LAYOUT_STUBS(audiobooks_layout)
+CHECKWPS_LAYOUT_STUBS(podcasts_layout)
+CHECKWPS_LAYOUT_STUBS(books_layout)
+CHECKWPS_LAYOUT_STUBS(playlists_layout)
+CHECKWPS_LAYOUT_STUBS(journeys_layout)
+CHECKWPS_LAYOUT_STUBS(moods_layout)
+CHECKWPS_LAYOUT_STUBS(system_layout)
+
 void lcd_bidir_scroll(int threshold) { (void)threshold; }
 void lcd_scroll_delay(int ms) { (void)ms; }
 void lcd_scroll_speed(int speed) { (void)speed; }
 void lcd_scroll_step(int pixels) { (void)pixels; }
+#ifdef HAVE_LCD_CONTRAST
+void lcd_set_contrast(int val) { (void)val; }   /* the 4G's Contrast */
+#endif
 void lcd_set_sleep_after_backlight_off(int seconds) { (void)seconds; }
+#ifdef HAVE_LCD_COLOUR_MODE
+void screen_colour_apply(void) { }
+/* Night Warmth's formatter, which only the menu calls */
+int lcd_colour_night_kelvin(int warmth) { (void)warmth; return 0; }
+#endif
 void lineout_set(bool on) { (void)on; }
 void notes_chose_dim(int value) { (void)value; }
 void notes_chose_heads(int value) { (void)value; }
@@ -382,6 +441,7 @@ void notes_chose_page(int value) { (void)value; }
 void notes_chose_quote(int value) { (void)value; }
 void notes_chose_text(int value) { (void)value; }
 void spoken_speed_set(int pct) { (void)pct; }
+int  volume_limit_default(void) { return 0; }
 #ifdef HAVE_COMPOSITE_VIDEO_OUT
 void tv_out_size_set(int size) { (void)size; }
 #ifdef HAVE_VIDEOOUT_STANDARD
@@ -406,6 +466,9 @@ int playlist_sort(struct playlist_info *playlist, bool start_current)
 {
     (void)playlist; (void)start_current; return 0;
 }
+
+/* Shuffle's callback: no station plays */
+int stations_playing(void) { return -1; }
 
 void reload_directory(void) { }
 void replaygain_update(void) { }
@@ -437,6 +500,7 @@ void set_albumart_mode(int setting) { (void)setting; }
 void set_battery_capacity(int capacity) { (void)capacity; }
 void set_keypress_restarts_sleep_timer(bool enable) { (void)enable; }
 void set_poweroff_timeout(int timeout) { (void)timeout; }
+void idle_sleep_set_poweroff(int choice) { (void)choice; }
 int  sound_max(int setting) { (void)setting; return 0; }
 void sound_set_channels(int value) { (void)value; }
 void tag_trim_init(void) { }

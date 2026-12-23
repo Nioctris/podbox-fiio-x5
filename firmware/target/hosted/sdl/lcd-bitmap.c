@@ -25,6 +25,10 @@
 #include "lcd-sdl.h"
 #include "screendump.h"
 #include "lcd-slide.h"
+#ifdef HAVE_LCD_SHADOW_GREY
+#include "lcd-shadow-grey.h"
+#endif
+#include "lcd-colour.h"
 
 SDL_Surface* lcd_surface;
 
@@ -103,7 +107,9 @@ static unsigned long get_lcd_pixel(int x, int y)
     return colorindex[(bits | (bits >> 7)) & 3];
 #endif
 #elif LCD_DEPTH == 16
-#if LCD_PIXELFORMAT == RGB565SWAPPED
+#if defined(HAVE_LCD_SHADOW_GREY)
+    return lcd_shadow_grey_sim_pixel(*FBADDR(x, y), x, y);
+#elif LCD_PIXELFORMAT == RGB565SWAPPED
     unsigned bits = *FBADDR(x, y);
     return (bits >> 8) | (bits << 8);
 #else
@@ -122,6 +128,26 @@ static bool sim_lcd_flipped = false;
 void lcd_set_flip(bool yesno)
 {
     sim_lcd_flipped = yesno;
+}
+#endif
+
+#ifdef HAVE_LCD_COLOUR_MODE
+void sim_lcd_colour_rect(int x, int y, int width, int height)
+{
+    unsigned int colour = lcd_colour;
+    int x_end = MIN(x + width, LCD_WIDTH), y_end = MIN(y + height, LCD_HEIGHT);
+
+    if (!colour)
+        return;
+    SDL_LockSurface(lcd_surface);
+    for (int row = MAX(y, 0); row < y_end; row++)
+    {
+        fb_data *p = (fb_data *)((char *)lcd_surface->pixels +
+                                 row * lcd_surface->pitch);
+        for (int col = MAX(x, 0); col < x_end; col++)
+            p[col] = lcd_colour_pixel(p[col], colour);
+    }
+    SDL_UnlockSurface(lcd_surface);
 }
 #endif
 
@@ -160,6 +186,9 @@ void lcd_update_rect(int x_start, int y_start, int width, int height)
 
     sdl_update_rect(lcd_surface, x_start, y_start, width, height,
                     LCD_WIDTH, LCD_HEIGHT, get_lcd_pixel);
+#ifdef HAVE_LCD_COLOUR_MODE
+    sim_lcd_colour_rect(x_start, y_start, width, height);
+#endif
     sdl_gui_update(lcd_surface, x_start, y_start, width,
                    height + LCD_SPLIT_LINES, SIM_LCD_WIDTH, SIM_LCD_HEIGHT,
                    background ? UI_LCD_POSX : 0, background? UI_LCD_POSY : 0);
@@ -185,7 +214,10 @@ void sim_backlight(int value)
 #endif
     }
 #else /* LCD_DEPTH > 8 */
-#if defined(HAVE_TRANSFLECTIVE_LCD) && defined(HAVE_LCD_SLEEP)
+#if defined(HAVE_LCD_SHADOW_GREY)
+    /* A reflective panel: the backlight does not darken its whites. */
+    (void)value;
+#elif defined(HAVE_TRANSFLECTIVE_LCD) && defined(HAVE_LCD_SLEEP)
     if (!lcd_active())
         SDL_SetSurfaceAlphaMod(lcd_surface, 0);
     else

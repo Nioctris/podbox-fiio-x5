@@ -45,6 +45,41 @@ folder that is not in this tree either, so an entry in it can only ever be
 checked against the screen -- which is exactly where a wrong icon looks
 plausible.
 
+`12-spun-badges.fnt` is the same thirteen at half size, for the iPod 4G's
+screen: each 2x2 block is ink where at least half covered.
+
+## `33-` and `20-signal-path.fnt`
+
+The node icons on the Signal Path screen: Material Symbols, square, 4bpp,
+from `0x21` with no gaps, in the order of `enum icon` in
+`screens/system/signal_path.c`. `.build/fonts/mksigpath.py <png-folder>`
+builds both from Google's PNG downloads (Fill 1, weight 400, grade 0).
+The screen reads at most 13 KB of a file: a new icon may need more.
+
+The 33 is the 48 dp downloads scaled down, odd so that it centres in a
+circle centred on a pixel; an even size sits half a pixel off. The 20 is the
+iPod 4G's, from the 20 dp downloads at optical size 20, pixel for pixel, each
+pixel full ink or none: any blend would be a grey between two of the panel's
+four, which it dithers. A 4G set scaled down from the larger icons is mush.
+Being even, the 4G's icons sit in circles centred between pixels.
+
+The screen reads the file itself rather than through `font_load()`, which
+allocates and so rebuffers a playing track; that is why the glyphs must stay
+square and contiguous.
+
+## `33-` and `20-system-info.fnt`
+
+The card icons on the System Info screen, made the same way as Signal
+Path's: `.build/fonts/mksysinfo.py <png-folder>`, in the order of `enum icon`
+in `screens/system/system_info.c`. The battery's two downloads are told
+apart by a suffix after the size: `_in` is the charging one.
+
+## `33-` and `20-bg-tasks.fnt`
+
+The card icons on the Background Tasks screen, made the same way:
+`.build/fonts/mkbgtasks.py <png-folder>`, in the order of `enum icon` in
+`screens/system/bg_task_info.c`.
+
 ## Licences
 
 Both faces are drawn from someone else's work, so the full licence text of
@@ -52,7 +87,8 @@ each sits beside them here and `bundle-theme.sh` puts it on the player with
 the fonts. Scrim carries the same two texts, but a theme is not a dependency:
 these have to stand on their own.
 
-- Material Design Icons (`24-spun-badges`)
+- Material Design Icons (`NN-spun-badges`, `NN-signal-path`, `NN-system-info`,
+  `NN-bg-tasks`)
   - Created by Google (https://fonts.google.com/icons)
   - Apache License Version 2.0 — `LICENSE-Material-Design-Icons.txt`
 - Noto Serif (`NN-noto-serif-figures`, `NN-noto-serif`)

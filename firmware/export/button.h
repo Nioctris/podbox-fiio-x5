@@ -40,6 +40,9 @@ int button_read_device(void);
 
 #ifdef HAS_BUTTON_HOLD
 bool button_hold(void);
+#else
+/* No hold switch: nothing locks the keys */
+static inline bool button_hold(void) { return false; }
 #endif
 #ifdef HAS_REMOTE_BUTTON_HOLD
 bool remote_button_hold(void);
@@ -66,6 +69,7 @@ void button_queue_init(void);
 void button_queue_post(long id, intptr_t data);
 void button_queue_post_remove_head(long id, intptr_t data);
 bool button_queue_try_post(long button, int data);
+bool button_queue_post_press(long button, intptr_t data);
 int button_queue_count(void);
 bool button_queue_empty(void);
 bool button_queue_full(void);
@@ -94,6 +98,10 @@ int button_wheel_clicks(void);
 
 #ifdef HAVE_WHEEL_ACCELERATION
 int button_apply_acceleration(const unsigned int data);
+#else
+/* One step for each step the wheel posts */
+static inline int button_apply_acceleration(const unsigned int data)
+    { (void)data; return 1; }
 #endif
 
 #define BUTTON_NONE         0x00000000
@@ -114,6 +122,8 @@ int button_apply_acceleration(const unsigned int data);
 #define BUTTON_MULTIMEDIA_FFWD      (BUTTON_MULTIMEDIA|0x20)
 #define BUTTON_MULTIMEDIA_VOLUME_UP   (BUTTON_MULTIMEDIA|0x40)
 #define BUTTON_MULTIMEDIA_VOLUME_DOWN (BUTTON_MULTIMEDIA|0x80)
+#define BUTTON_MULTIMEDIA_PLAY      (BUTTON_MULTIMEDIA|0x100) /* resume if paused */
+#define BUTTON_MULTIMEDIA_PAUSE     (BUTTON_MULTIMEDIA|0x200) /* pause if playing */
 
 #define BUTTON_MULTIMEDIA_ALL       (BUTTON_MULTIMEDIA_PLAYPAUSE| \
                                      BUTTON_MULTIMEDIA_STOP| \
@@ -122,7 +132,9 @@ int button_apply_acceleration(const unsigned int data);
                                      BUTTON_MULTIMEDIA_REW | \
                                      BUTTON_MULTIMEDIA_FFWD| \
                                      BUTTON_MULTIMEDIA_VOLUME_UP| \
-                                     BUTTON_MULTIMEDIA_VOLUME_DOWN)
+                                     BUTTON_MULTIMEDIA_VOLUME_DOWN| \
+                                     BUTTON_MULTIMEDIA_PLAY| \
+                                     BUTTON_MULTIMEDIA_PAUSE)
 
 #ifdef HAVE_MIKEY_REMOTE
 /* The inline earphone remote's centre button. On, two clicks report

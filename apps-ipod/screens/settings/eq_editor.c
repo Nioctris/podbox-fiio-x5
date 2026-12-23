@@ -8,12 +8,15 @@
  *
  * Everything drawn comes from the theme: its colours, with the list
  * selection colour as the accent, the UI font and its bold, and for labels a
- * smaller size of the UI font's family if a skin has loaded one. Every height
+ * smaller size of the UI font's family if a skin has loaded one, else the
+ * theme's small font. Every height
  * is derived from those fonts; a font too large to leave the curve room
  * sends the user to the band list instead.
  *
  * Every change goes to the DSP as it is made, and the curve is recomputed
- * for the one band that changed (eq_curve.c).
+ * for the one band that changed (eq_curve.c). With Headphone Correction on,
+ * the curve is the two together, the correction alone is a thin line under
+ * it, and comparing silences only the owner's bands.
  *
  * Parts, in order:
  *   - built-in presets and the presets list
@@ -44,6 +47,7 @@
 #include "system/shutdown.h"
 #include "draw/viewport.h"
 #include "draw/color.h"
+#include "draw/grey_art.h"
 #include "skin/skin_albumart_color.h"
 #include "widgets/list.h"
 #include "widgets/splash.h"
@@ -52,6 +56,7 @@
 #include "eq_settings.h"
 #include "eq_curve.h"
 #include "eq_editor.h"
+#include "eq_correction.h"
 
 /** built-in presets and the presets list **/
 
@@ -126,7 +131,7 @@ static void apply_builtin(int i)
     memcpy(global_settings.eq_band_settings, builtin_presets[i].bands,
            sizeof builtin_presets[i].bands);
     global_settings.eq_enabled = true;
-    eq_apply();
+    eq_audition();
 }
 
 /* The built-in preset the bands are set to exactly, or -1. */
@@ -166,7 +171,8 @@ static void read_preset_files(void)
         int i;
 
         if ((info.attribute & ATTR_DIRECTORY) || len < 5 || len - 4 >= PRESET_NAME_MAX
-            || strcasecmp(entry->d_name + len - 4, ".cfg"))
+            || strcasecmp(entry->d_name + len - 4, ".cfg")
+            || (entry->d_name[0] == '.' && entry->d_name[1] == '_'))
             continue;
         strmemccpy(name, entry->d_name, len - 3);
         for (i = preset_file_count; i > 0
@@ -212,7 +218,7 @@ static void restore_saved(void)
     memcpy(global_settings.eq_band_settings, saved.bands, sizeof saved.bands);
     global_settings.eq_precut = saved.precut;
     global_settings.eq_enabled = saved.enabled;
-    eq_apply();
+    eq_audition();
 }
 
 static int preset_action(int action, struct gui_synclist *lists)
@@ -286,13 +292,25 @@ int eq_presets_screen(void)
 
 enum field { FIELD_FREQ, FIELD_GAIN, FIELD_Q, FIELD_TYPE, FIELD_COUNT };
 
-#define CURVE_X     10
+/* Spacing in pixels of a 320x240 screen, scaled to this one */
+#define VGAP(n)     ((n) * LCD_HEIGHT / 240)
+#define HGAP(n)     ((n) * LCD_WIDTH / 320)
+#define DOT(n)      MAX(1, HGAP(n))         /* a band marker's radius */
+
+#define CURVE_X     HGAP(10)
 #define CURVE_W     (LCD_WIDTH - 2 * CURVE_X)
-#define CURVE_MIN_H 72
+#define CURVE_MIN_H VGAP(72)
 
 static struct eq_curve curve;
 static int col_total[CURVE_W];  /* the curve per pixel, hundredths of a dB */
 static int col_band[CURVE_W];   /* the selected band's own response */
+static int col_corr[CURVE_W];   /* Headphone Correction's */
+
+/* Headphone Correction: its filters as the DSP plays them, and its name */
+static struct eq_curve corr_curve;
+static struct eq_band_setting corr_bands[EQ_CORRECTION_MAX];
+static int corr_n;
+static char corr_name[64];
 
 static struct
 {
@@ -310,18 +328,33 @@ static struct
 
 static void load_colours(void)
 {
-    ed.fg = dynamic_colors_resolve(global_settings.fg_color);
-    ed.bg = dynamic_colors_resolve(global_settings.bg_color);
-    ed.accent = dynamic_colors_resolve(global_settings.lss_color);
-    if (color_contrast(ed.accent, ed.bg) < 300)
-        ed.accent = ed.fg;
-    ed.dim = color_blend(ed.fg, ed.bg, 100);
+    struct screen_palette p;
+
+    dynamic_colors_screen(&p);
+    ed.fg = p.fg;
+    ed.bg = p.bg;
+    ed.accent = p.accent;
+    ed.dim = p.dim;
     ed.grid = color_blend(ed.bg, ed.fg, 28);
     ed.zero = color_blend(ed.bg, ed.fg, 90);
     ed.shade = color_blend(ed.bg, ed.accent, 70);
     ed.column = color_blend(ed.bg, ed.accent, 40);
     ed.warn = LCD_RGBPACK(255, 90, 74);
     ed.warn_shade = color_blend(ed.bg, ed.warn, 110);
+#ifdef HAVE_LCD_SHADOW_GREY
+    /* Flat greys, each off the ground's, or every fill and label is dithered:
+     * text and the curve at full contrast, the rest a step from the ground */
+    ed.bg = grey_exact(ed.bg);
+    ed.fg = grey_exact_apart(ed.fg, ed.bg);
+    ed.accent = ed.fg;
+    ed.warn = ed.fg;
+    ed.dim = grey_exact_apart(ed.dim, ed.bg);
+    ed.grid = grey_exact_apart(ed.grid, ed.bg);
+    ed.zero = ed.dim;
+    ed.shade = ed.grid;
+    ed.column = ed.grid;
+    ed.warn_shade = ed.dim;
+#endif
 }
 
 /* A smaller size of the UI font's family, already loaded by a skin: fonts are
@@ -352,17 +385,38 @@ static bool load_layout(void)
     ed.font_bold = font_get_ui_bold();
     ed.font_small = find_label_font(font_get(ed.font_ui)->height);
     if (ed.font_small < 0)
-        ed.font_small = ed.font_ui;
+        ed.font_small = font_get_ui_small();
     ed.ui_h = font_get(ed.font_ui)->height;
     ed.small_h = font_get(ed.font_small)->height;
-    ed.row = ed.ui_h + 6;
-    ed.srow = ed.small_h + 5;
+    ed.row = ed.ui_h + VGAP(6);
+    ed.srow = ed.small_h + VGAP(5);
 
     /* Enhanced is the tighter of the two layouts. */
-    int top = 4 + ed.row;
-    int fields = LCD_HEIGHT - 6 - ed.srow - ed.row;
-    int axis = fields - 8 - ed.srow;
-    return axis - top - 8 >= CURVE_MIN_H;
+    int top = VGAP(4) + ed.row;
+    int fields = LCD_HEIGHT - VGAP(6) - ed.srow - ed.row;
+    int axis = fields - VGAP(8) - ed.srow;
+    return axis - top - VGAP(8) >= CURVE_MIN_H;
+}
+
+/* The highest the owner's bands and the correction reach together: what
+ * Auto Headroom makes room for and the clipping readout warns of */
+static int combined_peak(void)
+{
+    static struct eq_band_setting all[EQ_DSP_SLOTS];
+    int peak = -32767;
+
+    if (corr_n == 0)
+        return eq_curve_peak_of(&curve, global_settings.eq_band_settings);
+    for (int i = 0; i < EQ_CURVE_POINTS; i++)
+    {
+        int t = eq_curve_total(&curve, i) + eq_curve_total(&corr_curve, i);
+        if (t > peak)
+            peak = t;
+    }
+    memcpy(all, global_settings.eq_band_settings,
+           sizeof global_settings.eq_band_settings);
+    memcpy(&all[EQ_NUM_BANDS], corr_bands, corr_n * sizeof corr_bands[0]);
+    return eq_curve_peak_at_bands(all, EQ_NUM_BANDS + corr_n, curve.fs, peak);
 }
 
 static void rebuild_curve(void)
@@ -370,7 +424,13 @@ static void rebuild_curve(void)
     eq_curve_init(&curve, eq_dsp_frequency());
     for (int b = 0; b < EQ_NUM_BANDS; b++)
         eq_curve_set_band(&curve, b, &global_settings.eq_band_settings[b]);
-    ed.peak = eq_curve_peak_of(&curve, global_settings.eq_band_settings);
+    eq_curve_init(&corr_curve, curve.fs);
+    corr_n = eq_correction_bands(corr_bands);
+    for (int b = 0; b < corr_n; b++)
+        eq_curve_set_band(&corr_curve, b, &corr_bands[b]);
+    if (!eq_correction_name(corr_name, sizeof corr_name))
+        corr_name[0] = '\0';
+    ed.peak = combined_peak();
 }
 
 /** drawing **/
@@ -465,8 +525,11 @@ static void fill_columns(void)
         int j = i + 1 < EQ_CURVE_POINTS ? i + 1 : i;
         int t0 = eq_curve_total(&curve, i), t1 = eq_curve_total(&curve, j);
         int b0 = curve.band_cdb[ed.band][i], b1 = curve.band_cdb[ed.band][j];
+        int c0 = eq_curve_total(&corr_curve, i);
+        int c1 = eq_curve_total(&corr_curve, j);
 
-        col_total[px] = t0 + (t1 - t0) * f / 256;
+        col_corr[px] = c0 + (c1 - c0) * f / 256;
+        col_total[px] = t0 + (t1 - t0) * f / 256 + col_corr[px];
         col_band[px] = b0 + (b1 - b0) * f / 256;
     }
 }
@@ -525,7 +588,7 @@ static void draw_curve(const struct area *a)
     {
         lcd_set_foreground(ed.column);
         int x = curve_x(global_settings.eq_band_settings[ed.band].cutoff);
-        lcd_fillrect(x - 11, a->y, 22, a->h);
+        lcd_fillrect(x - HGAP(11), a->y, HGAP(22), a->h);
     }
 
     for (int px = 0; px < CURVE_W; px++)
@@ -557,11 +620,30 @@ static void draw_curve(const struct area *a)
             lcd_hline(x, x + 2, clip);
     }
 
-    if (ed.bypass)
+    /* Comparing, what plays is flat, or the correction alone */
+    if (ed.bypass && corr_n)
+    {
+        lcd_set_foreground(ed.fg);
+        for (int px = 0; px < CURVE_W; px++)
+        {
+            int yc = area_y16(a, col_corr[px]);
+            int yp = px > 0 ? area_y16(a, col_corr[px - 1]) : yc;
+            int yn = px < CURVE_W - 1 ? area_y16(a, col_corr[px + 1]) : yc;
+            stroke_column(CURVE_X + px, (yp + yc) / 2, yc, (yn + yc) / 2);
+        }
+    }
+    else if (ed.bypass)
     {
         lcd_set_foreground(ed.fg);
         lcd_hline(CURVE_X, CURVE_X + CURVE_W - 1, zero);
         lcd_hline(CURVE_X, CURVE_X + CURVE_W - 1, zero + 1);
+    }
+    else if (corr_n)
+    {
+        lcd_set_foreground(ed.dim);
+        for (int px = 1; px < CURVE_W; px++)
+            lcd_drawline(CURVE_X + px - 1, area_y(a, col_corr[px - 1]),
+                         CURVE_X + px, area_y(a, col_corr[px]));
     }
     lcd_set_foreground(ed.bypass ? ed.dim : ed.accent);
     for (int px = 0; px < CURVE_W; px++)
@@ -583,8 +665,10 @@ static void draw_curve(const struct area *a)
         if (ed.enhanced)
         {
             int y = area_y16(a, s->gain * 10);
-            fill_circle(x, y, sel ? 7 : 5, sel ? ed.fg : s->gain ? ed.fg : ed.dim);
-            fill_circle(x, y, sel ? 5 : 3, sel ? ed.accent : s->gain ? ed.fg : ed.bg);
+            fill_circle(x, y, sel ? DOT(7) : DOT(5),
+                        sel ? ed.fg : s->gain ? ed.fg : ed.dim);
+            fill_circle(x, y, sel ? DOT(5) : DOT(3),
+                        sel ? ed.accent : s->gain ? ed.fg : ed.bg);
         }
         else if (!ed.bypass)
         {
@@ -592,11 +676,11 @@ static void draw_curve(const struct area *a)
             int y = area_y16(a, col_total[px < 0 ? 0 : px >= CURVE_W ? CURVE_W - 1 : px]);
             if (sel)
             {
-                fill_circle(x, y, 6, ed.accent);
-                fill_circle(x, y, 4, ed.fg);
+                fill_circle(x, y, DOT(6), ed.accent);
+                fill_circle(x, y, DOT(4), ed.fg);
             }
             else
-                fill_circle(x, y, 3, ed.accent);
+                fill_circle(x, y, DOT(3), ed.accent);
         }
     }
 }
@@ -616,14 +700,39 @@ static int curve_range(void)
     return big > 1200 ? 24 : 12;
 }
 
+/* What comparing compares with: flat, or the correction alone */
+static int compare_lang(void)
+{
+    return corr_n ? LANG_EQ_COMPARE_CORRECTION : LANG_EQUALIZER_COMPARE;
+}
+
+/* buf, size bytes, shortened with an ellipsis until it is at most room wide
+ * in font. The first cut leaves room for the ellipsis and the NUL. */
+static void fit_text(char *buf, size_t size, int font, int room)
+{
+    size_t n = MIN(strlen(buf), size - 3);
+
+    if (text_width(font, buf) <= room)
+        return;
+    while (n > 0)
+    {
+        do
+            n--;
+        while (n > 0 && (buf[n] & 0xC0) == 0x80);
+        strcpy(buf + n, "…");
+        if (text_width(font, buf) <= room)
+            return;
+    }
+}
+
 /* The title row: bold on the left, the small font on the right. */
 static void draw_title(const char *left, const char *right, unsigned right_colour)
 {
-    text(ed.font_bold, CURVE_X, 4 + (ed.row - font_get(ed.font_bold)->height) / 2,
-         ed.fg, left);
+    text(ed.font_bold, CURVE_X,
+         VGAP(4) + (ed.row - font_get(ed.font_bold)->height) / 2, ed.fg, left);
     if (right)
         text_right(ed.font_small, LCD_WIDTH - CURVE_X,
-                   4 + (ed.row - ed.small_h) / 2, right_colour, right);
+                   VGAP(4) + (ed.row - ed.small_h) / 2, right_colour, right);
 }
 
 /* Frequency labels under the columns: the selected band's first, then any
@@ -683,10 +792,10 @@ static void headroom_text(char *buf, size_t len, bool *warn)
 static void draw_simple(void)
 {
     const struct eq_band_setting *s = &global_settings.eq_band_settings[ed.band];
-    int top = 4 + ed.row;
-    int foot = LCD_HEIGHT - 4 - ed.row - ed.srow;
-    int lab = foot - 6 - ed.srow;
-    struct area a = { top + 4, lab - top - 8, 12 };
+    int top = VGAP(4) + ed.row;
+    int foot = LCD_HEIGHT - VGAP(4) - ed.row - ed.srow;
+    int lab = foot - VGAP(6) - ed.srow;
+    struct area a = { top + VGAP(4), lab - top - VGAP(8), 12 };
     int y1 = foot + (ed.srow - ed.small_h) / 2;
     int y2 = foot + ed.srow + (ed.row - font_get(ed.font_bold)->height) / 2;
     char buf[48], db[16];
@@ -696,20 +805,29 @@ static void draw_simple(void)
     const char *right = preset_name[0] ? preset_name
         : match >= 0 ? (const char *)str(builtin_presets[match].lang)
         : (const char *)str(LANG_EQUALIZER_CUSTOM);
+    char both[PRESET_NAME_MAX + 3 + sizeof corr_name];
     if (!global_settings.eq_enabled)
         right = str(LANG_EQUALIZER_EQ_OFF);
+    else if (corr_name[0])
+    {
+        snprintf(both, sizeof both, "%s + %s", right, corr_name);
+        fit_text(both, sizeof both, ed.font_small, CURVE_W - HGAP(12)
+                 - text_width(ed.font_bold, str(LANG_EQUALIZER)));
+        right = both;
+    }
     draw_title(str(LANG_EQUALIZER), right, ed.dim);
     a.range = curve_range();
     draw_curve(&a);
     draw_freq_labels(lab + (ed.srow - ed.small_h) / 2);
 
     lcd_set_foreground(ed.grid);
-    lcd_hline(CURVE_X, CURVE_X + CURVE_W - 1, foot - 3);
+    lcd_hline(CURVE_X, CURVE_X + CURVE_W - 1, foot - VGAP(3));
 
     if (ed.bypass)
     {
-        text(ed.font_small, CURVE_X, y1, ed.dim, str(LANG_EQUALIZER_COMPARE));
-        text(ed.font_bold, CURVE_X, y2, ed.fg, str(LANG_EQUALIZER_EQ_OFF));
+        text(ed.font_small, CURVE_X, y1, ed.dim, str(compare_lang()));
+        text(ed.font_bold, CURVE_X, y2, ed.fg,
+             str(corr_n ? LANG_EQ_CORRECTION_ONLY : LANG_EQUALIZER_EQ_OFF));
         text_right(ed.font_small, LCD_WIDTH - CURVE_X, y1, ed.dim,
                    str(LANG_EQUALIZER_ANY_KEY));
         return;
@@ -757,10 +875,10 @@ static int field_lang(const struct eq_band_setting *s, enum field f)
 static void draw_enhanced(void)
 {
     const struct eq_band_setting *s = &global_settings.eq_band_settings[ed.band];
-    int top = 4 + ed.row;
-    int fields = LCD_HEIGHT - 6 - ed.srow - ed.row;
-    int axis = fields - 8 - ed.srow;
-    struct area a = { top + 4, axis - top - 8, 12 };
+    int top = VGAP(4) + ed.row;
+    int fields = LCD_HEIGHT - VGAP(6) - ed.srow - ed.row;
+    int axis = fields - VGAP(8) - ed.srow;
+    struct area a = { top + VGAP(4), axis - top - VGAP(8), 12 };
     char title[24], right[64], part[48], vals[FIELD_COUNT][16];
     int active = 0, x;
     bool warn;
@@ -774,13 +892,18 @@ static void draw_enhanced(void)
     headroom_text(part, sizeof part, &warn);
     draw_title(title, NULL, 0);
     {
-        int ry = 4 + (ed.row - ed.small_h) / 2;
+        /* The band count goes first when the row is too narrow for it */
+        int ry = VGAP(4) + (ed.row - ed.small_h) / 2;
         int pw = text_width(ed.font_small, part);
         int sw = text_width(ed.font_small, " · ");
         int edge = LCD_WIDTH - CURVE_X;
+        int room = edge - CURVE_X - text_width(ed.font_bold, title) - HGAP(12);
         text(ed.font_small, edge - pw, ry, warn ? ed.warn : ed.dim, part);
-        text_right(ed.font_small, edge - pw, ry, ed.dim, " · ");
-        text_right(ed.font_small, edge - pw - sw, ry, ed.dim, right);
+        if (pw + sw + text_width(ed.font_small, right) <= room)
+        {
+            text_right(ed.font_small, edge - pw, ry, ed.dim, " · ");
+            text_right(ed.font_small, edge - pw - sw, ry, ed.dim, right);
+        }
     }
 
     a.range = curve_range();
@@ -795,34 +918,50 @@ static void draw_enhanced(void)
     }
 
     lcd_set_foreground(ed.grid);
-    lcd_hline(CURVE_X, CURVE_X + CURVE_W - 1, fields - 4);
+    lcd_hline(CURVE_X, CURVE_X + CURVE_W - 1, fields - VGAP(4));
 
     format_hz(vals[FIELD_FREQ], sizeof vals[0], s->cutoff);
     format_db(vals[FIELD_GAIN], sizeof vals[0], s->gain);
     snprintf(vals[FIELD_Q], sizeof vals[0], "%d.%d", s->q / 10, s->q % 10);
     strmemccpy(vals[FIELD_TYPE], str(type_lang(s->type)), sizeof vals[0]);
 
+    /* On a screen too narrow for the fields the gaps close up, then the
+     * values not being edited take the small font */
+    int w[FIELD_COUNT], used, gap, vfont = ed.font_ui;
+    for (int pass = 0; pass < 2; pass++)
+    {
+        used = 0;
+        for (int i = 0; i < FIELD_COUNT; i++)
+        {
+            bool act = (int)ed.field == i;
+            w[i] = MAX(text_width(ed.font_small, str(field_lang(s, i))),
+                       text_width(act ? ed.font_bold : vfont, vals[i]));
+            used += HGAP(9) + w[i];
+        }
+        if (used <= CURVE_W)
+            break;
+        vfont = ed.font_small;
+    }
+    gap = MAX(0, MIN(HGAP(12), (CURVE_W - used) / (FIELD_COUNT - 1)));
+
     x = CURVE_X;
     for (int i = 0; i < FIELD_COUNT; i++)
     {
         bool act = (int)ed.field == i;
         const char *name = str(field_lang(s, i));
-        int w = text_width(ed.font_small, name);
-        int vw = text_width(act ? ed.font_bold : ed.font_ui, vals[i]);
+        int font = act ? ed.font_bold : vfont;
 
-        if (vw > w)
-            w = vw;
         if (act)
         {
             lcd_set_foreground(ed.accent);
             lcd_fillrect(x, fields, 3, ed.srow + ed.row);
         }
-        text(ed.font_small, x + 9, fields + (ed.srow - ed.small_h) / 2,
+        text(ed.font_small, x + HGAP(9), fields + (ed.srow - ed.small_h) / 2,
              act ? ed.fg : ed.dim, name);
-        text(act ? ed.font_bold : ed.font_ui, x + 9,
-             fields + ed.srow + (ed.row - ed.ui_h) / 2,
+        text(font, x + HGAP(9),
+             fields + ed.srow + (ed.row - font_get(font)->height) / 2,
              act ? ed.fg : ed.dim, vals[i]);
-        x += 9 + w + 12;
+        x += HGAP(9) + w[i] + gap;
     }
 }
 
@@ -854,9 +993,9 @@ static void band_applied(int band)
         if (!ed.bypass)
             dsp_eq_enable(true);
     }
-    dsp_set_eq_coefs(band, s);
+    eq_apply_band(band);
     eq_curve_set_band(&curve, band, s);
-    ed.peak = eq_curve_peak_of(&curve, global_settings.eq_band_settings);
+    ed.peak = combined_peak();
     if (global_settings.eq_auto_headroom)
     {
         global_settings.eq_precut = eq_curve_headroom(ed.peak);
@@ -940,6 +1079,12 @@ static void speak_band(void)
     talk_value_decimal(s->gain, UNIT_DB, 1, true);
 }
 
+/* At either output rate: the curve's rate is only the one playing now. */
+static bool band_fits(const struct eq_band_setting *s)
+{
+    return eq_band_fits(s, PLAY_SAMPR_MIN) && eq_band_fits(s, PLAY_SAMPR_MAX);
+}
+
 /* One wheel step, or several when the wheel turns fast. */
 static void wheel(int dir)
 {
@@ -984,8 +1129,8 @@ static void wheel(int dir)
      * brought toward 0 dB: a smaller gain never fits less, and 0 fits. */
     if (!memcmp(&next, s, sizeof next))
         return;
-    if (!eq_band_fits(&next, curve.fs)
-        && (eq_band_fits(s, curve.fs) || abs(next.gain) >= abs(s->gain)))
+    if (!band_fits(&next)
+        && (band_fits(s) || abs(next.gain) >= abs(s->gain)))
         return;
     *s = next;
     band_applied(ed.band);
@@ -993,10 +1138,16 @@ static void wheel(int dir)
     speak_value(s, f, false);
 }
 
+/* Comparing silences the owner's bands; a correction plays on, since the
+ * bands are tuned against it */
 static void set_bypass(bool on)
 {
     ed.bypass = on;
-    dsp_eq_enable(on ? false : global_settings.eq_enabled);
+    /* Through the exact set: a fit can hold Virtual Speakers' peaks */
+    if (global_settings.eq_enabled)
+        eq_owner_mute(on);
+    else
+        dsp_eq_enable(on ? false : global_settings.eq_enabled);
 }
 
 /* Saves a preset, and names the title after the file. */
@@ -1029,6 +1180,8 @@ static const int select_menu_lang[SM_COUNT] = {
 static const char *sm_get_name(int item, void *data, char *buf, size_t len)
 {
     (void)data; (void)buf; (void)len;
+    if (select_menu_lang[item] == LANG_EQUALIZER_COMPARE)
+        return str(compare_lang());
     return str(select_menu_lang[item]);
 }
 
@@ -1269,7 +1422,7 @@ int eq_editor_screen(void)
             {
                 set_bypass(true);
                 if (global_settings.talk_menu)
-                    talk_id(LANG_EQUALIZER_COMPARE, false);
+                    talk_id(compare_lang(), false);
             }
             break;
         case ACTION_EQ_COMPARE_END:
@@ -1300,6 +1453,9 @@ int eq_editor_screen(void)
 done:
     button_set_sw_poweroff_state(true);
     set_bypass(false);
+    /* The wheel and a compare play the exact set; leaving asks for the fit
+     * again, a correction's or Virtual Speakers' */
+    eq_apply();
 #ifdef HAVE_ADJUSTABLE_CPU_FREQ
     cpu_boost(false);
 #endif

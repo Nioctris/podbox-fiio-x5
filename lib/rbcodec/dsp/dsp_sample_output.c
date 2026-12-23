@@ -92,13 +92,21 @@ void sample_output_stereo(struct sample_io_data *this,
  * taken from the coolplayer project - coolplayer.sourceforge.net
  *
  * This function handles mono and stereo outputs.
+ *
+ * The quantization error is fed back through a filter chosen by output
+ * samplerate so that the noise is moved to where hearing is least sensitive:
+ *   below 88.2kHz: 1 - z^-1 + 1/2 z^-2
+ *   otherwise:     1 - 33/16 z^-1 + 38/16 z^-2 - 24/16 z^-3 + 7/16 z^-4,
+ *                  which lowers the noise up to 20kHz and raises it above
  */
+#define DITHER_SEED_R       0x9e3779b9 /* keeps the channels uncorrelated */
+
 static struct dither_data
 {
     struct dither_state state[2]; /* 0=left, 1=right */
-    int mode;           /* 20h: enum dither_modes */
-    bool dithering;     /* 24h: automatic: the last block was dithered */
-                        /* 28h */
+    int mode;           /* 28h: enum dither_modes */
+    bool dithering;     /* 2ch: automatic: the last block was dithered */
+                        /* 30h */
 } dither_data IBSS_ATTR;
 
 void sample_output_dithered(struct sample_io_data *this,
@@ -108,6 +116,15 @@ void sample_output_dithered(struct sample_io_data *this,
     int channels = src->format.num_channels;
     int scale = src->format.output_scale;
 
+#if DSP_OUT_MAX_HZ >= DITHER_HIRES_HZ
+    if (this->output_sampr >= DITHER_HIRES_HZ)
+    {
+        for (int ch = 0; ch < channels; ch++)
+            dither_channel_hires(&dither_data.state[ch], src->p32[ch],
+                                 &dst->p16out[ch], count, scale);
+    }
+    else
+#endif
     for (int ch = 0; ch < channels; ch++)
         dither_channel(&dither_data.state[ch], src->p32[ch],
                        &dst->p16out[ch], count, scale);
@@ -175,7 +192,8 @@ void dsp_sample_output_format_change(struct sample_io_data *this,
     if (mode == DITHER_AUTO)
         this->output_samples = sample_output_auto;
     else
-        this->output_samples = fns[mode == DITHER_ALWAYS ? 1 : 0][channels - 1];
+        this->output_samples =
+            fns[mode == DITHER_ALWAYS ? 1 : 0][channels - 1];
     this->output_version = format->version;
 }
 
@@ -189,7 +207,10 @@ void dsp_sample_output_init(struct sample_io_data *this)
 void dsp_sample_output_flush(struct sample_io_data *this)
 {
     if (dsp_get_id((void *)this) == CODEC_IDX_AUDIO)
+    {
         memset(dither_data.state, 0, sizeof (dither_data.state));
+        dither_data.state[1].random = DITHER_SEED_R;
+    }
 }
 
 
@@ -209,4 +230,16 @@ void dsp_dither_enable(int mode)
         dsp_sample_output_flush(data);
 
     data->output_version = 0; /* Force format update */
+}
+
+/* Whether the audio DSP's last block was dithered: always under
+   DITHER_ALWAYS, never under DITHER_OFF, which rounds */
+bool dsp_dither_active(void)
+{
+    return dither_data.mode == DITHER_ALWAYS || dither_data.dithering;
+}
+
+int dsp_dither_mode(void)
+{
+    return dither_data.mode;
 }

@@ -40,7 +40,8 @@ mygame/
   maps/*.json       MAP.<name>; objects as OBJ.<kind>
   objects.json      the object kinds and their properties, with defaults
   images/*.png      IMG.<name>; a lazy one needs img.load(IMG.<name>) first
-  palettes/*.gpl    PAL.<name>
+  palettes/*.gpl    PAL.<name>; mono.gpl and <name>_mono.gpl stand in on
+                    the iPod 4G's four greys (color.greys() is 4 there)
   sounds/*.json     SFX.<name> (jsfxr parameters)
   fonts/*.bdf       FONT.<name>
   data/*.json|txt   DATA.<name>
@@ -147,6 +148,7 @@ Measured costs to plan with (more in `reference-fast.md`):
 |---|---|
 | `cls()`, `rectfill` of the whole screen | ~200, ~460 (0.01-0.02 a pixel) |
 | copying pixels: `blit`, `map`, `spr` | ~0.3 a pixel: full-screen blit 6,000, 1,000 with `palt(0, false)` and no `pal`; full-screen map ~8,700 |
+| `blit.or` of the whole screen | ~2,000 with no `pal`, at an `x` that is a multiple of 4; ~6,000 at another `x`; ~9,700 with a colour swapped |
 | `spr` 8x8 | ~67; ~26 off the screen |
 | `pset` | ~10, plus ~4 a loop turn |
 | `print` in `FONT.CAPS` | ~12 a character (34 in `FONT.WORLD`) |
@@ -193,6 +195,9 @@ and saves in the browser.
   `actors.move(pool, FLAG.solid, ...)` do every actor.
 - **More than 256 sprites**: `sheet(IMG.<name>)` draws sprites from an
   image's 8x8 cells.
+- **Colours that mix as light**: each layer drawn in a bit of its own (1,
+  2, 4) into a screen-sized image, combined with `blit.or(i, 0, 0)`;
+  `setpal` gives the eight mixes their colours.
 - **The plane** (racing, flying): one texel a world pixel, so floor and
   billboards are 1:1 at the same depth; `reference-3d.md` explains it.
 

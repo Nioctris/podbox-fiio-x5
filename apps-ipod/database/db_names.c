@@ -19,8 +19,10 @@
  *   - the table
  *   - building it: the joint strings, then the parts' own strings
  *   - db_names_ensure(), and reading the table
+ *   - showing a joint string
  ****************************************************************************/
 
+#include <stdio.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -65,7 +67,10 @@ static uint16_t own_order[DB_NAMES_PARTS_MAX];
 static int own_ct;
 
 static bool built, building;
+static unsigned int builder;        /* the thread building, while 'building' */
 static struct tagcache_marks built_marks;
+static bool truncated;              /* a joint string stayed whole */
+static long build_ticks;
 
 static int part_find(const char *name, int len, uint32_t key)
 {
@@ -91,6 +96,7 @@ static int part_index(const char *name, int len)
     if (part_ct == DB_NAMES_PARTS_MAX || arena_used + len + 1 > DB_NAMES_ARENA)
     {
         logf("split album artists: table full");
+        truncated = true;
         return -1;
     }
     memcpy(arena + arena_used, name, len);
@@ -131,6 +137,7 @@ static void add_joint(long seek, const struct db_featured_names *names)
         || link_ct + names->count > DB_NAMES_LINKS_MAX)
     {
         logf("split album artists: table full");
+        truncated = true;
         return;
     }
     j->seek = seek;
@@ -183,6 +190,7 @@ static void build(void)
     static struct db_featured_names names;
 
     part_ct = joint_ct = link_ct = arena_used = own_ct = 0;
+    truncated = false;
 
     if (!tagcache_search(&tcs, tag_albumartist))
         return;
@@ -236,22 +244,43 @@ bool db_names_ensure(void)
     }
     /* The RAM copy is out for a moment around a commit or USB; the table
      * waits for it, and db_names_active() says no meanwhile */
-    if (!tagcache_is_in_ram() || building)
+    if (!tagcache_is_in_ram())
         return db_names_active();
+    db_names_wait();
 
     tagcache_get_marks(&now);
     if (!built || now.commitid != built_marks.commitid
         || now.generation != built_marks.generation)
     {
+        long tick = current_tick;
+
         building = true;
+        builder = thread_self();
         cpu_boost(true);
         build();
         cpu_boost(false);
         building = false;
         built = true;
         built_marks = now;
+        build_ticks = current_tick - tick;
     }
     return db_names_active();
+}
+
+void db_names_wait(void)
+{
+    while (building && builder != thread_self())
+        sleep(1);
+}
+
+void db_names_get_stats(struct db_names_stats *out)
+{
+    out->parts = part_ct;
+    out->joints = joint_ct;
+    out->links = link_ct;
+    out->arena_used = arena_used;
+    out->build_ticks = build_ticks;
+    out->truncated = truncated;
 }
 
 bool db_names_active(void)
@@ -297,9 +326,16 @@ int db_names_count(void)
     return building ? 0 : part_ct;
 }
 
+/* Part n is there to read: a build in another thread empties the table, and
+ * a caller's n is from before the yield that let it start */
+static bool part_ok(int n)
+{
+    return !building && n >= 0 && n < part_ct;
+}
+
 const char *db_names_name(int n)
 {
-    return arena + parts[n].name_off;
+    return part_ok(n) ? arena + parts[n].name_off : "";
 }
 
 long db_names_handle(int n)
@@ -309,7 +345,7 @@ long db_names_handle(int n)
 
 long db_names_own_seek(int n)
 {
-    return parts[n].own_seek;
+    return part_ok(n) ? parts[n].own_seek : -1;
 }
 
 int db_names_index(long handle)
@@ -380,6 +416,8 @@ int db_names_strings(int n, long *out, int max)
 {
     int ct = 0;
 
+    if (!part_ok(n))
+        return 0;
     if (parts[n].own_seek >= 0 && ct < max)
         out[ct++] = parts[n].own_seek;
     for (int j = 0; j < joint_ct && ct < max; j++)
@@ -423,4 +461,36 @@ bool db_names_artist(int n, bool (*skip)(const struct tagcache_artist *),
         }
     }
     return any;
+}
+
+/* ------------------------------------------------------------------ *
+ * showing a joint string                                             *
+ * ------------------------------------------------------------------ */
+
+const char *db_names_display(const char *raw, char *buf, size_t size)
+{
+    struct db_featured_names names;
+    const char *s;
+    size_t used = 0;
+    int semis = 0;
+
+    if (!raw || buf == raw || size == 0
+        || !global_settings.split_album_artists
+        || db_names_split(raw, &names) < 2)
+        return raw;
+    for (s = raw; (s = strchr(s, ';')); s++)
+        semis++;
+    if (names.count != semis + 1)
+        return raw;             /* a name dropped: shown as tagged */
+    for (int i = 0; i < names.count; i++)
+    {
+        const char *sep = i == 0 ? "" : i == names.count - 1 ? " & " : ", ";
+        int n = snprintf(buf + used, size - used, "%s%.*s", sep,
+                         names.len[i], names.name[i]);
+
+        if (n < 0 || (size_t)n >= size - used)
+            return raw;
+        used += n;
+    }
+    return buf;
 }

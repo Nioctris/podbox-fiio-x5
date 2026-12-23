@@ -67,13 +67,15 @@ static void cmd_pending(const unsigned int cmd, const uint32_t msdelay)
 
 /* A song list being made into the Queue plays when it is done, and a dock
  * answered before then asks about a Queue half made. Each pending answer
- * is renewed before it runs out. */
+ * is renewed before it runs out. A computer's connection ends the wait, as
+ * the USB thread waits for this thread's answer. */
 static void wait_for_library(const unsigned int cmd)
 {
     long until = current_tick + 15 * HZ;
     long renew = current_tick;
 
-    while (iap_library_building() && TIME_BEFORE(current_tick, until))
+    while (iap_library_building() && TIME_BEFORE(current_tick, until)
+           && !iap_reply_must_stop())
     {
         if (!TIME_BEFORE(current_tick, renew))
         {
@@ -210,9 +212,8 @@ void iap_handlepkt_mode4(const unsigned int len, const unsigned char *buf)
              *  5   0x02  Command ID (bits 7:0)
              *  6   0xF7  Telegram payload checksum byte
              *
-             * We Return that the track does not have chapter information by
-             * returning chapter index -1 (0xFFFFFFFF) and chapter count 0
-             * (0x00000000)
+             * A track with no chapters returns chapter index -1 (0xFFFFFFFF)
+             * and chapter count 0
              */
         {
             struct iap_chapter_info chapter;
@@ -286,9 +287,6 @@ void iap_handlepkt_mode4(const unsigned int len, const unsigned char *buf)
              *  8   0xNN  Chapter index (bits 15:8)
              *  9   0xNN  Chapter index (bits 7:0)
              * 10   0xNN  Telegram payload checksum byte
-             *
-             * We don't do anything with this as we don't support chapters,
-             * so just return BAD_PARAM
              */
         {
             CHECKLEN(7);
@@ -331,8 +329,6 @@ void iap_handlepkt_mode4(const unsigned int len, const unsigned char *buf)
              * The returned data includes 4 bytes for Chapter Length followed
              * by 4 bytes of elapsed time If there is no currently playing
              * chapter, length and elapsed are 0
-             * We don't do anything with this as we don't support chapters,
-             * so just return BAD_PARAM
              */
         {
             struct iap_chapter_info chapter;
@@ -407,9 +403,6 @@ void iap_handlepkt_mode4(const unsigned int len, const unsigned char *buf)
              *  8   0xNN  Chapter index (bits 15:8)
              *  9   0xNN  Chapter index (bits 7:0)
              * 10   0xNN  Telegram payload checksum byte
-             *
-             * We don't do anything with this as we don't support chapters,
-             * so just return BAD_PARAM
              */
         {
             struct iap_chapter_info chapter;
@@ -474,10 +467,12 @@ void iap_handlepkt_mode4(const unsigned int len, const unsigned char *buf)
              *
              * ReturnAudioBookSpeed
              * 0x00 = Normal, 0xFF = Slow, 0x01 = Fast
-             * We always respond with Normal speed
+             * Spoken Word Speed as the nearest of the three
              */
         {
-            unsigned char data[] = {0x04, 0x00, 0x0A, 0x00};
+            int pct = global_settings.spoken_speed;
+            unsigned char data[] = {0x04, 0x00, 0x0A,
+                                    pct < 100 ? 0xFF : pct > 100 ? 0x01 : 0x00};
             iap_send_pkt(data, sizeof(data));
             break;
         }
@@ -554,10 +549,6 @@ void iap_handlepkt_mode4(const unsigned int len, const unsigned char *buf)
              *            If 1, the original setting is restored on detach;
              *            if 0, the newsetting persists after accessory detach.
              *  8   0xNN  Telegram payload checksum byte
-             *
-             *
-             * We don't do anything with this as we don't support chapters,
-             * so just return BAD_PARAM
              */
         {
             /* Normal speed only: the player has no other */
@@ -1420,9 +1411,10 @@ void iap_handlepkt_mode4(const unsigned int len, const unsigned char *buf)
                 read_count = total - start_index;
 
             /* A whole library is minutes at 19200 baud: an accessory that
-             * leaves meanwhile is not sent the rest */
+             * leaves meanwhile is not sent the rest, and nor is one when
+             * USB connects, which waits on this thread */
             for (uint32_t i = start_index;
-                 i < start_index + read_count && !iap_reset_is_pending(); i++)
+                 i < start_index + read_count && !iap_reply_must_stop(); i++)
             {
                 if (queue)
                 {
@@ -2020,7 +2012,9 @@ void iap_handlepkt_mode4(const unsigned int len, const unsigned char *buf)
              * EndFFRew             0x07 1.00
              * NextChapter          0x08 1.06
              * Previous Chapter     0x09 1.06
-             * Reserved             0x0A - 0xFF
+             * Play                 0x0A  (later revisions; the iPod
+             * Pause                0x0B   Classic firmware handles both)
+             * Reserved             0x0C - 0xFF
              *
              */
             CHECKLEN(4);
@@ -2065,6 +2059,16 @@ void iap_handlepkt_mode4(const unsigned int len, const unsigned char *buf)
                 case 0x09: /* previous: the chapter, else the track */
                     if (!iap_skip_chapter(-1))
                         restart_or_prev();
+                    break;
+                case 0x0A: /* play */
+                    if ((audio_status() & (AUDIO_STATUS_PLAY|AUDIO_STATUS_PAUSE))
+                        != AUDIO_STATUS_PLAY)
+                        ok = iap_play_or_resume();
+                    break;
+                case 0x0B: /* pause */
+                    if ((audio_status() & (AUDIO_STATUS_PLAY|AUDIO_STATUS_PAUSE))
+                        == AUDIO_STATUS_PLAY)
+                        audio_pause();
                     break;
                 default:
                     cmd_ack(cmd, IAP_ACK_BAD_PARAM);

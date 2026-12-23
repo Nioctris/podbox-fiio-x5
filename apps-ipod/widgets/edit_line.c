@@ -20,6 +20,7 @@
 #include "draw/screen_access.h"
 #include "settings/settings.h"
 #include "speech/talk.h"
+#include "system/text_match.h"
 #include "edit_line.h"
 
 #define CARET_W 2            /* width of the bar caret drawn at the gap */
@@ -47,8 +48,20 @@ static const ucschar_t default_charset[] = {
 static ucschar_t charset[CHARSET_MAX];
 static int charset_len;
 
+/* Letters as the wheels carry them: ASCII and the Latin blocks */
+static bool is_letter(ucschar_t ch)
+{
+    return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')
+           || (ch >= 0xc0 && ch <= 0x24f && ch != 0xd7 && ch != 0xf7);
+}
+
+/* A lower-case letter is the cycle's capital, set down by word_case() */
 static int charset_index(ucschar_t ch)
 {
+    ucschar_t up = text_upper_of(ch);
+
+    if (up)
+        ch = up;
     for (int i = 0; i < charset_len; i++)
         if (charset[i] == ch)
             return i;
@@ -82,12 +95,39 @@ static void build_charset(void)
 
 /* ---- the model ---------------------------------------------------------- */
 
+/* Capitalise Words: a capital typed at 'pos' goes into lower case when it
+ * follows a letter or an apostrophe, so each word keeps only its first */
+static ucschar_t word_case(const struct edit_line *s, int pos, ucschar_t ch)
+{
+    ucschar_t prev, low = text_lower_of(ch);
+
+    if (!global_settings.capitalise_words || !low || pos == 0)
+        return ch;
+    prev = s->text[pos - 1];
+    if (is_letter(prev) || prev == '\'')
+        return low;
+    return ch;
+}
+
 static void insert_at(struct edit_line *s, int pos, ucschar_t ch)
 {
     for (int i = s->len; i > pos; i--)
         s->text[i] = s->text[i - 1];
     s->text[pos] = ch;
     s->len++;
+}
+
+/* The next character after `idx` in direction `dir` that the line offers:
+ * space always, so the walk ends within a lap. */
+static int next_offered(const struct edit_line *s, int idx, int dir)
+{
+    for (int n = 0; n < charset_len; n++)
+    {
+        idx = (idx + dir + charset_len) % charset_len;
+        if (charset[idx] == ' ' || (s->offer & ((uint64_t)1 << idx)))
+            break;
+    }
+    return idx;
 }
 
 /* dir: +1 advance, -1 reverse. Acceleration: fast spins skip characters.
@@ -121,10 +161,9 @@ static bool wheel_step(struct edit_line *s, int dir)
     int idx = charset_index(s->text[s->caret - 1]);
     if (idx < 0)
         idx = 0;
-    idx = (idx + dir * mag) % charset_len;
-    if (idx < 0)
-        idx += charset_len;
-    s->text[s->caret - 1] = charset[idx];
+    for (int m = 0; m < mag; m++)
+        idx = next_offered(s, idx, dir);
+    s->text[s->caret - 1] = word_case(s, s->caret - 1, charset[idx]);
     return true;
 }
 
@@ -202,21 +241,14 @@ void edit_line_init(struct edit_line *s, const char *utf8, int max_len)
     s->scroll = 0;
     s->last_wheel_tick = current_tick;
     s->last_del_tick = 0;
+    s->offer = edit_line_all_bits();
 }
 
-int edit_line_get(const struct edit_line *s, char *out, int outlen, bool trim)
+/* text[first..last) as UTF-8 into `out`, as much as fits; the bytes written,
+ * excluding the NUL */
+static int encode_range(const struct edit_line *s, int first, int last,
+                        char *out, int outlen)
 {
-    int last = s->len;
-    int first = 0;
-
-    if (trim)
-    {
-        while (last > 0 && s->text[last - 1] == ' ')
-            last--;
-        while (first < last && s->text[first] == ' ')
-            first++;
-    }
-
     unsigned char *o = (unsigned char *)out;
     unsigned char *end = o + outlen - 1;
     for (int i = first; i < last; i++)
@@ -231,6 +263,48 @@ int edit_line_get(const struct edit_line *s, char *out, int outlen, bool trim)
     }
     *o = '\0';
     return (char *)o - out;
+}
+
+int edit_line_get(const struct edit_line *s, char *out, int outlen, bool trim)
+{
+    int last = s->len;
+    int first = 0;
+
+    if (trim)
+    {
+        while (last > 0 && s->text[last - 1] == ' ')
+            last--;
+        while (first < last && s->text[first] == ' ')
+            first++;
+    }
+    return encode_range(s, first, last, out, outlen);
+}
+
+void edit_line_context(const struct edit_line *s, char *before, char *after,
+                       int size)
+{
+    int slot = s->editing ? s->caret - 1 : s->caret;
+    int first = 0, last = s->len;
+
+    while (first < slot && s->text[first] == ' ')
+        first++;
+    while (last > s->caret && s->text[last - 1] == ' ')
+        last--;
+    encode_range(s, first, slot, before, size);
+    encode_range(s, s->caret, last, after, size);
+}
+
+uint64_t edit_line_char_bit(ucschar_t ch)
+{
+    int idx = charset_index(ch);
+
+    return idx < 0 ? 0 : (uint64_t)1 << idx;
+}
+
+uint64_t edit_line_all_bits(void)
+{
+    return charset_len >= 64 ? ~(uint64_t)0
+                             : ((uint64_t)1 << charset_len) - 1;
 }
 
 /* ---- speech ------------------------------------------------------------- */

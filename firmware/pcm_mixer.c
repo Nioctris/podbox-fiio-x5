@@ -26,6 +26,7 @@
 #include "pcm_mixer.h"
 #include "events.h"
 #include "pcm_sampr.h"
+#include "dac_standby.h"
 
 /* Channels use standard-style PCM callback interface but a latency of one
    frame by double-buffering is introduced in order to facilitate mixing and
@@ -313,7 +314,16 @@ fill_frame:
 static void mixer_start_pcm(void)
 {
     if (pcm_is_playing())
-        return;
+    {
+        /* Still playing out the idle frames? */
+        if (next_size != 0)
+            return;
+
+        /* The idle period has run out: the frame queued next is the empty
+           one that stops playback, so a channel started now would never be
+           heard. Stop now and start again below. */
+        pcm_play_stop_int();
+    }
 
 #if defined(HAVE_RECORDING)
     if (pcm_is_recording())
@@ -378,6 +388,16 @@ static  void mixer_handle_sampr_change(unsigned int sampr)
         }
     }
 
+    /* A paused channel is not active, but it resumes making audio for the
+     * rate it last heard of: tell it too, or it plays at the wrong speed */
+    for (i = 0; i < PCM_MIXER_NUM_CHANNELS; i++)
+    {
+        chan = &channels[i];
+        if (chan->status == CHANNEL_PAUSED && chan->play_cbs &&
+            chan->play_cbs->sampr_changed)
+            chan->play_cbs->sampr_changed(sampr);
+    }
+
     /* Work out how much space we really need */
     if (sampr > SAMPR_96)
         mix_frame_size = 4;
@@ -397,6 +417,9 @@ void mixer_channel_play_data(enum pcm_mixer_channel channel,
                              const void *start, size_t size)
 {
     struct mixer_channel *chan = &channels[channel];
+
+    /* every start of PCM comes here or to the resume below */
+    dac_wake();
 
     ALIGN_AUDIOBUF(start, size);
 
@@ -444,6 +467,9 @@ void mixer_channel_play_pause(enum pcm_mixer_channel channel, bool play)
 {
     struct mixer_channel *chan = &channels[channel];
 
+    if (play)
+        dac_wake();
+
     pcm_play_lock();
 
     if (play == (chan->status == CHANNEL_PAUSED) &&
@@ -488,12 +514,17 @@ bool mixer_switch_sink_quiet(enum pcm_sink_ids sink)
     return true;
 }
 
-#if defined(USB_ENABLE_IAP) || defined(HAVE_USB_HOST_AUDIO)
+#if defined(USB_ENABLE_IAP) || defined(HAVE_USB_HOST_AUDIO) || \
+    defined(HAVE_BLUETOOTH)
 static intptr_t output_kind(enum pcm_sink_ids sink)
 {
 #ifdef HAVE_USB_HOST_AUDIO
     if(sink == PCM_SINK_USB_HOST)
         return OUTPUT_DAC;
+#endif
+#ifdef HAVE_BLUETOOTH
+    if(sink == PCM_SINK_BLUETOOTH)
+        return OUTPUT_BLUETOOTH;
 #endif
     (void)sink;
     return OUTPUT_ACCESSORY;
@@ -504,7 +535,8 @@ static intptr_t output_kind(enum pcm_sink_ids sink)
  * the player's own output */
 bool mixer_switch_sink(enum pcm_sink_ids sink)
 {
-#if defined(USB_ENABLE_IAP) || defined(HAVE_USB_HOST_AUDIO)
+#if defined(USB_ENABLE_IAP) || defined(HAVE_USB_HOST_AUDIO) || \
+    defined(HAVE_BLUETOOTH)
     enum pcm_sink_ids old = pcm_current_sink();
 
     if(old == sink)

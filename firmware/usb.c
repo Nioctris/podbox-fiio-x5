@@ -30,6 +30,7 @@
 #include "debug.h"
 #include "storage.h"
 #include "disk.h"
+#include "disk_commit.h"
 #include "panic.h"
 #include "lcd.h"
 #include "usb.h"
@@ -89,7 +90,7 @@ bool do_screendump_instead_of_usb = false;
 #if !defined(SIMULATOR) && !defined(USB_NONE)
 /* We assume that the USB cable is extracted */
 static int usb_state = USB_EXTRACTED;
-#if (CONFIG_STORAGE & STORAGE_MMC) && defined(USB_FULL_INIT) && !defined(HAVE_USBSTACK)
+#if CONFIG_STORAGE_HAS(MMC) && defined(USB_FULL_INIT) && !defined(HAVE_USBSTACK)
 static int usb_mmc_countdown = 0;
 #endif
 #if defined(HAVE_USB_POWER) || defined(HAVE_USB_ADB)
@@ -154,6 +155,8 @@ static int usb_iap2_mode = USB_IAP2_MODE_AUTO;
  * host proves a car, the player leaves the bus and comes back without the
  * card, for as long as the cable stays in. */
 static bool usb_car_no_audio = false;
+/* USB_CAR_SETTINGS posted and not yet taken: further changes ride on it */
+static volatile bool usb_car_settings_pending = false;
 #endif
 static bool usb_host_present = false;
 /* The host ejected the disk and it is back with the player, which goes on
@@ -420,6 +423,7 @@ static inline void usb_slave_mode(bool on)
 
     if(on)
     {
+        disk_commit_all();      /* the unmount drops the cache */
         disk_unmount_all();
     }
     else
@@ -461,7 +465,7 @@ static inline void usb_stack_enable(bool enable)
 #ifdef HAVE_HOTSWAP
 static inline void usb_handle_hotswap(long id)
 {
-#if (CONFIG_STORAGE & STORAGE_MMC)
+#if CONFIG_STORAGE_HAS(MMC)
     switch(id)
     {
     case SYS_HOTSWAP_INSERTED:
@@ -477,7 +481,7 @@ static inline void usb_handle_hotswap(long id)
             usb_enable(true);  /* reenable only if still inserted */
         break;
     }
-#endif /* STORAGE_MMC */
+#endif /* CONFIG_STORAGE_HAS(MMC) */
     (void)id;
 }
 #endif /* HAVE_HOTSWAP */
@@ -596,6 +600,9 @@ static void usb_extract(void)
     send_event(SYS_EVENT_USB_EXTRACTED, NULL);
 #endif
     usb_disk_ejected = false;
+#ifdef USB_ENABLE_IAP
+    usb_car_settings_pending = false;   /* a post lost to a full queue */
+#endif
     usb_set_host_present(false);
 }
 
@@ -657,6 +664,11 @@ void usb_set_dac_active(bool on)
 void usb_host_stream(bool on)
 {
     queue_post(&usb_queue, USB_HOST_STREAM, on);
+}
+
+void usb_host_volume_changed(void)
+{
+    queue_post(&usb_queue, USB_HOST_VOLUME, 0);
 }
 
 bool usb_dac_searching(void)
@@ -982,6 +994,28 @@ static void NORETURN_ATTR usb_thread(void)
             usb_configure_drivers(USB_INSERTED);
 #endif
             break;
+
+        /* A car setting changed with a host connected: off the bus and back,
+         * so the host enumerates the new offer, as at an unplug and a
+         * plug-in. Not with the disk handed over or about to be, nor once
+         * the computer has ejected it: it would be offered an empty drive. */
+        case USB_CAR_SETTINGS:
+            usb_car_settings_pending = false;
+            if(usb_state != USB_INSERTED || !usb_host_present ||
+               usb_disk_ejected || exclusive_storage_enabled ||
+               usb_host_wants_storage())
+                break;
+            usb_log(USB_LOG_IAP2_EVENT, USB_LOG_IAP2_RECONNECT, 1, 0, 0);
+            usb_stack_enable(false);
+            sleep(HZ / 2);      /* long enough for a car to see it go */
+            usb_iap_set_iap2_mode(usb_iap2_mode);
+            usb_stack_enable(true);
+#ifdef HAVE_USB_POWER
+            usb_configure_drivers(usb_power_only ? USB_POWERED : USB_INSERTED);
+#else
+            usb_configure_drivers(USB_INSERTED);
+#endif
+            break;
 #endif
 
 #if defined(HAVE_USBSTACK) && !defined(BOOTLOADER)
@@ -1007,6 +1041,9 @@ static void NORETURN_ATTR usb_thread(void)
             else
                 usb_host_audio_stop();
             break;
+        case USB_HOST_VOLUME:
+            usb_host_audio_volume();
+            break;
 #endif
 
         /*** Miscellaneous USB thread duties ***/
@@ -1015,7 +1052,7 @@ static void NORETURN_ATTR usb_thread(void)
 #ifdef HAVE_HOTSWAP
         case SYS_HOTSWAP_INSERTED:
         case SYS_HOTSWAP_EXTRACTED:
-#if (CONFIG_STORAGE & STORAGE_MMC)
+#if CONFIG_STORAGE_HAS(MMC)
         case USB_REENABLE:
 #endif
             usb_handle_hotswap(ev.id);
@@ -1187,7 +1224,7 @@ static void usb_tick(void)
             }
         }
     }
-#if (CONFIG_STORAGE & STORAGE_MMC)
+#if CONFIG_STORAGE_HAS(MMC)
     if(usb_mmc_countdown > 0)
     {
         usb_mmc_countdown--;
@@ -1222,11 +1259,15 @@ void usb_init(void)
     usb_enable(false);
 
     queue_init(&usb_queue, true);
-
+#ifdef BOOTLOADER
+    usb_thread_entry = create_thread(usb_thread, usb_stack,
+                       sizeof(usb_stack), 0, usb_thread_name
+                       IF_PRIO(, PRIORITY_REALTIME) IF_COP(, CPU));
+#else
     usb_thread_entry = create_thread(usb_thread, usb_stack,
                        sizeof(usb_stack), 0, usb_thread_name
                        IF_PRIO(, PRIORITY_SYSTEM) IF_COP(, CPU));
-
+#endif
 #ifndef USB_STATUS_BY_EVENT
     tick_add_task(usb_tick);
 #endif
@@ -1468,34 +1509,66 @@ void usb_set_hid(bool enable)
 #endif /* USB_ENABLE_HID */
 
 #ifdef USB_ENABLE_IAP
-/* Takes effect at the next connection, either way: off mid-connection would
+/* What a host is offered changed: one connected now is shown it at once
+ * (USB_CAR_SETTINGS), else the next connection takes it. One post at a time:
+ * the handler reads the values as they are when it runs. */
+static void usb_car_setting_changed(void)
+{
+    if(usb_car_settings_pending)
+        return;
+    usb_car_settings_pending = true;
+    queue_post(&usb_queue, USB_CAR_SETTINGS, 0);
+}
+
+/* Takes effect at the next enumeration, either way: off mid-connection would
  * skip the driver's disconnect at unplug, leaving the mixer on the iAP
  * sink. */
 void usb_set_iap(bool enable)
 {
+    if(usb_iap == enable)
+        return;
     usb_iap = enable;
+    usb_car_setting_changed();
 }
 
-/* At the next connection too: off mid-session would leave a car's link
+/* At the next enumeration too: off mid-session would leave a car's link
  * running with nothing answering it */
 void usb_set_iap2_mode(int mode)
 {
+    if(usb_iap2_mode == mode)
+        return;
     usb_iap2_mode = mode;
+    usb_car_setting_changed();
 }
 
 /* The iPod Classic's are the 160 GB model's, which serial iAP reports where
- * USB has no setting; the iPhone 4's are those ipod-gadget answers cars with */
+ * USB has no setting; the iPhone 4's are those ipod-gadget answers cars with.
+ * The iPod Video's model ID is the one Rockbox's first serial iAP code sent,
+ * with the 30 GB 5G's part number. Every Lightning iPhone reports 0x12a8,
+ * which head units that take only "iPhone 5 and later" (Uconnect 5) look for;
+ * no source gives a Lightning model ID, so it sends the iPhone 4's */
 static const struct usb_identity identities[] = {
-    [USB_IDENTITY_OWN]          = { 0,      0x00130200, "MC293" },
-    [USB_IDENTITY_IPOD_CLASSIC] = { 0x1261, 0x00130200, "MC293" },
-    [USB_IDENTITY_IPHONE_4]     = { 0x1297, 0x00111349, "MC676" },
+    [USB_IDENTITY_OWN]          = { 0,      0x00130200, "MC293", false },
+    [USB_IDENTITY_IPOD_VIDEO]   = { 0x1209, 0x000B0010, "MA002", false },
+    [USB_IDENTITY_IPOD_CLASSIC] = { 0x1261, 0x00130200, "MC293", false },
+    [USB_IDENTITY_IPHONE_4]     = { 0x1297, 0x00111349, "MC676", true  },
+    [USB_IDENTITY_IPHONE_5]     = { 0x12a8, 0x00111349, "MD297", true  },
 };
+#ifdef USB_IAP_IDENTITY_ONLY
+static int identity = USB_IDENTITY_IPOD_CLASSIC;
+#else
 static int identity = USB_IDENTITY_OWN;
+#endif
 
 void usb_set_identity(int new_identity)
 {
-    if(new_identity >= 0 && new_identity < (int)ARRAYLEN(identities))
+    if(new_identity >= USB_IDENTITY_FIRST &&
+       new_identity < (int)ARRAYLEN(identities) &&
+       new_identity != identity)
+    {
         identity = new_identity;
+        usb_car_setting_changed();
+    }
 }
 
 const struct usb_identity* usb_identity(void)

@@ -20,6 +20,21 @@
  * those tracks alone. One after a deletion, an Update, a Rebuild or a change
  * of format visits every folder, and only that kind removes the thumbnails of
  * folders that have gone and rewrites the lists of folders with no art.
+ *
+ * Parts, in order:
+ *   - the sizes, names and counts the screens ask for
+ *   - reading a thumbnail (.aat), and finding one by folder
+ *   - the palettes: each coverflow thumbnail's colours, kept
+ *   - purging, orphans and the format version
+ *   - the folder table and the stamp file
+ *   - making thumbnails: decode, scale, write, placeholders
+ *   - finding a folder's art and caching it; the no-art lists
+ *   - people: who has a picture, and where it is found
+ *   - books: ebook and audiobook covers
+ *   - the pass
+ *   - a playing track's embedded art, offered between passes
+ *   - checking one file (Check a File's Art)
+ *   - events, settings callbacks, the task and its marks
  ****************************************************************************/
 
 #include <stdio.h>
@@ -48,7 +63,7 @@
 #include "art_banner.h"
 #include "settings/settings.h"  /* global_settings.art_cache_* */
 #include "database/db_names.h"     /* split album artists */
-#include "database/db_featured.h"  /* DB_FEATURED_NAME_MAX */
+#include "database/db_featured.h"  /* the guests, and DB_FEATURED_NAME_MAX */
 #include "system/debug_log.h"
 #include "database/tagcache.h"
 #include "database/db_spoken.h"   /* which albums are books */
@@ -59,6 +74,7 @@
 #include "lcd.h"
 #include "draw/bmp.h"
 #include "draw/img_filter.h"
+#include "draw/palette_extract.h"   /* each cover's colours */
 #include "bitmaps/podboxnoart.h" /* shared "no art" placeholder for aa_ensure_fallback */
 #include "draw/image_load.h"
 #include "draw/jpeg_load.h"         /* a check reports a read made again */
@@ -67,6 +83,7 @@
 #include "system/appevents.h"
 #include "audio.h"
 #include "storage.h"
+#include "usb.h"                    /* usb_host_wants_storage() */
 #include "cpu.h"
 
 /* Define LOGF_ENABLE to enable logf output in this file */
@@ -431,16 +448,60 @@ static void aa_fallback_path(char *out, int out_len, int size_index)
              art_sizes[size_index].name);
 }
 
-/* Streaming area-average downscale of an open .aat into `bm` (fd is consumed).
+/* Streaming area-average downscale of an open .aat (fd is consumed).
  *
  * The source is read once, top to bottom: each destination row averages the
- * contiguous band of source rows that map to it, so at most a few source rows
- * are resident at a time (aat_band[]). Downscale only -- the WPS never asks for
- * more than the 300px cache. Returns the pixel byte count (like the decoders,
- * so load_image can add sizeof(struct bitmap)), or <= 0 on failure. */
-#define AAT_BAND_MAX 8    /* source rows resident per output row */
-static fb_data aat_band[AAT_BAND_MAX * ART_CACHE_MAX_DIM];
-/* Held while aat_band[] is in use: buffering, the art pass and the Report
+ * contiguous band of source rows that map to it. aat_buf[] is a window on the
+ * file, refilled in whole sectors from sector-aligned offsets into 16-byte
+ * aligned memory, which is what lets the disk DMA straight into it; the rows
+ * start 12 bytes in, after the header, so none starts a sector. A one-size
+ * load at the source's size reads straight into the bitmap. Downscale only --
+ * the WPS never asks for more than the 300px cache. */
+#define AAT_BAND_MAX 8    /* source rows averaged per output row */
+/* The largest logical sector of either player */
+#define AAT_SECTOR 2048
+#define AAT_BUF_BYTES (12 * AAT_SECTOR)
+static uint8_t aat_buf[AAT_BUF_BYTES] __attribute__((aligned(32)));
+/* Each output's first source column of each of its columns, and the end of
+ * the last */
+static unsigned short aat_sx[ART_CACHE_MULTI_MAX][ART_CACHE_MAX_DIM + 1];
+/* ceil(2^31 / n) for every pixel count n an average can have; the sum times
+ * it, >> 31, is the sum / n exactly (the ARM7 has no divide). [0] is 0. */
+#define AAT_RECIP_MAX (AAT_BAND_MAX * ART_CACHE_MAX_DIM)
+static uint32_t aat_recip[AAT_RECIP_MAX + 1];
+
+/* One output row: each of the dw pixels of out averages `rows` source rows of
+ * src (sw pixels apart) across columns [sx[x], sx[x + 1]). ARM has it in
+ * art_cache_arm.S; this is the simulator's, and the reference for that. */
+#ifdef CPU_ARM
+void aat_avg_row(fb_data *out, const fb_data *src, int sw, int rows,
+                 const unsigned short *sx, int dw, const uint32_t *recip);
+#else
+static void aat_avg_row(fb_data *out, const fb_data *src, int sw, int rows,
+                        const unsigned short *sx, int dw,
+                        const uint32_t *recip)
+{
+    for (int dx = 0; dx < dw; dx++)
+    {
+        int sx0 = sx[dx], sx1 = sx[dx + 1];
+        uint64_t m = recip[rows * (sx1 - sx0)];
+        unsigned r = 0, g = 0, b = 0;
+
+        for (int sy = 0; sy < rows; sy++)
+            for (int x = sx0; x < sx1; x++)
+            {
+                fb_data p = src[sy * sw + x];
+                r += RGB_UNPACK_RED(p);
+                g += RGB_UNPACK_GREEN(p);
+                b += RGB_UNPACK_BLUE(p);
+            }
+        out[dx] = LCD_RGBPACK((unsigned)((r * m) >> 31),
+                              (unsigned)((g * m) >> 31),
+                              (unsigned)((b * m) >> 31));
+    }
+}
+#endif
+/* Held while aat_buf[] is in use: buffering, the art pass and the Report
  * all read thumbnails, and read() locks only the file. */
 static struct mutex aat_mutex;
 
@@ -448,86 +509,178 @@ static struct mutex aat_mutex;
  * Reading a cached thumbnail                                              *
  * ---------------------------------------------------------------------- */
 
-int art_cache_load_aat(int fd, struct bitmap *bm, int max_size,
-                       const struct img_filter *filter)
+/* Source row range [sy0, sy0 + rows) that output row dy of dh averages */
+static int aat_rows(int dy, int dh, int sh, int *rows)
+{
+    int sy0 = dy * sh / dh;
+    int n = (dy + 1) * sh / dh - sy0;
+
+    *rows = n > AAT_BAND_MAX ? AAT_BAND_MAX : n; /* extreme ratios: the top */
+    return sy0;
+}
+
+bool art_cache_load_aat_multi(int fd, struct bitmap *const *bms, int n)
 {
     struct art_cache_header hdr;
-    int dw = bm->width, dh = bm->height;
-    int sw, sh, dy, dx;
-    int rc = dw * dh * FB_DATA_SZ;
+    int sw, sh, k;
 
+    if (n <= 0 || n > ART_CACHE_MULTI_MAX)
+        return false;
+
+    mutex_lock(&aat_mutex);
+
+    /* The window: aat_buf[0] is file offset `win`, and [win, hi) is read.
+     * The header comes in with the first sectors. */
+    off_t win = 0, hi;
     lseek(fd, 0, SEEK_SET);
-    if (read(fd, &hdr, sizeof(hdr)) != (ssize_t)sizeof(hdr) ||
-        hdr.magic != ART_CACHE_MAGIC || hdr.version != ART_CACHE_FORMAT_VERSION)
-        return -1;
+    hi = read(fd, aat_buf, AAT_BUF_BYTES);
+    if (hi < (off_t)sizeof(hdr))
+        goto fail;
+    memcpy(&hdr, aat_buf, sizeof(hdr));
+    if (hdr.magic != ART_CACHE_MAGIC || hdr.version != ART_CACHE_FORMAT_VERSION)
+        goto fail;
 
     /* This reads the file a band of rows at a time, so it can only make sense
      * of a row-major one. Refused rather than transposed: no caller wants a
      * column-major source, and silently reading one the wrong way round would
      * produce a plausible-looking but mirrored thumbnail. */
     if (hdr.layout != AA_ROWS)
-        return -1;
+        goto fail;
 
     sw = hdr.width;
     sh = hdr.height;
-    /* Both dimensions, not just the one that sizes aat_band[]. sh drives
-     * the row arithmetic below, and a header claiming a huge height
-     * overflows dy * sh, which can leave sy1 behind sy0 -- `rows` is then
-     * negative, the clamp above it only tests the high side, and read()
-     * takes it as a size_t. 300 is the largest the cache ever writes.
-     * A source too elongated to crop is stored non-square, and is refused:
-     * scaling it to the size asked for would stretch it. */
+    /* Both dimensions, not just the one that sizes aat_sx[]. sh drives
+     * aat_rows(), and a header claiming a huge height overflows dy * sh,
+     * giving a negative row count that the window check below passes and
+     * aat_avg_row() then indexes aat_recip[] with. 300 is the largest the
+     * cache ever writes. A source too elongated to crop is stored
+     * non-square, and is refused: scaling it would stretch it. */
     if (sw <= 0 || sh <= 0 || sw > ART_CACHE_MAX_DIM ||
-        sh > ART_CACHE_MAX_DIM || sw != sh ||
-        dw <= 0 || dh <= 0 || dw > sw || dh > sh)   /* downscale only */
-        return -1;
-    if ((size_t)dw * dh * FB_DATA_SZ > (size_t)max_size)
-        return -1;
-
-    mutex_lock(&aat_mutex);
-    for (dy = 0; dy < dh; dy++)
+        sh > ART_CACHE_MAX_DIM || sw != sh)
+        goto fail;
+    for (k = 0; k < n; k++)
     {
-        int sy0 = dy * sh / dh;
-        int sy1 = (dy + 1) * sh / dh;
-        int rows = sy1 - sy0;
-        fb_data *out = (fb_data *)bm->data + (size_t)dy * dw;
+        int dw = bms[k]->width, dh = bms[k]->height;
 
-        if (rows > AAT_BAND_MAX)
-            rows = AAT_BAND_MAX;    /* extreme ratios: sample the top of the band */
-        if (read(fd, aat_band, (size_t)rows * sw * FB_DATA_SZ) !=
-            (ssize_t)((size_t)rows * sw * FB_DATA_SZ))
+        if (dw <= 0 || dh <= 0 || dw > sw || dh > sh)   /* downscale only */
+            goto fail;
+    }
+
+    const off_t row_bytes = (off_t)sw * FB_DATA_SZ;
+    const off_t file_end = (off_t)sizeof(hdr) + sh * row_bytes;
+    bool ok = true;
+
+    /* One output, the source's size: the rows are the bitmap */
+    if (n == 1 && bms[0]->width == sw && bms[0]->height == sh)
+    {
+        lseek(fd, sizeof(hdr), SEEK_SET);
+        ok = read(fd, bms[0]->data, row_bytes * sh) == row_bytes * sh;
+        mutex_unlock(&aat_mutex);
+        return ok;
+    }
+
+    if (aat_recip[1] == 0)
+        for (unsigned m = 1; m <= AAT_RECIP_MAX; m++)
+            aat_recip[m] = ((1u << 31) + m - 1) / m;
+
+    int dy[ART_CACHE_MULTI_MAX];
+    for (k = 0; k < n; k++)
+    {
+        int dw = bms[k]->width;
+
+        for (int dx = 0; dx <= dw; dx++)
+            aat_sx[k][dx] = dx * sw / dw;
+        dy[k] = 0;
+    }
+
+    /* Each refill keeps the bytes from the first row an unfinished output
+     * row needs -- under AAT_BAND_MAX rows -- moved down to a 16-byte
+     * boundary, and reads on in whole sectors after them. hi stays a sector
+     * boundary until the file's end, and win a 16-byte one, so every read
+     * lands aligned. */
+
+    while (ok)
+    {
+        off_t low = file_end;
+        int rows;
+
+        /* every output row the window holds whole */
+        for (k = 0; k < n; k++)
         {
-            rc = -1;
+            struct bitmap *bm = bms[k];
+            int dw = bm->width, dh = bm->height;
+
+            while (dy[k] < dh)
+            {
+                int sy0 = aat_rows(dy[k], dh, sh, &rows);
+                off_t at = (off_t)sizeof(hdr) + sy0 * row_bytes;
+
+                if (at + rows * row_bytes > hi)
+                {
+                    if (at < low)
+                        low = at;
+                    break;
+                }
+                aat_avg_row((fb_data *)bm->data + (size_t)dy[k] * dw,
+                            (const fb_data *)(aat_buf + (at - win)),
+                            sw, rows, aat_sx[k], dw, aat_recip);
+                dy[k]++;
+            }
+        }
+        if (low == file_end)
+            break;                  /* all made */
+        if (hi >= file_end)
+        {
+            ok = false;             /* a row past the end: a short file */
             break;
         }
-        /* skip the remainder of a clamped band so the file stays aligned */
-        if (sy1 - sy0 > rows)
-            lseek(fd, (off_t)(sy1 - sy0 - rows) * sw * FB_DATA_SZ, SEEK_CUR);
 
-        for (dx = 0; dx < dw; dx++)
+        /* refill */
+        if (low >= hi)
         {
-            int sx0 = dx * sw / dw;
-            int sx1 = (dx + 1) * sw / dw;
-            unsigned r = 0, g = 0, b = 0, n = 0;
-            int sy, sx;
+            /* nothing kept: on from low's sector, which hi is at or before */
+            off_t to = low & ~(off_t)(AAT_SECTOR - 1);
 
-            for (sy = 0; sy < rows; sy++)
-                for (sx = sx0; sx < sx1; sx++)
-                {
-                    fb_data p = aat_band[sy * sw + sx];
-                    r += RGB_UNPACK_RED(p);
-                    g += RGB_UNPACK_GREEN(p);
-                    b += RGB_UNPACK_BLUE(p);
-                    n++;
-                }
-            out[dx] = n ? LCD_RGBPACK(r / n, g / n, b / n) : 0;
+            if (to > hi)
+                lseek(fd, to, SEEK_SET);
+            win = hi = to;
         }
+        else
+        {
+            off_t to = low & ~(off_t)15;
+
+            memmove(aat_buf, aat_buf + (to - win), hi - to);
+            win = to;
+        }
+        off_t want = (AAT_BUF_BYTES - (hi - win)) & ~(off_t)(AAT_SECTOR - 1);
+        if (want > file_end - hi)
+            want = file_end - hi;
+        ssize_t got = read(fd, aat_buf + (hi - win), want);
+        if (got <= 0)
+            ok = false;
+        else
+            hi += got;
     }
     mutex_unlock(&aat_mutex);
+    return ok;
 
-    if (rc > 0 && filter)
-        img_filter_apply_banded((fb_data *)bm->data, dw, dh, filter);
+fail:
+    mutex_unlock(&aat_mutex);
+    return false;
+}
 
+int art_cache_load_aat(int fd, struct bitmap *bm, int max_size,
+                       const struct img_filter *filter)
+{
+    int rc = bm->width * bm->height * FB_DATA_SZ;
+
+    if (bm->width <= 0 || bm->height <= 0 || rc > max_size)
+        return -1;
+    if (!art_cache_load_aat_multi(fd, &bm, 1))
+        return -1;
+    if (filter)
+        img_filter_apply_banded((fb_data *)bm->data, bm->width, bm->height,
+                                filter);
     return rc;
 }
 
@@ -623,6 +776,280 @@ static void aa_stamps_clear(void)
 
 static bool aa_check_abort(void);
 
+/* ---- the palettes ----
+ *
+ * Each coverflow thumbnail's palette, worked out from the bitmap as the
+ * thumbnail is written, so a screen's colours are a lookup rather than a
+ * read of the thumbnail at the moment it is wanted. Resident, open-addressed
+ * by key, and saved whole after a pass, an offer or a check; a completed
+ * pass keeps only the folders it reached, as the stamps do. Complete when
+ * every thumbnail there is has its palette here: a pass that finds it not --
+ * no file, another extractor's, or thumbnails made before palettes were kept
+ * -- reads each coverflow thumbnail lacking one. A record with key 0 holds
+ * that flag in the file. */
+#define AA_PALETTE_FILE    THUMBCACHE_DIR "/palettes.dat"
+#define AA_PALETTE_MAGIC   0x50414c54   /* "PALT" */
+#define AA_PALETTE_VERSION 1            /* the extractor's: a change refills */
+#define AA_PALETTE_SLOTS   8192         /* power of two, filled to 3/4 */
+#define AA_PALETTE_HAS     0x1          /* else its thumbnails have gone */
+#define AA_PALETTE_VIVID   0x2
+#define AA_PALETTE_DONE    0x4          /* the key-0 record: complete */
+
+struct aa_palette
+{
+    uint32_t key;
+    uint16_t dominant, accent, vivid, flags;
+};
+
+static struct aa_palette aa_palettes[AA_PALETTE_SLOTS];
+static struct aa_palette aa_palette_io[64];
+static int aa_palette_used;
+static bool aa_palettes_complete, aa_palettes_full, aa_palettes_dirty;
+
+static bool aa_was_visited(unsigned int h);
+
+static struct aa_palette *aa_palette_slot(unsigned int key, bool claim)
+{
+    unsigned int i = key & (AA_PALETTE_SLOTS - 1);
+    int n;
+
+    if (key == 0)
+        return NULL;
+    for (n = 0; n < AA_PALETTE_SLOTS; n++, i = (i + 1) & (AA_PALETTE_SLOTS - 1))
+    {
+        struct aa_palette *e = &aa_palettes[i];
+
+        if (e->key == key)
+            return e;
+        if (e->key != 0)
+            continue;
+        if (!claim)
+            return NULL;
+        if (aa_palette_used >= AA_PALETTE_SLOTS / 4 * 3)
+        {
+            aa_palettes_full = true;
+            return NULL;
+        }
+        aa_palette_used++;
+        e->key = key;
+        e->flags = 0;
+        return e;
+    }
+    return NULL;
+}
+
+/* The palette of a thumbnail just written under 'key' */
+static void aa_palette_note(unsigned int key, const struct bitmap *bm)
+{
+    struct found_palette p;
+    struct aa_palette *e;
+
+    if (!palette_extract(bm, &p) || !(e = aa_palette_slot(key, true)))
+        return;
+    e->dominant = p.dominant;
+    e->accent = p.accent;
+    e->vivid = p.vivid;
+    e->flags = AA_PALETTE_HAS | (p.has_vivid ? AA_PALETTE_VIVID : 0);
+    aa_palettes_dirty = true;
+}
+
+static void aa_palette_forget(unsigned int key)
+{
+    struct aa_palette *e = aa_palette_slot(key, false);
+
+    if (e && e->flags)
+    {
+        e->flags = 0;
+        aa_palettes_dirty = true;
+    }
+}
+
+static void aa_palette_copy(unsigned int from, unsigned int to)
+{
+    struct aa_palette *f = aa_palette_slot(from, false), *t;
+
+    if (!f || !f->flags)
+        aa_palette_forget(to);
+    else if ((t = aa_palette_slot(to, true)))
+    {
+        *t = *f;
+        t->key = to;
+        aa_palettes_dirty = true;
+    }
+}
+
+/* Every thumbnail gone: none lacks its palette */
+static void aa_palettes_clear(void)
+{
+    memset(aa_palettes, 0, sizeof(aa_palettes));
+    aa_palette_used = 0;
+    aa_palettes_full = false;
+    aa_palettes_complete = true;
+    aa_palettes_dirty = true;
+    remove(AA_PALETTE_FILE);
+}
+
+static void aa_palettes_load(void)
+{
+    struct libfile_header h;
+    uint32_t left;
+    int fd, n, i;
+
+    memset(aa_palettes, 0, sizeof(aa_palettes));
+    aa_palette_used = 0;
+    aa_palettes_complete = aa_palettes_full = aa_palettes_dirty = false;
+    fd = libfile_open(AA_PALETTE_FILE, AA_PALETTE_MAGIC, AA_PALETTE_VERSION,
+                      sizeof(struct aa_palette), &h, NULL);
+    if (fd < 0)
+        return;
+    left = h.count;
+    while (left > 0
+           && (n = read(fd, aa_palette_io, sizeof(aa_palette_io))) > 0)
+    {
+        n = MIN((uint32_t)n / sizeof(aa_palette_io[0]), left);
+        left -= n;
+        for (i = 0; i < n; i++)
+        {
+            struct aa_palette *e;
+
+            if (aa_palette_io[i].key == 0)
+                aa_palettes_complete =
+                    (aa_palette_io[i].flags & AA_PALETTE_DONE) != 0;
+            else if ((e = aa_palette_slot(aa_palette_io[i].key, true)))
+                *e = aa_palette_io[i];
+        }
+    }
+    close(fd);
+}
+
+/* 'reached' keeps only the folders a completed pass reached */
+static void aa_palettes_save(bool reached)
+{
+    struct libfile_writer w;
+    bool ok;
+    int i, n = 0;
+
+    if (!aa_palettes_dirty && !reached)
+        return;
+    if (!libfile_begin(&w, AA_PALETTE_FILE, AA_PALETTE_MAGIC,
+                       AA_PALETTE_VERSION, sizeof(struct aa_palette), NULL))
+    {
+        aa_io_failed = true;
+        return;
+    }
+    memset(&aa_palette_io[0], 0, sizeof(aa_palette_io[0]));
+    aa_palette_io[n++].flags = aa_palettes_complete ? AA_PALETTE_DONE : 0;
+    ok = true;
+    for (i = 0; ok && i < AA_PALETTE_SLOTS; i++)
+    {
+        const struct aa_palette *e = &aa_palettes[i];
+
+        if (!(e->flags & AA_PALETTE_HAS)
+            || (reached && !aa_was_visited(e->key)))
+            continue;
+        aa_palette_io[n++] = *e;
+        if (n == (int)ARRAYLEN(aa_palette_io))
+        {
+            ok = libfile_write(&w, aa_palette_io, sizeof(aa_palette_io), n);
+            n = 0;
+        }
+    }
+    if (ok && n)
+        ok = libfile_write(&w, aa_palette_io, n * sizeof(aa_palette_io[0]), n);
+    if (!libfile_finish(&w, ok))
+        aa_io_failed = true;
+    else
+        aa_palettes_dirty = false;
+}
+
+/* The coverflow thumbnails made before palettes were kept, or by another
+ * extractor: each one lacking its palette read and worked out. 'buf' holds a
+ * thumbnail. False when stopped. */
+static bool aa_palettes_fill(void *buf, size_t size)
+{
+    int s = art_cache_size_index("coverflow");
+    int filled = 0;
+    DIR *d;
+    struct dirent *e;
+    bool stopped = false;
+
+    if (aa_palettes_complete)
+        return true;
+    if (s < 0)
+    {
+        aa_palettes_complete = aa_palettes_dirty = true;
+        return true;
+    }
+    snprintf(aa_check_path, sizeof(aa_check_path), THUMBCACHE_DIR "/%s",
+             art_sizes[s].name);
+    d = opendir(aa_check_path);
+    while (d && (e = readdir(d)) != NULL)
+    {
+        struct art_cache_header hdr;
+        struct bitmap bm;
+        const struct aa_palette *known;
+        unsigned long key;
+        char *end;
+        size_t bytes;
+        int fd;
+
+        if (strlen(e->d_name) != 12 || strcasecmp(e->d_name + 8, ".aat"))
+            continue;
+        key = strtoul(e->d_name, &end, 16);
+        known = aa_palette_slot(key, false);
+        if (end != e->d_name + 8 || (known && (known->flags & AA_PALETTE_HAS)))
+            continue;
+        if (aa_check_abort())
+        {
+            stopped = true;
+            break;
+        }
+        /* What Background Tasks shows in place of the folder being walked */
+        snprintf(aa_dir, sizeof(aa_dir), "Album colours: %d", filled);
+        aa_cache_path(aa_out_path, sizeof(aa_out_path), s, key);
+        fd = open(aa_out_path, O_RDONLY);
+        if (fd < 0)
+            continue;
+        if (read(fd, &hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr)
+            && hdr.magic == ART_CACHE_MAGIC
+            && hdr.version == ART_CACHE_FORMAT_VERSION
+            && (bytes = (size_t)hdr.width * hdr.height * FB_DATA_SZ) <= size
+            && read(fd, buf, bytes) == (ssize_t)bytes)
+        {
+            bm.width = hdr.width;
+            bm.height = hdr.height;
+            bm.format = FORMAT_NATIVE;
+            bm.data = buf;
+            aa_palette_note(key, &bm);
+            filled++;
+        }
+        close(fd);
+        yield();
+    }
+    if (d)
+        closedir(d);
+    if (!stopped)
+        aa_palettes_complete = aa_palettes_dirty = true;
+    debug_log(DEBUG_LOG_ARTCACHE, "palettes: %d worked out%s", filled,
+              stopped ? ", stopped" : "");
+    return !stopped;
+}
+
+bool art_cache_palette(unsigned int key, struct found_palette *out,
+                       bool *known)
+{
+    const struct aa_palette *e = aa_palette_slot(key, false);
+
+    *known = aa_palettes_complete && !aa_palettes_full;
+    if (!e || !(e->flags & AA_PALETTE_HAS))
+        return false;
+    out->dominant = e->dominant;
+    out->accent = e->accent;
+    out->vivid = e->vivid;
+    out->has_vivid = (e->flags & AA_PALETTE_VIVID) != 0;
+    return true;
+}
+
 /* Delete every cached thumbnail of every size (the directories themselves stay).
  * Stops for USB or a shutdown, with no stamp file, so the next pass purges the
  * rest; the format is recorded only once every size is empty. */
@@ -642,6 +1069,7 @@ static void aa_purge_thumbs(void)
     remove(AA_NOART_ALBUMS);
     remove(AA_NOART_ARTISTS);
     remove(AA_STAMP_FILE);
+    aa_palettes_clear();
 #ifndef DBTOOL
     art_banner_forget();
 #endif
@@ -813,6 +1241,9 @@ static bool aa_artifact_ok(void)
 
     aa_offer_posted = false;
     if (!aa_format_current())
+        return false;
+    /* A pass works out the palettes the thumbnails lack */
+    if (!aa_palettes_complete && !aa_palettes_full)
         return false;
 
     for (i = 0; i < ART_CACHE_NUM_SIZES; i++)
@@ -1131,6 +1562,7 @@ static void aa_remove_thumbs(unsigned int dh)
     int s;
 
     aa_generation++;
+    aa_palette_forget(dh);
     for (s = 0; s < ART_CACHE_NUM_SIZES; s++)
     {
         aa_cache_path(aa_check_path, sizeof(aa_check_path), s, dh);
@@ -1227,7 +1659,9 @@ static void aa_crop_center(void *buf, int tw, int th, int dim)
 
 /* Write a native (row-major fb_data) bitmap to a .aat file: the shared header
  * followed by the pixels. Removes the file on a short write. */
-static bool aa_write_aat(const char *out_path, struct bitmap *bm, int size_index)
+/* 'key' is the folder's, for its palette: 0 for a placeholder */
+static bool aa_write_aat(const char *out_path, struct bitmap *bm,
+                         int size_index, unsigned int key)
 {
     struct art_cache_header hdr;
     size_t bytes;
@@ -1292,7 +1726,67 @@ static bool aa_write_aat(const char *out_path, struct bitmap *bm, int size_index
         remove(aa_tmp_path);
     }
     else
+    {
         aa_generation++;
+        if (key && size_index == art_cache_size_index("coverflow"))
+            aa_palette_note(key, bm);
+    }
+    return ok;
+}
+
+/* The stamp rides in the header's pad, which every reader ignores */
+bool art_cache_line_in(char *out, int out_len, uint16_t stamp)
+{
+    struct art_cache_header hdr;
+    int s = art_cache_size_index("wps");
+    int fd;
+    bool ok;
+
+    if (s < 0)
+        return false;
+    snprintf(out, out_len, THUMBCACHE_DIR "/%s/linein.aat",
+             art_sizes[s].name);
+    fd = open(out, O_RDONLY);
+    if (fd < 0)
+        return false;
+    ok = read(fd, &hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr) &&
+         hdr.magic == ART_CACHE_MAGIC &&
+         hdr.version == ART_CACHE_FORMAT_VERSION && hdr.pad == stamp;
+    close(fd);
+    return ok;
+}
+
+/* aa_write_aat()'s file, written apart from it: playback calls this, and
+ * aa_tmp_path belongs to the pass. The "wps" size is stored by rows. */
+bool art_cache_line_in_write(const struct bitmap *bm, uint16_t stamp)
+{
+    char path[MAX_PATH], tmp[MAX_PATH];
+    struct art_cache_header hdr = {
+        .magic = ART_CACHE_MAGIC, .version = ART_CACHE_FORMAT_VERSION,
+        .width = bm->width, .height = bm->height, .layout = AA_ROWS,
+        .pad = stamp,
+    };
+    size_t bytes = (size_t)bm->width * bm->height * FB_DATA_SZ;
+    bool ok;
+    int fd;
+
+    if (art_cache_line_in(path, sizeof(path), stamp))
+        return true;
+    if (art_cache_size_index("wps") < 0)
+        return false;
+    aa_ensure_dirs();
+    snprintf(tmp, sizeof(tmp), "%.*s.new", (int)strlen(path) - 4, path);
+    fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd < 0)
+        return false;
+    ok = write(fd, &hdr, sizeof(hdr)) == (ssize_t)sizeof(hdr) &&
+         write(fd, bm->data, bytes) == (ssize_t)bytes;
+    if (close(fd) < 0)
+        ok = false;
+    if (ok)
+        ok = rename(tmp, path) == 0;
+    if (!ok)
+        remove(tmp);
     return ok;
 }
 
@@ -1320,8 +1814,8 @@ static void aa_note_decode(int size_index, const char *what, int retries,
 }
 
 static bool aa_generate_one(const struct aa_src *src, int size_index,
-                            const char *out_path, void *workbuf,
-                            size_t workbuf_sz)
+                            unsigned int dh, const char *out_path,
+                            void *workbuf, size_t workbuf_sz)
 {
     int dim = art_sizes[size_index].dim;
     bool cover = art_sizes[size_index].fit == AA_FIT_COVER && !aa_book;
@@ -1369,7 +1863,7 @@ static bool aa_generate_one(const struct aa_src *src, int size_index,
         bm.height = dim;
     }
 
-    ok = aa_write_aat(out_path, &bm, size_index);
+    ok = aa_write_aat(out_path, &bm, size_index, dh);
     aa_note_decode(size_index, ok ? "ok" : "not saved", retries, refails);
     return ok;
 }
@@ -1459,7 +1953,7 @@ static bool aa_generate_chained(int size_index, unsigned int dh,
         ret = art_cache_load_aat(fd, &bm, (int)workbuf_sz, NULL);
         close(fd);
 
-        if (ret > 0 && aa_write_aat(out_path, &bm, size_index))
+        if (ret > 0 && aa_write_aat(out_path, &bm, size_index, dh))
         {
             char from[16];
 
@@ -1483,7 +1977,7 @@ static void aa_generate_size(const struct aa_src *src, int size_index,
         aa_generate_chained(size_index, dh, out_path, workbuf, workbuf_sz))
         return;
 
-    aa_generate_one(src, size_index, out_path, workbuf, workbuf_sz);
+    aa_generate_one(src, size_index, dh, out_path, workbuf, workbuf_sz);
 }
 
 /* Area-average downscale of a native (fb_data) image. Used only for the
@@ -1541,7 +2035,7 @@ static void aa_render_placeholder(const fb_data *src, int sw, int sh,
         bm.width = dim;
         bm.height = dim;
         bm.format = FORMAT_NATIVE;
-        aa_write_aat(path, &bm, s);
+        aa_write_aat(path, &bm, s, 0);
         yield();
     }
 }
@@ -1794,7 +2288,8 @@ static void aa_log_miss(const char *kind, const char *dir)
 /* One full generation pass: walk every track filename, dedup by directory,
  * resolve folder art, and render any missing thumbnails; then the books, then
  * the people. Returns BG_INTERRUPTED if it was aborted (USB/DB busy/no memory)
- * and BG_FAILED if the database could not be read to the end. */
+ * and BG_FAILED if the database could not be read to the end or a thumbnail
+ * could not be written. */
 /* The two miss lists a pass is writing. One open file each for the whole pass
  * rather than an open/append/close per folder, which on a library with a lot
  * of coverless folders would be thousands of them. */
@@ -1858,7 +2353,8 @@ static size_t aa_work_bytes(void)
  * whole library, one settles pictures, and one, only when needed, gives the
  * people whose named folder had no image their fallback -- which cannot be
  * tried before every named folder has been. Then one crawl of the track
- * artists' names settles those who are no album artist.
+ * artists' names settles those who are no album artist, and one of
+ * Featured Artists' guests those whom only a title or a shared tag credits.
  *
  * The first walk also notes which folders hold more than one book of a kind,
  * whose images are then no book's cover, so a book's own cover is settled on
@@ -2318,6 +2814,9 @@ static bool aa_adopt(unsigned int from, unsigned int to, bool move,
                  : !aa_copy_file(aa_check_path, aa_out_path, buf, size))
             return false;
     }
+    aa_palette_copy(from, to);
+    if (move)
+        aa_palette_forget(from);
     return true;
 }
 
@@ -2523,6 +3022,10 @@ static void aa_people_spare(bool *aborted)
         aa_unreached = true;
         return;
     }
+    /* Featured Artists' guests are known only from a table built from the
+     * RAM copy, so their pictures are not spared here: the sweep must wait */
+    if (aa_central_people() && global_settings.featured_artists)
+        aa_unreached = true;
     if (!tagcache_search(&tcs, tag_albumartist))
     {
         aa_unreached = true;
@@ -2752,6 +3255,53 @@ static void aa_split_artists(const struct aa_people_ctx *c)
     }
 }
 
+/* Featured Artists' guests, whom a title or another artist's tag may be all
+ * that credits: their picture from /Artwork/People. Not counted, nor listed
+ * as missing, as a guest is not one of the library's artists. A table not
+ * there to read leaves the pass short, or the orphan sweep would take the
+ * pictures of guests it did not reach. */
+static void aa_guests(const struct aa_people_ctx *c)
+{
+    int since_yield = 0;
+
+    if (!aa_central_people() || !global_settings.featured_artists)
+        return;                         /* no picture to make */
+    if (!db_featured_active())
+    {
+        aa_unreached = true;
+        return;
+    }
+    for (int n = 0; !*c->aborted; n++)
+    {
+        /* Copied, as finding a person yields and the table can be rebuilt
+         * meanwhile; stopped once it no longer stands for this database */
+        char name[DB_FEATURED_NAME_MAX + 1];
+        unsigned int key;
+
+        if (++since_yield >= 16)
+        {
+            since_yield = 0;
+            yield();
+        }
+        if (aa_check_abort() || tagcache_is_busy())
+        {
+            *c->aborted = true;
+            break;
+        }
+        if (!db_featured_active())
+        {
+            aa_unreached = true;
+            break;
+        }
+        if (n >= db_featured_count())
+            break;
+        strmemccpy(name, db_featured_name(n), sizeof(name));
+        key = art_name_hash(name);
+        if (key && !aa_person_get(key, false))
+            aa_named_person(name, c);
+    }
+}
+
 /* Every person's picture, once the album walk and the books are done */
 static bool aa_people_pass(void *workbuf, size_t worksz, bool *aborted)
 {
@@ -2783,6 +3333,7 @@ static bool aa_people_pass(void *workbuf, size_t worksz, bool *aborted)
     aa_people_report();
     aa_track_artists(&c);
     aa_split_artists(&c);
+    aa_guests(&c);
     return !*aborted;
 }
 
@@ -2981,6 +3532,7 @@ static enum bg_result aa_run_pass(void)
     aa_reread_tags = art_cache_task.done_marks.entries < 0
                      && aa_scheme_began >= AA_SCHEME;
     aa_split = db_names_ensure();
+    db_featured_ensure();               /* the guests, for aa_guests() */
     wh = core_alloc(worksz);
     if (wh <= 0)
         return BG_INTERRUPTED; /* not enough free memory right now */
@@ -3178,6 +3730,12 @@ static enum bg_result aa_run_pass(void)
     cpu_boost(false); /* balances the boost above (skipped on the goto-out path) */
 
 out:
+    if (!aborted && !failed)
+    {
+        cpu_boost(true);
+        aborted = !aa_palettes_fill(workbuf, worksz);
+        cpu_boost(false);
+    }
     /* What the walk did not visit is not missing when it saw only the
      * added tracks, or could not reach all it saw */
     completed = !aborted && !failed && !aa_io_failed
@@ -3187,9 +3745,15 @@ out:
         aa_remove_orphans();
     /* An interrupted move to new keys is taken up again by the next pass.
      * Without the RAM copy nothing moves, and the folders' keys are the ones
-     * in use, so that pass records the scheme all the same. */
-    aa_stamps_save(completed, aborted || failed || aa_io_failed
-                              ? aa_scheme_began : AA_SCHEME);
+     * in use, so that pass records the scheme all the same. A pass stopped
+     * for a USB host writes nothing more: the host is waiting for the disk,
+     * and the next pass adopts the thumbnails left unstamped. */
+    if (!aborted || !usb_host_wants_storage())
+    {
+        aa_stamps_save(completed, aborted || failed || aa_io_failed
+                                  ? aa_scheme_began : AA_SCHEME);
+        aa_palettes_save(completed);
+    }
     aa_stamps = NULL;
     aa_visited = NULL;
     core_unpin(wh);
@@ -3333,6 +3897,7 @@ static void aa_handle_offer(void)
      * where the loop stopped short, so the pass makes what is missing. */
     if (aa_thumbs_exist(dh))
         aa_stamp_append(dh, AA_STAMP_EMBEDDED);
+    aa_palettes_save(false);
 
     core_unpin(wh);
     core_free(wh);
@@ -3629,6 +4194,7 @@ out:
         aa_note("\nArtwork could not be saved.");
     else if (aa_chk_track[0] || aa_chk_ebook)
         aa_note("\nNow Playing updates on the next track.");
+    aa_palettes_save(false);
     aa_stamps = NULL;
     aa_visited = NULL;
     core_unpin(wh);
@@ -3863,6 +4429,7 @@ enum bg_result art_cache_tool_run(bool rebuild)
     struct bg_marks covered;
     enum bg_result result;
 
+    aa_palettes_load();
     if (rebuild)
     {
         aa_purge_thumbs();
@@ -3883,6 +4450,11 @@ enum bg_result art_cache_tool_run(bool rebuild)
     }
     return result;
 }
+
+bool art_cache_tool_write_failed(void)
+{
+    return aa_io_failed;
+}
 #endif /* DBTOOL */
 
 struct bg_task art_cache_task =
@@ -3901,6 +4473,7 @@ void art_cache_init(void)
 {
     cache_busy = false;
     mutex_init(&aat_mutex);
+    aa_palettes_load();
 
     /* A header per boot, so each run's lines start from a readable point --
      * and so the file exists from boot however the setting was set. Settings

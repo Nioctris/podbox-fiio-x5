@@ -94,7 +94,7 @@ Ordered by how much they own, as above:
 
 | Directory | Rule |
 |---|---|
-| `draw/` | Stateless drawing. Knows pixels; knows nothing about features. viewport, line, text_wrap, scrollbar, round_rect, progress_bar, icon, bmp, resize, jpeg decode and encode, png decode, image_load (the one entry point that picks the decoder by content), screen_access. |
+| `draw/` | Stateless drawing. Knows pixels; knows nothing about features. viewport, line, text_wrap, tilt (a cover turned in perspective), scrollbar, round_rect, progress_bar, icon, bmp, resize, jpeg decode and encode, png decode, image_load (the one entry point that picks the decoder by content), screen_access. |
 | `widgets/` | Reusable controls. Called by someone else, hand control back. list, dialog, dialog_prose, yesno, splash, option_select, colour picker, folder select, keyboard, menu, text_box. |
 | `screens/` | Full screens. Navigated *to*; run their own loop until the user leaves. |
 | `viewers/` | File-format applications: their own model, view and input. `text_viewer/` (streaming document engine), `image_viewer/`, `lyric_viewer/`, `playback_viewer/` (the Playback Report), properties, playing_time, and the text reel behind the credits and About pages. |
@@ -109,20 +109,20 @@ Ordered by how much they own, as above:
 - `covers/` — cover flow: album covers, artist portraits
 - `playback/` — wps, track info, quick screen
 - `settings/` — the settings screens, every `*_settings` file
-- `system/` — debug menu, log viewer, usb, runtime info, time set, the three
+- `system/` — debug menu, log viewer, usb, the card-removed screen, runtime info, time set, the three
   searches (database, files, playlist names), background tasks, art health,
   the sound scan and its library summary, the beat and sound-probe debug
   screens, about
 
-and at the top level: bookmark, context_menu, shortcuts, main_menu, and the two
-menu editors behind it (main_menu_config, music_menu_config).
+and at the top level: bookmark, context_menu, shortcuts, main_menu, and the
+menu editor behind it (main_menu_config).
 
 ### Services
 
 | Directory | Contents |
 |---|---|
 | `settings/` | The settings model and its table. |
-| `input/` | Buttons, actions, keymaps. |
+| `input/` | Buttons, actions, keymaps; `pad.h` names the roles of the buttons code reads directly. |
 | `speech/` | Voice output -- recorded clips and the speech synthesiser -- and translation. |
 | `system/` | Cross-cutting glue: shutdown and system events, the activity stack, string/path helpers, time formatting, volume, and `app_util` (assorted small UI helpers). |
 
@@ -131,6 +131,7 @@ menu editors behind it (main_menu_config, music_menu_config).
 | Directory | Contents |
 |---|---|
 | `iap/` | Apple accessory protocol. `iap-library` is the library every iAP transport browses — serial, USB iAP and iAP2 — reached from `firmware/usbstack` through `api/iap_library.h`. `iap-artwork` and `iap-chapters` are shared the same way, through `api/iap_artwork.h` and `api/iap_chapters.h`. |
+| `bluetooth/` | Bluetooth audio out, where a player has the radio (`HAVE_BLUETOOTH`): bringing up Bluedroid (`lib/bluedroid`) and its device list, A2DP to headphones through a PCM sink of its own, AVRCP buttons and volume, the headphones' battery over HFP (`hfp_at`), and the A2DP encoders (`codecs/`). The radio itself is the board file's, through `firmware/export/bt_hci.h`. |
 | `sim/` | What the desktop simulator needs and hardware does not. Built only in a simulator build, and **read `sim/README.md` before adding a `#ifdef SIMULATOR` anywhere** — the rule is that a shim fails the way the caller already handles. |
 | `api/` | The headers that `firmware/` and `lib/` include by name. **Read `api/README.md` before touching anything here** — moving a header inside `apps-ipod/` can break a file outside it that you cannot edit. |
 

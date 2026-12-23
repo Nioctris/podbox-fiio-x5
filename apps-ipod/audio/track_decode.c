@@ -38,7 +38,7 @@
 
 extern struct codec_api ci;   /* from codecs.c */
 
-static int              fd;
+static int              fd = -1;
 static off_t            file_len;
 
 static unsigned char   *window;
@@ -77,7 +77,13 @@ static volatile bool    codec_borrowed;
 
 /** The file window **/
 
-/* Refill the window so that it starts at 'pos'. False on a read that failed
+/* A refill starts at the sector holding the position: whole sectors then
+ * land at a cache-aligned address and the disk reads them by DMA. Read to
+ * any other address, they fall back to the CPU copying each word, which
+ * cost FLAC a quarter of its decode time. */
+#define WINDOW_ALIGN 512
+
+/* Refill the window so that it holds 'pos'. False on a read that failed
  * or a position past the end. */
 static bool window_fill_at(off_t pos)
 {
@@ -86,6 +92,7 @@ static bool window_fill_at(off_t pos)
     if (pos < 0 || pos >= file_len)
         return false;
 
+    pos &= ~(off_t)(WINDOW_ALIGN - 1);
     if (lseek(fd, pos, SEEK_SET) != pos)
         return false;
 
@@ -114,10 +121,10 @@ static bool window_cover(size_t want)
 {
     off_t used = dci.curpos - window_at;
 
-    /* Nothing can supply more than the window holds, and asking would refill
-     * on every call for the whole of a large read. */
-    if (want > window_sz)
-        want = window_sz;
+    /* Nothing can supply more than the window holds past a refill's start,
+     * and asking would refill on every call for the whole of a large read. */
+    if (want > window_sz - (WINDOW_ALIGN - 1))
+        want = window_sz - (WINDOW_ALIGN - 1);
 
     if (used >= 0 && (size_t)used < window_fill)
     {
@@ -469,6 +476,13 @@ const char *track_decode_cop_why(void)
 #endif
 }
 
+static void close_file(void)
+{
+    if (fd >= 0)
+        close(fd);
+    fd = -1;
+}
+
 int track_decode_run(const char *path,
                      unsigned long start_ms, unsigned long length_ms,
                      void *buf, size_t bufsz,
@@ -492,14 +506,14 @@ int track_decode_run(const char *path,
     memset(&id3, 0, sizeof (id3));
     if (!get_metadata(&id3, fd, path))
     {
-        close(fd);
+        close_file();
         return TRACK_DECODE_NO_CODEC;
     }
 
     codec_fn = get_codec_filename(id3.codectype);
     if (codec_fn == NULL)
     {
-        close(fd);
+        close_file();
         return TRACK_DECODE_NO_CODEC;
     }
 
@@ -511,10 +525,11 @@ int track_decode_run(const char *path,
     file_len    = ffilesize(fd);
     if (file_len <= 0)
     {
-        close(fd);
+        close_file();
         return TRACK_DECODE_NO_FILE;
     }
 
+    CACHEALIGN_BUFFER(buf, bufsz);
     window      = buf;
     window_sz   = bufsz;
     window_at   = 0;
@@ -593,7 +608,7 @@ int track_decode_run(const char *path,
     if (codec_load_file(codec_fn, &dci) < 0)
     {
         codec_borrowed = false;
-        close(fd);
+        close_file();
         return TRACK_DECODE_NO_CODEC;
     }
 
@@ -607,7 +622,7 @@ int track_decode_run(const char *path,
 
     codec_close();
     codec_borrowed = false;
-    close(fd);
+    close_file();
 
     stats.codec_status = status;
     stats.last_pos = (unsigned long)dci.curpos;
@@ -634,4 +649,10 @@ void track_decode_get_stats(struct track_decode_stats *out)
 bool track_decode_busy(void)
 {
     return codec_borrowed;
+}
+
+void track_decode_abandon(void)
+{
+    close_file();
+    codec_borrowed = false;
 }

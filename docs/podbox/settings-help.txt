@@ -36,7 +36,7 @@ have boosted.
 
 Boosting a band without precut can push the signal past what the output can
 represent, which clips and sounds harsh. While Auto Headroom is on it is set
-for you, and a value set here lasts only until the next EQ change.
+for you and reads Auto; turn Auto Headroom off to set it yourself.
 
 [antiskip]
 How much audio is read ahead and held in memory before the disk is allowed to
@@ -86,8 +86,39 @@ Inaudible on almost all material through headphones.
 
 Automatic adds it only where it is needed. A 16-bit file plays exactly as it is
 in the file, bit for bit, unless Replaygain or a sound effect changes it; 24-bit
-and lossy files are dithered. A USB DAC gets the same, with the volume at 0 dB
-or above. Always dithers everything.
+and lossy files are dithered. A USB DAC gets the same at any volume if it has
+its own volume control, and otherwise at 0 dB or above. Always dithers
+everything.
+
+[codec supply full]
+Powers the audio chip at 3.0 V, as Apple's firmware does, instead of 2.5 V. On
+paper that is a little less hiss and a little more headroom before loud music
+distorts.
+
+Changed while a track is playing or paused, it takes effect the next time the
+player starts.
+
+[codec reference]
+How firmly the audio chip holds the middle voltage its outputs swing around.
+Low Power is the long-standing default; Normal is the chip maker's value for
+playback, and may lower hiss a little. The difference has not been measured on
+a player, so listen to both.
+
+[headphone amp supply]
+How the headphone amplifier is powered. Adaptive moves it between a low and a
+high supply as the music needs, which saves battery; Full keeps it on the high
+one at all times, which costs some battery. The difference has not been
+measured on a player, so listen to both.
+
+[roll_off]
+Which digital filter the DAC uses above the audible range. Sharp is the usual
+choice; Slow, Short and Bypass give up some of its cut-off for less ringing
+or delay. The differences are slight, so listen to each.
+
+[headphone lineout select]
+Whether the jack is treated as headphones or line out. Auto decides from what
+is plugged in; Headphone or Line Out holds it there, for a plug the player
+misjudges.
 
 [disk spindown]
 How long the drive sits idle before it is allowed to stop.
@@ -98,9 +129,9 @@ nothing at all on one with an SSD fitted.
 [battery capacity]
 The capacity of the cell actually fitted, in mAh.
 
-Only affects the runtime estimate, not charging. Worth correcting after a
-battery replacement, since a new cell is often a different size from the
-original.
+Only affects the runtime estimate and Turn Off After Sleep's Auto, not
+charging. Worth correcting after a battery replacement, since a new cell is
+often a different size from the original.
 
 [debug log battery]
 Writes a line a minute to battery.csv in the .rockbox/logs folder: the battery
@@ -173,14 +204,54 @@ Output level, and the same value the volume buttons move. Shown in decibels
 below maximum, so -25 dB is quieter than -10 dB.
 
 [volume limit]
-A ceiling the volume control cannot pass. Useful with sensitive earphones,
-where the usable range is squeezed into the bottom of the scale.
+A ceiling the volume control cannot pass, and the top of the volume bar.
+Raise it above 0 dB for headphones that need more power; lower it for
+sensitive earphones, so the bar's whole length is usable.
+
+[action: Sound Profiles]
+Saves the EQ, tone, effects, Replaygain and Dithering under a name, so each
+pair of headphones keeps its own EQ, crossfeed and room. The volume, Maximum
+Volume Limit and the audio chip's own settings stay as they are. Pick one to
+load it;
+its context menu saves over it, renames or deletes it. Set Select Action to
+Next Sound Profile to switch between them while listening.
+
+[action: Take Hearing Test]
+Plays quiet tones to one ear at a time, and you turn each until it is only
+just there. Take it somewhere quiet, wearing the headphones you listen with;
+it takes about three minutes. A headphone correction, if set, is folded into
+the tones, so the result describes your ears rather than your headphones. It
+compares your ears and frequencies with each other; it is not a medical
+test.
+
+[action: Hearing Result]
+The kept test as a chart, lower meaning a tone had to be louder to be heard.
+The wheel changes Hearing Correction's strength as you look, and the footer
+shows the largest boost it makes and where.
+
+[hearing correction]
+Boosts what each ear hears less well, from the kept hearing test: Light
+makes up a quarter of the shortfall, Medium a third and Strong half, never
+more than 8 dB. The music is turned down by the largest boost and the volume
+raised to match, so it stays as loud as it was. With the EQ's Fewer Filters
+on, it plays inside the EQ and costs almost nothing.
 
 [bass]
 Lifts or cuts the low end. Bass Cutoff decides how far up it reaches.
 
 [treble]
 Lifts or cuts the high end. Treble Cutoff decides how far down it reaches.
+
+[loudness]
+Quiet music loses its bass first. This lifts the bass as you turn the volume
+down below the Reference Volume, by as much as your ears lose, so it keeps the
+balance it has when loud. Off on a dock, car or USB DAC.
+
+[loudness reference]
+The volume you play music loud at with these headphones. At or above it
+Loudness Compensation does nothing; below it the bass lift grows as you turn
+down, up to 12 dB. It can be set up to +6 dB on the iPod Video and the iPod
+4G, and +12 dB on the iPod Classic.
 
 [balance]
 Shifts the output towards one ear. Meant for correcting a hearing difference or
@@ -189,12 +260,13 @@ a worn earphone, not for effect.
 [channels]
 What ends up in each ear: normal stereo, both channels mixed to mono, one
 channel in both ears, the two swapped, or karaoke, which cancels whatever is
-common to both and so removes most centred vocals.
+common to both and so removes most centred vocals. Custom sets the width with
+Stereo Width.
 
 Mono is the useful one if you often listen with a single earbud.
 
 [stereo_width]
-Widens or narrows the stereo image. Below 100% pulls it towards mono; above
+Shown when Channels is Custom. Widens or narrows the stereo image. Below 100% pulls it towards mono; above
 pushes it apart, which can sound impressive briefly and tiring for long.
 
 [volume fade]
@@ -210,6 +282,14 @@ Bleeds a little of each channel into the other, with a delay, so headphones
 sound less like two separate sources bolted to your head.
 
 Most noticeable on older recordings mixed hard left and right.
+
+Virtual Speakers places the music on a pair of speakers in front of you,
+using measurements of how heads and ears hear them. It is quieter than Off,
+so it never clips. Direct Gain and the settings below it shape Custom only.
+
+[crossfeed angle]
+How far either side of straight ahead Virtual Speakers puts its speakers. 30
+Degrees is the usual stereo setup; 45 Degrees is wider.
 
 [crossfeed direct gain]
 The level of the sound that reaches the ear it was mixed for. Lowering it makes
@@ -228,6 +308,57 @@ than like an echo.
 The frequency above which the crossfed signal -- the part bled into the
 opposite ear -- starts being dulled. Lower values roll it off earlier and give
 a warmer, more distant effect.
+
+[room]
+Adds the reflections of a small room around a pair of speakers in front of
+you, so the music sounds in front and at a distance rather than inside your
+head. Use it with Crossfeed on. Larger rooms sound further away.
+
+[room level]
+How much room you hear against the music: at 100% as much as the music
+itself, at 50% a quarter of it. The overall volume is kept the same, so
+higher levels sound further away, not louder.
+
+[room tail]
+Adds the room's fading echo after the reflections, so it sounds more like a
+real space. It can blur fast, busy music a little and uses more battery.
+
+[room reflections]
+How many reflections each ear hears. Fewer cost less battery. 8, Half Rate
+gives all eight for about the cost of four by working them out at half the
+sample rate, which can soften the very top of the reflections. It belongs to
+the player, so a sound profile leaves it as it is.
+
+[vinyl]
+Makes music sound as though it plays from a record: centred bass, a softer
+top end, a little distortion on loud passages, and surface noise. It is
+about 1 dB quieter than Off.
+
+[vinyl noise]
+How worn the record sounds. Light is a quiet hiss and the odd crackle;
+Medium adds pops and a tick on every turn; Heavy is a well-played record.
+Off keeps the rest of Vinyl with no noise.
+
+[vinyl wow]
+Adds the slow pitch wander of a turntable. Most easily heard on piano and
+long held notes.
+
+[valve amp]
+Adds the warmth of a valve amplifier: even-harmonic colour that grows on
+loud passages, with the peaks rounded. Subtle is a light touch; Hot is
+plainly coloured. Warm plays about 1 dB quieter than Off and Hot about
+2.5 dB, so the loudest peaks still fit.
+
+[valve sag]
+Lets loud hits dip briefly, as a valve amplifier's power supply gives way
+under them, so drums soften a little. Light dips up to 1.5 dB, Heavy up to
+3 dB; Off keeps the level steady.
+
+[valve drive]
+What drives the amplifier. Fixed colours each track by its own loudness,
+whatever the volume. With Volume also follows the volume control, as a real
+amplifier does: turning up adds colour, turning down takes it away. On a
+dock, car or USB DAC it acts as Fixed.
 
 [eq enabled]
 Master switch for the ten-band equaliser. Changing a band in Edit EQ, or
@@ -264,6 +395,14 @@ it distorts if pushed.
 Attenuates the signal so the harmonics the effect adds do not push it into
 clipping.
 
+[compressor]
+Evens out loud and quiet, so quiet passages stay audible on a noisy train or at
+a low volume. Light is barely noticeable; Strong holds the music close to one
+level, at the cost of its dynamics.
+
+Each choice sets the six settings below it, chosen by measuring real music so
+that none of them clips. Custom shows the six, to set by hand.
+
 [compressor threshold]
 The level above which compression starts, and the switch for the whole effect
 -- at 0 dB nothing is compressed.
@@ -283,18 +422,51 @@ transients and can dull drums; longer lets the initial hit through.
 How quickly it lets go again. Too short pumps audibly on bass notes; too long
 leaves quiet material compressed after the loud part has passed.
 
+[usb dac sound]
+Which sound settings reach a USB DAC: the headphones', a set of its own, or
+none. Set up its own with Edit USB DAC Sound, below this. ReplayGain and
+crossfade apply whichever you choose.
+
+[action: Edit USB DAC Sound]
+The EQ and effects the USB DAC gets when USB DAC Sound is Own. You can set
+them up with or without the DAC attached, and you hear them on whatever is
+playing while you do. While the DAC plays, Sound Settings changes them too.
+
+[dock and car sound]
+Which sound settings reach a dock, receiver or car playing over USB. Off,
+the default, sends the music flat, so the amplifier's or car's own EQ is not
+stacked on yours. Own gives it a set of its own, set up with Edit Dock and
+Car Sound.
+
+[action: Edit Dock and Car Sound]
+The EQ and effects a dock or car gets when Dock and Car Sound is Own. You
+can set them up with or without it attached, and you hear them on whatever
+is playing while you do. While it plays, Sound Settings changes them too.
+
+[bluetooth sound]
+Which sound settings reach Bluetooth headphones or a speaker: the
+headphones', a set of its own, or none. Set up its own with Edit Bluetooth
+Sound, below this. ReplayGain and crossfade apply whichever you choose.
+
+[action: Edit Bluetooth Sound]
+The EQ and effects Bluetooth gets when Bluetooth Sound is Own. You can set
+them up with or without a device connected, and you hear them on whatever
+is playing while you do. While Bluetooth plays, Sound Settings changes them
+too.
+
 [replaygain noclip]
 Backs the gain off when applying it would push the track into clipping, rather
 than clipping it.
 
 [volume adjustment mode]
-Direct moves the volume in fixed decibel steps. Perceptual divides the range
-into steps that sound evenly spaced, which suits the bottom of the scale where
-a decibel is a large change.
+Direct moves the volume in fixed decibel steps. Perceptual divides the range,
+up to Maximum Volume Limit, into steps that sound evenly spaced, which suits
+the bottom of the scale where a decibel is a large change.
 
 [perceptual volume step count]
-How many steps Perceptual mode divides the range into. More steps mean finer
-control and more presses to cross the range. Used only in Perceptual mode.
+How many steps Perceptual mode divides the range into, up to Maximum Volume
+Limit. More steps mean finer control and more presses to cross the range. Used
+only in Perceptual mode.
 
 [shuffle]
 Plays the current list in a random order. Changing it reshuffles what is
@@ -325,7 +497,7 @@ Reads the chapter list a file carries inside it, so one long file shows its
 chapter names, skips between them and marks them on the progress bar. Spoken
 Word reads them from audiobooks and podcasts only; All reads them from music
 too, such as a symphony marked by movement. It reads .m4b, .m4a, .mp3, Ogg and
-Opus files, and lists the first 99 chapters of a longer list.
+Opus files, and lists the first 999 chapters of a longer list.
 
 [folder navigation]
 At the end of a folder, move on rather than stopping: to the next folder, or to
@@ -428,7 +600,8 @@ moment but overshoots a three-minute song.
 [pause on headphone unplug]
 Pauses when whatever is playing is unplugged -- headphones, a USB DAC, a dock
 or a car -- so the music does not carry on without you or out of the iPod's
-socket. Pause and Resume carries on when the same one is plugged back in.
+socket. Pause and Resume carries on when the same one is plugged back in,
+unless it is a car that starts the music itself.
 
 [disable autoresume if phones not present]
 Stops the player resuming at power-on when nothing is plugged in, which
@@ -467,6 +640,42 @@ The order saved playlists are listed in: by name, or by when they were made.
 [recursive directory insert]
 Adding a folder to a playlist also adds everything in its subfolders.
 
+[on repeat]
+Which plays On Repeat counts. Weekly uses last week's and keeps the same
+tracks all week, changing when the Weekly moods do. Monthly uses last month's
+and keeps them all month. Rolling uses the seven days up to now, so it can
+change every time.
+
+On Repeat is on the Playlists screen, above the saved playlists, and in a
+car's or dock's playlists, whenever there is something in it. It is read from
+Playback > Logging, so it knows nothing played while that was off.
+
+[on repeat length]
+The most tracks On Repeat holds; a quiet week gives fewer. They play in a new
+order each time, shuffled -- or with the Playlist Engine on and Shuffle off,
+from a random first track with each followed by one that sounds like it.
+
+[decade genre playlist]
+Whether a decade's or a genre's playlist changes between runs. Predictable
+gives the same playlist every time, until the library changes. Weekly gives the
+same one all week and a new one next week, when the Weekly moods change.
+Variable draws a new one every time.
+
+Decades and Genres are on the Playlists screen, whenever the library has a
+decade or genre with enough music, by enough artists, to fill one.
+
+[decade genre length]
+The most tracks a decade's or a genre's playlist holds. No artist plays twice
+within three tracks, so one held by few artists can give fewer.
+
+[station memory]
+How long a Radio station keeps a track off the air once it has played, so a
+station you listen to every day does not keep coming back to the same songs.
+A station with too little music to keep it all off plays the least recently
+heard instead of going quiet.
+
+Radio is on the Playlists screen.
+
 [warn when erasing dynamic playlist]
 Asks before replacing a queue you have built up by hand, which is otherwise
 easy to lose with one Select. Choosing one track while the queue plays offers
@@ -474,7 +683,7 @@ Play Now instead, which plays it at once and keeps the rest of the queue.
 
 [keep current track when replacing playlist]
 Leaves the playing track in place when a new selection replaces the queue, so
-the music does not stop mid-song.
+the music does not stop mid-song. Shuffle Songs always starts at once.
 
 [show shuffled adding options]
 Adds Play Later Shuffled and Play Last Shuffled to the More menu of a folder,
@@ -708,6 +917,11 @@ each author's books sit together.
 The order of the shows in Podcasts: by name, or the show with the newest
 episode first. Newest goes by when an episode's file arrived on the player.
 
+[podcast sort episodes by]
+The order of a show's episodes in Podcasts: newest at the top, or oldest at
+the top to work through a show from the start. The In Progress, Not Started,
+Finished and All Episodes lists keep their own order.
+
 [sort ignoring articles]
 Sorts artists and albums as if a leading "The", "A" or "An" were not there, so
 The Beatles sits among the Bs. The names still show in full.
@@ -733,8 +947,9 @@ Shows the [Shuffle Albums] row at the top of a list of albums, which plays
 the albums in a random order, each whole and in order.
 
 [debug log tagcache]
-Writes database scan progress to tagcache.log in the .rockbox/logs folder. For
-working out why a track is missing from the database.
+Writes the database's loads, scans and rebuilds to tagcache.log in the
+.rockbox/logs folder, with each file a scan could not read and its path. For
+working out why the database will not load or a track is missing from it.
 
 Lines wait in memory until the disk is about to sleep, so a crash can lose the
 last few. Switches itself off after the time set in Switch Off After.
@@ -748,6 +963,11 @@ quicker.
 How many letters must be typed before searching starts, in Music,
 Audiobooks, Podcasts and Books. Raise it if one-letter searches return more
 than they are worth.
+
+[search restrict letters]
+The wheel skips any letter that would leave a search finding nothing, in
+Music, Audiobooks, Podcasts and Books. Each new place in the text takes one
+read of the library, so on a large one the first turn there can pause.
 
 [search order]
 Which of tracks, albums and artists Music's search lists first.
@@ -763,10 +983,11 @@ Whether Books' search lists matching titles or matching authors first.
 
 [segregate audiobooks]
 Auto keeps audiobooks out of the music and gives them an Audiobooks row on the
-main menu, whenever the library has any; albums, artists, the carousel and
-search then show music only. Off lists them with the music. Only the genre tag
-counts: one containing "audiobook", "audio book" or "spoken word", or exactly
-"book", "speech" and the like. Podcasts have their own setting.
+main menu, whenever the library has any; albums, artists, genres, the
+carousel, search and the Playback Report then show music only. Off lists them
+with the music. A book is a track whose genre contains "audiobook", "audio
+book" or "spoken word", or is exactly "book", "speech" and the like, or whose
+media type is Audiobook. Podcasts have their own setting.
 
 Books keep their place either way: open one again under Audiobooks and a
 Resume row heads its chapters. An album with one music track stays with the
@@ -775,13 +996,16 @@ music.
 [segregate podcasts]
 Auto keeps podcasts out of the music and gives them a Podcasts row on the main
 menu, listing each show with its newest episode first, whenever the library
-has any. Off lists them with the music. A podcast is a track whose genre is
-exactly "Podcast" or "Podcasts". Either way, each episode keeps its place.
+has any, and leaves them out of the genres and the Playback Report. Off lists
+them with the music. A podcast is a track whose genre is "Podcast" or
+"Podcasts", alone or before a slash as in "Podcast/News", or whose media type
+is Podcast. Either way, each episode keeps its place.
 
 [trim titles]
-Shortens the album and track names on the now playing screen by dropping a
-trailing note about the pressing -- "(feat. Clairo)", "[Live]", "- 2021
-Remaster". Useful where long names scroll or get cut off.
+Shortens the album and track names on the now playing screen and in the
+Playback Report by dropping a trailing note about the pressing -- "(feat.
+Clairo)", "[Live]", "- 2021 Remaster". Useful where long names scroll or get
+cut off. The report counts the trimmed names together.
 
 Files and the database are untouched, so browsing and search still see full
 names. The notes are patterns in /.rockbox/trim.config, one per line, with *
@@ -790,8 +1014,9 @@ install leaves alone; switch this off and on to re-read them.
 
 [featured artists]
 Reads guest credits -- the "feat. Somebody" in a title or artist -- and lets
-you browse by them: Music gains a Featured Artists row, and an artist's album
-list gains the records they only guest on. Needs the database loaded to RAM.
+you browse by them: Music gains a Featured Artists row, an artist's album
+list gains the records they only guest on, and Go to Artist on a track offers
+its guests. Needs the database loaded to RAM.
 
 A name with a comma or ampersand, like Tyler, The Creator, reads as two people
 unless an album is under it. List such names one per line in
@@ -802,8 +1027,10 @@ Artists off and on.
 Files an album under each artist its Album Artist tag names, separated by a
 semicolon: "Madonna; Charli XCX" lists the album, whole, under both, in the
 Album Artist list, Artist Portraits, the artist charts and Search. Only ";"
-splits, never "&". The first name is the album's artist for sorting and
-folder pictures. Needs the database loaded to RAM.
+splits, never "&". Where the album's artist is shown, the names read
+"Madonna & Charli XCX", or "A, B & C" for three. The first name is the
+album's artist for sorting and folder pictures. Needs the database loaded to
+RAM.
 
 [liner notes]
 A page for every artist and album, with the liner notes and biographies you
@@ -856,6 +1083,20 @@ and opens a little faster.
 Shows how far the playing track has got, as a thin line along the foot of
 each page.
 
+[liner notes subheadings]
+How a page's lesser headings (## and deeper) are set: underlined, or bold
+at the size of the text with no line under them.
+
+[liner notes open at]
+Where Liner Notes opens from Now Playing. Playing Track opens at the playing
+track's write-up, or its row in the album's track list. Top of Album Page
+always opens at the top of the album's page.
+
+[liner notes when playing]
+What happens when you play a track or album from a page. Go to Now Playing
+shows the now-playing screen. Stay on Page starts the music and leaves you on
+the page, where you were.
+
 [art cache album source]
 Where covers of albums, books and podcasts come from: the image in the folder,
 the art embedded in the files, or both, the first named taking precedence. An
@@ -878,18 +1119,23 @@ a particular album has no art.
 Switches itself off after the time set in Switch Off After.
 
 [database album art]
-Draws album thumbnails beside the rows in the database browser. Needs a theme
-that supports artwork in lists, or the rows are tall and empty.
+Draws album thumbnails beside the rows in the database browser and the album
+charts. Needs a theme that supports artwork in lists, or the rows are tall and
+empty.
 
 [database artist art]
-Draws artist photographs beside the rows in the database browser, from
-/Artwork/People or the artist's folder. Needs a theme that supports artwork in
-lists, or the rows are tall and empty.
+Draws artist photographs beside the rows in the database browser and the artist
+charts, from /Artwork/People or the artist's folder. Needs a theme that
+supports artwork in lists, or the rows are tall and empty.
 
 [database artist cover]
 Shows the cover of an artist's latest album when there is no photograph of
 them, instead of the placeholder: beside their row, in Artist Portraits, and
 on the now-playing screen when it shows the artist photograph.
+
+[database featured artist art]
+Draws a photograph beside each guest in Featured Artists, from an image named
+after them in /Artwork/People. Without one the row shows a placeholder.
 
 [database audiobook art]
 Draws cover art beside the rows in the Audiobooks browser. Needs a theme that
@@ -953,6 +1199,11 @@ later. The captions turn black or white to read on it.
 [album covers statusbar]
 Draws the status bar over the carousel. Off gives the covers the whole screen.
 
+[album covers reflection]
+Mirrors the foot of each cover beneath it, fading into the background, and
+moves the covers up to make room. Tall is deeper; each step costs the carousel
+a little speed while scrolling.
+
 [album covers sort same as music]
 Sorts the carousels the way the Music lists are sorted: albums as All Albums,
 artists and The/A/An as their Music settings. The carousel's own sort settings
@@ -977,8 +1228,13 @@ size, in two piles either side of the current one.
 How far a flick of the wheel carries. Affects both view modes.
 
 [album covers random spin]
-How many covers go past when holding Play picks an album at random. Long makes
-more of a show of it and takes a little longer to land.
+How many covers go past when holding Play picks an album at random. Long
+makes more of a show of it and takes a little longer to land.
+
+[album covers wheel glide]
+After a quick flick of the wheel, the covers coast on and slow to a stop, each
+album clicking as it passes. Rest a finger on the wheel to stop them, or flick
+again the same way to go further.
 
 [album covers transition speed]
 How quickly the 3D view settles after scrolling. No effect in Flat, which times
@@ -1021,6 +1277,10 @@ emphasis. Unset means the regular font is used for both.
 The font for a Liner Notes page's name, set over its banner. Unset, the page
 takes the tallest text font the theme has loaded.
 
+[font small]
+A smaller font for the line under a name, such as the artist under an album in
+Album Covers. Unset means the regular font is used.
+
 [backdrop]
 An image drawn behind everything. Loading a theme replaces it, and a theme that
 names none clears it rather than keeping the last one.
@@ -1036,7 +1296,8 @@ How the highlighted row is marked: a pointer beside it, the row inverted, or a
 bar behind it in a flat or graduated colour.
 
 [line selector start color]
-The colour at the top of the graduated selector bar.
+The colour of the bar drawn behind the selected row, or its top edge when the
+selector is a gradient.
 
 [line selector end color]
 The colour at the bottom of the graduated bar behind the highlighted row.
@@ -1051,10 +1312,16 @@ The thickness of the rule between rows, in pixels. Auto follows the font, and
 off draws none.
 
 [screen transitions]
-How one screen gives way to the next when you go into a menu, a list or Now
-Playing and back. Slide moves the new screen in from the side, as an iPod
-does; Off changes it at once. A theme can set it, and a change you make is
-kept with the theme you are using.
+How one screen gives way to the next when you go into a menu, a list, a
+carousel or Now Playing and back. Slide moves the new screen in from the side,
+as an iPod does; Off changes it at once. A theme can set it, and a change you
+make is kept with the theme you are using.
+
+[art dithering]
+How covers and other pictures are drawn in the screen's four greys. Smooth
+keeps the most detail in a photograph; Pattern uses the screen's own even
+texture, as menus and backgrounds do; Classic is starker and higher in
+contrast, with less in the shadows. iPod 4G only.
 
 [list separator color]
 The colour of the rule drawn between rows in lists. Only visible where the
@@ -1064,7 +1331,9 @@ separator has a height to draw.
 Whether the clock and battery strip is drawn, and at which edge.
 
 [scrollbar]
-Whether a scroll bar is drawn beside lists, and on which side.
+Whether a scroll bar is drawn beside lists, and on which side. A theme
+that draws its own lists can draw its own bar instead, where it chooses;
+loading a theme sets this to the theme's own choice.
 
 [scrollbar width]
 How wide the scroll bar beside lists is, in pixels.
@@ -1126,15 +1395,36 @@ cover. Each gradient brings its own colours for the text and the bar.
 Last Album makes a gradient from the colours of the album played last. Black is
 the theme's own plain background.
 
+[screen colour]
+Changes the whole screen on its way to the panel, whatever the theme draws.
+Night keeps the reds and takes out much of the blue and some of the green,
+for a warmer screen in the dark; Auto Night does that between Night From and
+Night Until, fading in and out. Black and White shows every colour as a grey.
+Videos are shown as they are. Not on the iPod 4G, whose screen is grey
+already.
+
+[night warmth]
+How warm Night makes the screen, as the colour temperature of its white:
+lower is warmer, with less blue. 4400 K is gentle; below 3000 K whites turn
+orange and blues lose their shading.
+
+[night from]
+When Auto Night starts warming the screen, by the player's clock. It fades
+in over up to a minute; with the screen off it is simply there when it
+wakes.
+
+[night until]
+When Auto Night ends, by the player's clock, fading back to the theme's own
+colours. Set it earlier than Night From for a night that runs past midnight.
+
 [dialog colours]
 How the confirmation and message boxes are coloured.
 
-Auto, the default, works from the theme's own two colours, or the album's
-while Dynamic Colors is running: the selected button is filled with the text
-colour, the box is lifted slightly off a dark screen, and outlines are muted.
-On a dark theme the album's colours are taken dark for the box and light for
-the text, as the screen behind it does.
-Off is the same two colours drawn flat, with plain outlines. On ignores both
+Auto, the default, takes the colours of the built-in screens such as the EQ
+and System Info: the album's while Dynamic Colours is running, light or dark as
+the album is, else the theme's own. The selected button is filled with the
+accent, and the box sits a little off the screen.
+Off is the theme's two colours drawn flat, with plain outlines. On ignores both
 and uses the nine colours below, which appear only in that mode.
 
 [dialog box foreground]
@@ -1147,22 +1437,25 @@ The fill colour inside a dialog. Only used when Dialog Colour Mode is On.
 The colour of a dialog's own border. Only used when Dialog Colour Mode is On.
 
 [dialog box border width]
-The thickness of a dialog's border, in pixels. Zero draws none.
+The thickness of the line around a dialog, in pixels. Zero draws none.
+
+[dialog box radius]
+How rounded a dialog's corners are, in pixels. Zero is square.
 
 [dialog box margin]
-How far the dialog is inset from the edges of the screen.
+The space between a dialog's edge and what is inside it.
 
 [dialog box shadow]
-A solid drop shadow offset down and to the right, which lifts the box off
-whatever is behind it. Zero turns it off.
+A soft shadow under the box, which lifts it off whatever is behind it. The
+number is how far the shadow spreads; zero turns it off. A screen of four
+greys draws it solid instead.
 
 Applies whatever Dialog Colour Mode is set to, so a theme can style the shadow
 without taking over all nine colours.
 
 [dialog box shadow colour]
-The colour of the drop shadow behind confirmation and message boxes. Black by
-default, which Dialog Colour Mode Auto replaces with a darker shade of the
-background; any other colour is used as given.
+The colour of the shadow under confirmation and message boxes. Black by
+default.
 
 [dialog button foreground]
 The text colour of an unselected dialog button.
@@ -1285,8 +1578,9 @@ follow.
 
 [text viewer footer]
 What the line at the foot of the page shows. Page counts the pages of the
-chapter; Chapter Progress shows the chapter and roughly how many pages are
-left in it; Book Progress shows how far through the book you are.
+chapter; Chapter Progress shows the chapter, roughly how many pages are left
+in it, and how long they take at your own reading speed; Book Progress shows
+how far through the book you are.
 
 [text viewer pictures]
 Shows a book's pictures, its cover among them, each on a page of its own,
@@ -1312,8 +1606,8 @@ on. Each Page reads the page you turn to, finishing the sentence it ends in;
 Continuously turns the page itself and carries on, until the last page or
 until you leave. Select (or PLAY, upright) pauses it and goes on from the
 same sentence; with the Hold switch on the screen goes dark and it reads on.
-With Speak Aloud off, opening a book with it on restarts the playing song
-once, to make room for the voice.
+With Speak Aloud off, switching it on restarts the playing song once, to
+make room for the voice, which then stays loaded while Read Aloud is on.
 
 [text viewer font]
 A font used only by the text viewer, so reading can use a different typeface
@@ -1395,14 +1689,30 @@ than the backlight alone, and costs a moment to wake.
 Panel brightness. Second only to the backlight timeout as a drain on the
 battery.
 
+[contrast]
+How dark the screen draws, on the iPod 4G's grey panel. Higher makes black
+blacker but darkens the two greys between; lower lightens everything.
+
 [idle poweroff]
-How long the player sits idle, not playing, before switching itself off. Zero
-never does.
+How long the player sits idle, not playing, before it goes to sleep: the
+screen goes dark and everything stays in memory, so any button wakes it where
+it was, with no start-up. Zero never sleeps.
+
+Holding Play for about 3 seconds also puts it to sleep, and holding it about 3
+seconds more switches it off; the iPod Video and 4G do not switch off while
+charging. On the 4G the screen is blank while it sleeps.
+
+[sleep poweroff]
+How long the player may sleep on battery before it switches itself off.
+Auto switches off once a sleep has used 5 % of the battery, as the battery
+reads from its first half hour on, or after the time Battery Capacity says
+that should take, whichever comes first. On a charger it never switches off, and below 20 % it does
+after 10 minutes, whatever this says.
 
 [sleeptimer duration]
-How long the sleep timer runs for, after which the player switches itself off.
-Sets the length only; starting the timer is a separate entry on the same
-screen.
+How long the sleep timer runs for, after which the music pauses and the
+player goes to sleep. Sets the length only; starting the timer is a separate
+entry on the same screen.
 
 [sleeptimer on startup]
 Starts the sleep timer automatically at power-on, for a player used mostly to
@@ -1458,6 +1768,11 @@ The character set assumed for tags that do not say which they use. Wrong
 guesses show accented characters as nonsense; Unicode is right for anything
 tagged recently.
 
+[capitalise words]
+The keyboard types capitals only. With this on, each letter you type after
+the first of a word is saved in lower case, so HALLOWEEN becomes Halloween.
+Letters you leave alone keep their case; switch it off for names in capitals.
+
 [default browser]
 Which browser the root and the now-playing screen return to: Music, Files or
 Playlists.
@@ -1465,13 +1780,17 @@ Playlists.
 [wps select action]
 What a press of Select does on the now-playing screen: go back to the
 previous screen as Menu Action does, or to the browser last used, to Music,
-Album Covers or Files, open the lyrics, the liner notes, the queue or
-Theme Options, or one of the now-playing menu's other actions. Go to Album
+Album Covers or Files, open the lyrics, the liner notes, the queue, Theme
+Options or Spoken Word Speed, or one of the now-playing menu's other
+actions. Go to Album
 opens the playing track's album on that track, where Go to Album Via says;
 a podcast or book kept apart opens in its own menu. Theme Options says
 Unavailable when the theme has none. Theme Toggle is offered once a theme
 option has been assigned to a button in Theme Options, or the theme names
-one. Holding Select always opens the now-playing menu.
+one. Scrub makes the wheel move through the song, as Select does on Apple's
+firmware: the music jumps there once the wheel rests, Select or five seconds
+untouched end it, and Menu leaves as usual. Next Sound Profile loads the
+next of the Sound Profiles. Holding Select always opens the now-playing menu.
 
 [context_wps]
 What pressing Select and Play together does on the now-playing screen: any
@@ -1487,7 +1806,9 @@ anywhere else Select can -- Music, Files, Go to Album -- or stop playback.
 
 [wps long press play action]
 What a long press of Play does on the now-playing screen: open Album Covers
-over it, stop playback, or any of the actions Select offers.
+over it, stop playback, or any of the actions Select offers. Stop happens as
+Play is let go, so holding on puts the player to sleep instead; every other
+choice happens at once, and that hold does not sleep.
 
 [go to album via]
 Where Go to Album on the now-playing screen opens the album. Direct opens it
@@ -1499,6 +1820,20 @@ or does not reach the album, it opens on its own.
 
 [shortcuts instead of quickscreen]
 Whether a long press opens the quick screen or the shortcuts menu.
+
+[menu button]
+What a press of Menu does in lists, menus and dialogs: go to the main menu,
+or go back one level, as Left does and as a stock iPod's Menu does. Holding
+Menu still opens the quick screen, and Now Playing's Menu has its own setting.
+
+[remember list positions]
+Opens the settings menus and the Music lists on the row you last left them
+on, rather than at the top. The places are kept until the player is turned
+off.
+
+[menu returns to top]
+Opens the main menu on its first row whenever you press Menu to reach it,
+rather than on the row you went in from. Left still goes back to that row.
 
 [keyclick]
 A click through the headphones on each button press. Feedback in a pocket,
@@ -1514,7 +1849,9 @@ Whether auto-repeat -- a held button -- clicks each time or only once.
 [accessory protocol]
 Answers docks, car kits and remotes that speak Apple's accessory protocol, over
 the dock connector or USB. Off, they get no reply: a dock charges but will not
-play or take its remote. Changes to USB take effect at the next connection.
+play or take its remote. Changed with something connected over USB, the
+player drops off USB for a moment and comes back with the change, unless a
+computer has the disk: then it waits for the next connection.
 
 [iap2 accessories]
 Answers cars and other accessories that expect an iPhone, over USB. Auto
@@ -1522,7 +1859,9 @@ knows a car by a request of Apple's that a car sends and a computer does
 not, and waits a second before handing a computer the disk, so a car never
 takes it. On answers any accessory that asks and never offers the disk: a
 computer gets none, and may retry the connection for a moment first. Off
-answers none, as an iPod does. Changes take effect at the next connection.
+answers none, as an iPod does. Changed with something connected over USB,
+the player drops off USB for a moment and comes back with the change, unless a
+computer has the disk: then it waits for the next connection.
 Shown only while Accessory Protocol is on.
 With USB Sound Card on, a car makes the player drop off USB for a moment and come back
 without the sound card.
@@ -1530,9 +1869,16 @@ without the sound card.
 [identify as]
 The model a car or dock is told the player is. Try another if an accessory
 takes control but plays nothing: some judge what a player can do by its model.
-Changes over USB take effect at the next connection. A computer with Apple's
-drivers may not show the disk with iPhone 4. Shown only while Accessory
-Protocol is on.
+Changed with something connected over USB, the player drops off USB for a
+moment and comes back with the change, unless a computer has the disk: then it
+waits for the next connection. A computer with Apple's
+drivers may not show the disk with iPhone 4 or iPhone 5 or later. iPhone 5
+or later is for head units that accept only Lightning iPhones, such as
+Uconnect 5. Any model but This Player also gives Apple's maker and product
+names, so a computer shows an iPod or iPhone rather than PodBox; some head
+units look for them to find the player's sound card. The HiFi Walker H2 has
+no This Player: it is an iPod Classic unless you choose another. Shown only
+while Accessory Protocol is on.
 
 [accessory browsing]
 Lets a receiver, car or dock browse artists, albums, genres, composers and
@@ -1550,7 +1896,7 @@ Prefer Cache sends the art cache's 300-pixel cover, which appears at once,
 and the album's image while the cache has not reached it. The other choices
 send the image itself: sharper on a large screen, but a large one takes
 seconds to arrive; only a JPEG is sent as it is, and none over 512 KB. As Album
-Art follows the Album Art setting. Off sends none,
+Art follows the Now Playing Art Source setting. Off sends none,
 and a car that looks covers up itself shows its own.
 
 An older car or a dock gets the art cache's cover whichever is chosen, and none
@@ -1590,8 +1936,9 @@ What a USB connection does: present the disk to the computer, or charge only.
 Charge only suits a plug that would otherwise take the disk and interrupt
 playback. Docks and cars that play from the player over USB still work.
 
-Drive Only presents the disk and nothing else, for a car stereo that reads
-iPods as USB drives but does not see this one. It overrides Accessory
+Drive Only presents the disk and nothing else, as an ordinary USB stick
+rather than an iPod, for a car stereo that does not see the player or says
+it is not supported. It overrides Accessory
 Protocol, Support iPhone Accessories, Identify As, USB Sound Card, USB HID and
 USB DAC Output without changing them, so cars and docks that play from the
 player over USB do not work until it is switched back. Docks on the dock
@@ -1638,6 +1985,51 @@ a car, it also records every five seconds how much audio the car took.
 
 Switches itself off after the time set in Switch Off After.
 
+[debug log bluetooth]
+Writes Bluetooth's steps, and the radio's own errors and warnings, to
+bluetooth.log in the .rockbox/logs folder, and each start's radio traffic to
+bt_hci.pcap in the .rockbox folder, for Wireshark. For working out why
+headphones will not pair, connect or play. Each line reaches the disk at once.
+
+Switches itself off after the time set in Switch Off After.
+
+[bluetooth]
+Turns the Bluetooth radio on and connects the headphones or speaker last
+used. Playback moves to them once they connect, and back to the headphone
+socket, paused, when they go. The radio costs battery while it is on.
+
+It needs the radio's patch from the player's own firmware, copied to the
+.rockbox/bluetooth folder; without it Bluetooth stays off. For now it works on
+the newest hardware revision only.
+
+[bluetooth on startup]
+Turns Bluetooth on at every startup and connects the headphones or speaker
+last used. It happens in the background, so startup does not wait for it.
+
+[bluetooth auto off]
+Turns Bluetooth off after this long with nothing connected, to save the
+battery. Off keeps it on until it is turned off by hand.
+
+[bluetooth codec]
+The codec tried first when headphones connect. If they do not take it, the
+others are tried from the best down to SBC, which every pair takes; Auto starts
+from the best. LDAC and aptX cost more processing, and so more battery, than
+SBC.
+
+[bluetooth ldac quality]
+LDAC's bit rate. Adaptive lowers it when the link struggles and raises it
+again when it recovers. A fixed rate sounds the same throughout, but can drop
+out at a distance or through a pocket.
+
+[action: Devices]
+Turns Bluetooth on and searches for headphones and speakers nearby, listed
+below the ones already paired. Select one to connect to it, pairing first if
+it is new; hold Select on the one connected to disconnect it.
+
+[action: Forget Devices]
+Lists the paired headphones and speakers. Select one to remove its pairing,
+so it has to pair again before it can connect.
+
 [debug log playback]
 Writes a line to playback_errors.log in the .rockbox/logs folder for every
 track playback skips or cannot finish, saying why: the file would not open,
@@ -1660,8 +2052,10 @@ Switches itself off after the time set in Switch Off After.
 [debug log tasks]
 Writes a line to tasks.log in the .rockbox/logs folder whenever a background
 task starts or finishes: database updates, album art and the documents and
-images index, with what each pass came to. For working out why the Building
-indicator will not go away, or why a pass keeps starting.
+images index, with what each pass came to, and a line whenever the disk has
+trouble: a sector that would not read, or on the Classic a transfer it had to
+retry. For working out why the Building indicator will not go away, why a pass
+keeps starting, or where the disk is failing.
 
 Switches itself off after the time set in Switch Off After.
 
@@ -1904,7 +2298,7 @@ The bottom edge of the selection gradient. It fades from Primary to this.
 Only used when Line Selector Type is set to gradient; the other selector styles
 ignore it.
 
-[action: Text Colour]
+[action: Selected Text Colour]
 The colour of the text on the selected row, which would otherwise be the normal
 foreground colour and can vanish against a strong selector.
 
@@ -1970,7 +2364,7 @@ Those changes are kept in a file beside the theme, and this deletes it. It
 reaches wider than the Appearance screen: the carousel geometry, the playlist
 viewer chrome and the scrolling settings are all included.
 
-[action: Edit Main Menu]
+[action: Main Menu]
 Chooses which rows appear on the main menu and what order they are in.
 
 Views from the Music browser can be promoted here, so an album list can sit on
@@ -2012,11 +2406,45 @@ A row hidden by holding Select on it comes back here.
 Chooses which rows a book's context menu shows in Books. Book Info is always
 there.
 
-[action: Edit Music Menu]
-Chooses which views appear inside Music and in what order.
+[action: Playlists]
+Chooses which rows appear above your playlists in Playlists, such as Radio,
+Moods and On Repeat, and in what order. Search always stays. Holding Select
+on one of those rows in Playlists moves or hides it there too.
 
-Turning off the ones you never open makes the list shorter without losing the
-database entries behind them.
+[action: Moods Menu]
+Chooses which moods appear in Playlists > Moods and in what order, so the ones
+you play most can come first. Holding Select on a mood there moves or hides it
+too.
+
+[action: Journeys]
+Chooses which journeys appear in Playlists > Journeys and in what order.
+Holding Select on one there moves or hides it too.
+
+[action: System]
+Chooses which rows appear in System and in what order. About always stays.
+Holding Select on a row in System moves or hides it, or explains it.
+
+[action: Books]
+Chooses which rows appear at the top of Books and in what order. Search and By
+Title always stay. Holding Select on one of them in Books moves or hides it
+there too.
+
+[action: Music]
+Chooses which views appear inside Music and in what order. Holding Select on
+a row in Music moves or hides it there too.
+
+The rows come from tagnavi.config. A row you add to your own copy appears after
+the row it follows there, and the others keep their places. Turning off the ones
+you never open makes the list shorter without losing the database entries behind
+them.
+
+[action: Audiobooks]
+Chooses which rows appear in Audiobooks and in what order. Search and By Title
+always stay. Holding Select on a row in Audiobooks moves or hides it there too.
+
+[action: Podcasts]
+Chooses which rows appear in Podcasts and in what order. Search and By Show
+always stay. Holding Select on a row in Podcasts moves or hides it there too.
 
 [action: All Albums]
 The order for the Albums list opened straight from the Music menu, which holds
@@ -2159,8 +2587,9 @@ An action enabled here does its job without lighting the screen; one that is not
 lights the screen instead, and needs a second press.
 
 [action: Background Tasks]
-Shows what the player is doing in the background -- scanning, indexing, building
-thumbnails -- and how far along it is.
+The database, the art cache, the file index and the EQ fit, a card each: turn
+the wheel to move between them. A task at work is bright, with bars running
+across under its icon; an idle one is faint.
 
 The place to look when the disk is busy and nothing on screen says why.
 
@@ -2169,10 +2598,14 @@ The PodBox logo, the version, and a QR code that opens the project's page on
 a phone.
 
 [action: System Info]
-Shows the version, how much memory and disk is free, the battery reading, and
-how long the player has been running.
+The battery, CPU, memory, storage, running time and version, a card each:
+turn the wheel to move between them. The first four bars fill with the
+charge, the CPU's load, the music held in memory and the space used. Load
+is a share of the CPU at full speed, so it stays low while the CPU runs
+unboosted.
 
-Select a running time to reset it.
+Select on Running Time clears the time of the current run (the longest run
+stays).
 
 [action: Credits]
 The people who wrote Rockbox.
@@ -2191,8 +2624,9 @@ Lists every setting that differs from its default, with what it is now.
 The quick answer to what did I change, and each row opens the setting itself.
 
 [action: Search]
-Finds a setting by name. Type part of what you are after and it lists the
-matches with the menu each one lives in.
+Finds a setting, or a screen of settings, by name. Type part of what you are
+after and it lists the matches with the menu each one lives in: screens first,
+such as Edit Menus for "menus", then settings.
 
 It searches the display name, the name a setting has in a .cfg file, and a few
 words describing it -- so art, cover and album all reach the artwork settings.
@@ -2203,8 +2637,41 @@ right choose the band, and holding Menu opens a menu with presets, Save EQ
 Preset and the rest.
 
 Enhanced Mode adds each band's frequency, Q and type: Select moves between
-them. Hold Play to hear the music without the EQ. Leaving with a curve that
-is neither saved nor a built-in preset offers to save it.
+them. Hold Play to hear the music without your bands; a headphone correction
+stays on, drawn as the thin line. Leaving with a curve that is neither saved
+nor a built-in preset offers to save it.
+
+[action: Headphone Correction]
+Plays a correction for your headphones beside your own EQ, so presets and
+Edit EQ change only your bands and the correction stays. Put AutoEq's
+ParametricEQ.txt, or the Rockbox file autoeq.app makes, in
+/.rockbox/eqs/headphones; moving through the list plays each one.
+
+Corrections often lift the bass a lot, and with Auto Headroom on everything
+is turned down to make room, so the music gets quieter.
+
+[eq correction overflow]
+Your EQ and a headphone correction together can need more bands than the
+ten the player runs cheaply, so it fits them into ten. When no close fit
+exists, Correction Only plays the correction alone; Keep Both plays them as
+they are. On the iPod Video and iPod 4G, Keep Both with other effects on
+can overload the player, and the menus crawl.
+
+[eq fewer filters]
+Plays your EQ through the fewest filters that stay within half a decibel of
+the curve you set, worked out in the background a second after each change.
+Each filter dropped saves about 3% of the iPod Video's processor; a smooth
+curve over many bands gains most, a few sharp bands little or nothing. With
+Hearing Correction on, it is fitted in too, a curve for each ear, and costs
+nothing of its own, unless Surround, Bass Enhancement, Reduce Harshness,
+Valve Amp or Channels other than Stereo is on.
+
+[eq light rounding]
+Bands above about 1 kHz drop the fraction left over from each sample rather
+than carrying it to the next, which saves about 7% of what each of those
+bands costs, 10% on the iPod Classic. The error stays over 40 dB below the
+quietest sound 16-bit audio can carry; bands below 1 kHz always keep the
+fraction.
 
 [action: EQ Presets]
 Nine built-in curves, then any presets you have saved. Moving through the

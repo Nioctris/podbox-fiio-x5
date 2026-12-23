@@ -242,9 +242,14 @@ static void usb_log_format_iap2_event(const struct usb_log_entry *e, char *p,
                      "memory in time", c, d, e->b);
 #endif
             break;
+        case USB_LOG_IAP2_GAP:
+            snprintf(p, size, "iap2 %lu car packets lost before seq %02lx, "
+                     "taken across the gap", c, d);
+            break;
         case USB_LOG_IAP2_RECONNECT:
-            snprintf(p, size, "iap2: a car, so connecting again without the "
-                     "sound card");
+            snprintf(p, size, e->b ? "iap2: a car setting changed, so "
+                     "connecting again with it" : "iap2: a car, so "
+                     "connecting again without the sound card");
             break;
         case USB_LOG_IAP2_COVER:
         {
@@ -319,7 +324,8 @@ static void format_entry(const struct usb_log_entry *e, uint64_t us,
     static const char * const audio[] = {
         "init: NO BUFFERS, restart with the setting on", "stream start",
         "stream stop", "first packet", "prebuffered, playing",
-        "UNDERFLOW", "OVERFLOW", "playback started on USB thread" };
+        "UNDERFLOW", "OVERFLOW", "playback started on USB thread",
+        "stopping local playback first" };
     int n = snprintf(buf, size, "%4lu.%06lu ",
                      (unsigned long)(us / 1000000),
                      (unsigned long)(us % 1000000));
@@ -411,6 +417,11 @@ static void format_entry(const struct usb_log_entry *e, uint64_t us,
             snprintf(p, size, "ep %02x iso ERROR %08lx, %lu bytes",
                      e->a, (unsigned long)e->c, (unsigned long)e->d);
             break;
+        case USB_LOG_ISO_FLUSH:
+            snprintf(p, size, "ep %02x iso: untaken packet dropped, "
+                     "frame %d, %lu so far",
+                     e->a, e->b, (unsigned long)e->c);
+            break;
         case USB_LOG_ISO_PARITY:
             if (e->c)
                 snprintf(p, size, "ep %02x iso: host took a packet on %s "
@@ -443,6 +454,19 @@ static void format_entry(const struct usb_log_entry *e, uint64_t us,
                      "%d errors, %d frames dropped",
                      (unsigned long)e->c, (unsigned long)(e->d & 0xffff),
                      (unsigned long)(e->d >> 16), e->b, e->a);
+            break;
+        case USB_LOG_STREAM_TIMING:
+            if (e->a == 255)
+                n = snprintf(p, size, "audio: no buffer played");
+            else
+                n = snprintf(p, size, "audio: %d-%d buffers queued",
+                             e->a, e->b);
+            n += snprintf(p + n, size - n,
+                          ", longest gap between packets %lu us",
+                          (unsigned long)e->c);
+            if (e->d)
+                snprintf(p + n, size - n, ", %lu repeated",
+                         (unsigned long)e->d);
             break;
         case USB_LOG_FEEDBACK:
             snprintf(p, size, "audio: feedback %0*lx",
@@ -570,7 +594,7 @@ static void format_entry(const struct usb_log_entry *e, uint64_t us,
                 snprintf(p, size, "output: %s %s, %s (setting %lu, "
                          "status %lu)",
                          e->b == 0 ? "headphones" : e->b == 1 ? "DAC" :
-                         "accessory",
+                         e->b == 2 ? "accessory" : "Bluetooth",
                          e->a == USB_LOG_OUTPUT_GONE ? "gone" :
                          e->a == USB_LOG_OUTPUT_BACK ? "back" : "resume",
                          e->c ? (e->a == USB_LOG_OUTPUT_GONE ? "paused" :

@@ -24,6 +24,14 @@ struct wps_state
 };
 
 long gui_wps_show(void);
+#ifdef USB_ENABLE_AUDIO
+/* Now Playing as Line In, while a computer plays through the sound card */
+long gui_wps_show_line_in(void);
+/* Whether it shows now: there is no playlist to describe */
+bool wps_line_in_showing(void);
+#else
+static inline bool wps_line_in_showing(void) { return false; }
+#endif
 
 enum wps_do_action_type
 {
@@ -39,10 +47,16 @@ void wps_do_action(enum wps_do_action_type, bool updatewps);
 #define wps_do_playpause(update) wps_do_action(WPS_PLAYPAUSE, update)
 
 struct wps_state *get_wps_state(void);
+/* The track the skin tags read, from what is playing now and kept up to
+ * date from here on: for a skinned screen shown before Now Playing has been */
+void wps_state_init(void);
 
 /* A remote's seek, shown on the progress bar without drawing from the
  * caller's thread. A NULL track clears it. Position in milliseconds. */
 void wps_set_seek_preview(struct mp3entry *id3, unsigned long position);
+
+/* True while the wheel moves the play position (the Scrub action), for %ms */
+bool wps_scrubbing(void);
 
 /* in milliseconds */
 #define DEFAULT_SKIP_THRESH          3000l

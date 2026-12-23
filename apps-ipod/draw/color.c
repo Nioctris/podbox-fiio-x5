@@ -12,6 +12,7 @@
  *   - parse_color(), and the table of palette words skins write
  ****************************************************************************/
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
@@ -447,14 +448,23 @@ int color_chroma(unsigned c)
  * Parsing                                                                *
  * ---------------------------------------------------------------------- */
 
-static struct color_word words[COLOR_WORDS_MAX];
+/* The skins' words, then the settings' slots after them */
+static struct color_word words[COLOR_WORDS_MAX + COLOR_WORDS_SETTINGS];
 static int nwords;
+static const void *setting_owner[COLOR_WORDS_SETTINGS];
 
 const struct color_word *color_word(unsigned c)
 {
-    if (!(c & COLOR_WORD) || COLOR_WORD_INDEX(c) >= (unsigned)nwords)
+    unsigned i = COLOR_WORD_INDEX(c);
+
+    if (!(c & COLOR_WORD))
         return NULL;
-    return &words[COLOR_WORD_INDEX(c)];
+    if (i < (unsigned)nwords)
+        return &words[i];
+    if (i >= COLOR_WORDS_MAX && i < COLOR_WORDS_MAX + COLOR_WORDS_SETTINGS
+        && setting_owner[i - COLOR_WORDS_MAX])
+        return &words[i];
+    return NULL;
 }
 
 void color_words_reset(void)
@@ -479,31 +489,41 @@ static bool parse_amount(const char **p, int max, int *out)
     return true;
 }
 
-/* `accent`, `dominant` or `vivid`, then optionally `>NN` or `<NN`, `.NN`
- * and `:rrggbb`, in that order. Identical words share one table entry, so a
- * skin pays for the distinct colours it names, not for each use. */
-static bool parse_word(const char *text, int *value)
+static const char *const word_names[] = { "accent", "dominant", "vivid" };
+
+/* The word *p starts with, advancing *p past it, if the next character is one
+ * of `follow` (or the end). */
+static int parse_word_name(const char **p, const char *follow)
 {
-    static const char *const names[] = { "accent", "dominant", "vivid" };
+    int i;
+
+    for (i = 0; i < (int)ARRAYLEN(word_names); i++)
+    {
+        size_t len = strlen(word_names[i]);
+
+        if (strncasecmp(*p, word_names[i], len) == 0 &&
+            strchr(follow, (*p)[len]))          /* also matches the '\0' */
+        {
+            *p += len;
+            return i;
+        }
+    }
+    return -1;
+}
+
+/* `accent`, `dominant` or `vivid`, then optionally `>NN` or `<NN`, `.NN`,
+ * `~` with a word or `rrggbb` and an amount, and `:rrggbb`, in that order. */
+static bool parse_word_text(const char *text, struct color_word *out)
+{
     struct color_word w;
-    const char *p = NULL;
+    const char *p = text;
     int n, i;
 
     memset(&w, 0, sizeof w);
-    for (i = 0; i < (int)ARRAYLEN(names); i++)
-    {
-        size_t len = strlen(names[i]);
-
-        if (strncasecmp(text, names[i], len) == 0 &&
-            strchr("<>.:", text[len]))          /* also matches the '\0' */
-        {
-            w.kind = i;
-            p = text + len;
-            break;
-        }
-    }
-    if (!p)
+    i = parse_word_name(&p, "<>.~:");
+    if (i < 0)
         return false;
+    w.kind = i;
 
     if (*p == '>' || *p == '<')
     {
@@ -519,6 +539,26 @@ static bool parse_word(const char *text, int *value)
             return false;
         w.shade = n + 1;
     }
+    if (*p == '~')
+    {
+        p++;
+        i = parse_word_name(&p, "0123456789");
+        if (i >= 0)
+            w.mix_kind = i;
+        else
+        {
+            int rgb;
+
+            if (hex_to_rgb(p, &rgb) < 0)
+                return false;
+            w.mix_has_rgb = true;
+            w.mix_rgb = rgb;
+            p += 6;
+        }
+        if (!parse_amount(&p, 100, &n))
+            return false;
+        w.mix = n + 1;
+    }
     if (*p == ':')
     {
         int fallback;
@@ -531,7 +571,19 @@ static bool parse_word(const char *text, int *value)
     }
     if (*p != '\0')
         return false;
+    *out = w;
+    return true;
+}
 
+/* A skin's word. Identical words share one table entry, so a skin pays for
+ * the distinct colours it names, not for each use. */
+static bool parse_word(const char *text, int *value)
+{
+    struct color_word w;
+    int i;
+
+    if (!parse_word_text(text, &w))
+        return false;
     for (i = 0; i < nwords; i++)
         if (!memcmp(&words[i], &w, sizeof w))
             break;
@@ -542,6 +594,69 @@ static bool parse_word(const char *text, int *value)
         words[nwords++] = w;
     }
     *value = COLOR_WORD | i;
+    return true;
+}
+
+bool color_setting_word(const char *text, const void *owner, int *value)
+{
+    struct color_word w;
+    int i, free_slot = -1;
+
+    if (!isalpha((unsigned char)*text) || !parse_word_text(text, &w))
+        return false;
+    for (i = 0; i < COLOR_WORDS_SETTINGS; i++)
+    {
+        if (setting_owner[i] == owner)
+            break;
+        if (!setting_owner[i] && free_slot < 0)
+            free_slot = i;
+    }
+    if (i == COLOR_WORDS_SETTINGS)
+    {
+        if (free_slot < 0)
+            return false;
+        i = free_slot;
+        setting_owner[i] = owner;
+    }
+    words[COLOR_WORDS_MAX + i] = w;
+    *value = COLOR_WORD | (COLOR_WORDS_MAX + i);
+    return true;
+}
+
+static int format_rgb(char *buf, size_t size, unsigned c)
+{
+    return snprintf(buf, size, "%02x%02x%02x", (int)RGB_UNPACK_RED(c),
+                    (int)RGB_UNPACK_GREEN(c), (int)RGB_UNPACK_BLUE(c));
+}
+
+bool color_word_format(unsigned c, char *buf, size_t size)
+{
+    const struct color_word *w = color_word(c);
+    size_t n;
+
+    if (!w || size == 0)
+        return false;
+    n = snprintf(buf, size, "%s", word_names[w->kind]);
+    if (w->bound && n < size)
+        n += snprintf(buf + n, size - n, "%c%d", w->bound > 0 ? '>' : '<',
+                      w->tone);
+    if (w->shade && n < size)
+        n += snprintf(buf + n, size - n, ".%d", w->shade - 1);
+    if (w->mix && n < size)
+    {
+        n += snprintf(buf + n, size - n, "~");
+        if (n < size)
+            n += w->mix_has_rgb ? format_rgb(buf + n, size - n, w->mix_rgb)
+                 : snprintf(buf + n, size - n, "%s", word_names[w->mix_kind]);
+        if (n < size)
+            n += snprintf(buf + n, size - n, "%d", w->mix - 1);
+    }
+    if (w->has_fallback && n < size)
+    {
+        n += snprintf(buf + n, size - n, ":");
+        if (n < size)
+            format_rgb(buf + n, size - n, w->fallback);
+    }
     return true;
 }
 

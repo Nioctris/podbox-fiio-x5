@@ -16,6 +16,7 @@
 #include <stdbool.h>
 #include <string.h>
 #include <file.h>
+#include "dir.h"
 #include "config.h"
 #include "system.h"
 #include "kernel.h"
@@ -35,13 +36,16 @@
 #include "widgets/menu.h"
 #include "screens/settings/exported_settings.h"
 #include "draw/viewport.h"
+#include "draw/screen_access.h"
 #include "draw/card_row.h"
 #include "draw/card_paint.h"
+#include "draw/grey_art.h"
 #include "root_menu.h"            /* GO_TO_*, MENU_ATTACHED_USB */
 #include "pv_stats.h"
 #include "pv_badges.h"
 #include "pv_tiles.h"
 #include "pv_play.h"
+#include "playlist/catalog.h"   /* the playlist folder, for Top 100 */
 #include "pv_row.h"
 #include "speech/talk.h"
 
@@ -49,6 +53,7 @@
 #include "metadata/art_cache.h"
 #include "metadata/art_sizes.h"  /* AA_COLUMNS */
 #endif
+#include "input/pad.h"
 
 #define ROW_Y       CARD_ROW_Y
 #define ROW_H       CARD_ROW_H
@@ -60,9 +65,9 @@
 /* Milliseconds a frame is allowed to take.
  *
  * Uncapped the row runs at ninety frames a second, starves the codec and
- * pushes the panel three times for every frame anyone could see. Thirty is
- * both the fix and the saving -- it is a third of the CPU rather than two
- * thirds, and it is what made drawing every card every frame affordable. */
+ * pushes the panel three times for every frame anyone could see. Thirty
+ * takes a third of the CPU rather than two thirds, which is what pays for
+ * drawing every card every frame. */
 #define FRAME_MS    33
 
 /* Not a year: what year_menu() answers when a setting has changed that
@@ -76,12 +81,16 @@
  * it is tall and the painter takes the middle rows out of this, which crops
  * rather than squashes.
  *
- * This is the one thing held between frames. Finished cards are not cached --
- * measured on a 5G, holding them cost 387 KB and was slower, because the art
- * had to come out of the same buffer and what was left could not hold a
- * screen's worth of cards. */
-#define ART_PX      128
+ * This is the one thing held between frames. Trap: caching finished cards
+ * costs 387 KB on a 5G and is slower, because they come out of the same
+ * buffer as the art and what is left cannot hold a screen's worth. */
+#define ART_PX      CARD_ART_W
 #define ART_SLOTS     6
+
+#ifdef HAVE_ALBUMART
+_Static_assert(ART_PX == ART_CACHE_COVERFLOW_DIM,
+               "art cards are read from the carousel's thumbnails");
+#endif
 
 /* Cards past each end of the view whose pictures are fetched anyway.
  *
@@ -95,6 +104,7 @@
 
 static fb_data     *art_mem;
 static unsigned     art_key[ART_SLOTS];
+static bool         art_half[ART_SLOTS];  /* halved, for a split card */
 static bool         art_ok[ART_SLOTS];
 
 /* Hues, kept apart from the pictures and for far longer.
@@ -124,10 +134,18 @@ static int          art_square_idx = -1;  /* the 128px, read straight */
  *
  * Order is the point. Fetching the look-ahead before the card being looked at
  * leaves a pattern on screen while the reads go to cards nobody can see yet,
- * which is the whole complaint the look-ahead was meant to answer. */
+ * which is what the look-ahead is there to prevent. */
 static unsigned     art_want[MAX_VISIBLE + 4];
+static bool         art_want_half[MAX_VISIBLE + 4];
 static int          art_want_n;
 static int          art_want_at;
+/* Slots no card on screen drew from this frame, which is all a fetch may
+ * take: a load into one that a card did draw from evicts it, and the next
+ * frame wants it back. With two pictures to a split card the screen can want
+ * more than there are slots, and a fetch that cannot be given one would keep
+ * the loop drawing for ever. */
+static int          art_spare;
+static unsigned     art_frame;    /* art_tick as this frame's plan began */
 
 /* Loads allowed this frame. A miss is a file read, and letting every miss in
  * one frame do one is what turns a fast scroll into a stutter: the row is
@@ -157,9 +175,8 @@ static void art_init(void *buf)
  *
  * The carousel's cache size is 128 x 128 -- exactly the picture band's width
  * -- so there is no scaling at all, and the file is 32 KB against the 300px
- * size's 180 KB. Measured on a 5G, a load through the 300px path cost 211 ms
- * and was 87% of every frame's time while scrolling; almost all of that is
- * reading the file.
+ * size's 180 KB. On a 5G a load through the 300px path costs 211 ms, 87% of
+ * every frame's time while scrolling, almost all of it reading the file.
  *
  * It is stored COLUMN-major, because the carousel draws slides column by
  * column, and art_cache_load_aat() refuses such a file for that reason.
@@ -210,7 +227,7 @@ static bool art_read_square(unsigned key, fb_data *dst)
 
 /* Whether this picture's slot has been settled -- loaded, or looked for and
  * not there. A key that has never been tried is what keeps the loop awake. */
-static bool art_resolved(unsigned key)
+static bool art_resolved(unsigned key, bool half)
 {
     static unsigned generation;
     unsigned current = art_cache_generation();
@@ -221,20 +238,24 @@ static bool art_resolved(unsigned key)
         generation = current;
     }
     for (int i = 0; i < ART_SLOTS; i++)
-        if (art_key[i] == key)
+        if (art_key[i] == key && art_half[i] == half)
             return true;
     return false;
 }
 
-/* Note a picture worth fetching, once, and only if it is not in hand. */
-static void art_want_add(unsigned key)
+/* Note a picture worth fetching, once, and only if it is not in hand and a
+ * slot is free for it. */
+static void art_want_add(unsigned key, bool half)
 {
-    if (!key || art_want_n >= (int)ARRAYLEN(art_want) || art_resolved(key))
+    if (!key || art_spare <= 0 || art_want_n >= (int)ARRAYLEN(art_want)
+        || art_resolved(key, half))
         return;
     for (int i = 0; i < art_want_n; i++)
-        if (art_want[i] == key)
+        if (art_want[i] == key && art_want_half[i] == half)
             return;
+    art_want_half[art_want_n] = half;
     art_want[art_want_n++] = key;
+    art_spare--;
 }
 
 /* Remember a picture's hue at the front of its set, the rest moving back one
@@ -256,7 +277,34 @@ static void hue_store(unsigned key, int hue)
     val[0] = (short)hue;
 }
 
-static const fb_data *art_get(unsigned key, int *stride, int *w, int *h)
+/* A square of ART_PX halved in place to ART_PX / 2, each pixel the average
+ * of four. In place is safe going forward: every pixel written lies at or
+ * before the four it is made from. */
+static void art_halve(fb_data *px)
+{
+    const int half = ART_PX / 2;
+
+    for (int y = 0; y < half; y++)
+        for (int x = 0; x < half; x++)
+        {
+            const fb_data *s = px + 2 * y * ART_PX + 2 * x;
+            unsigned a = FB_UNPACK_SCALAR_LCD(s[0]);
+            unsigned b = FB_UNPACK_SCALAR_LCD(s[1]);
+            unsigned c = FB_UNPACK_SCALAR_LCD(s[ART_PX]);
+            unsigned d = FB_UNPACK_SCALAR_LCD(s[ART_PX + 1]);
+            unsigned r = (RGB_UNPACK_RED(a) + RGB_UNPACK_RED(b)
+                          + RGB_UNPACK_RED(c) + RGB_UNPACK_RED(d)) / 4;
+            unsigned g = (RGB_UNPACK_GREEN(a) + RGB_UNPACK_GREEN(b)
+                          + RGB_UNPACK_GREEN(c) + RGB_UNPACK_GREEN(d)) / 4;
+            unsigned bl = (RGB_UNPACK_BLUE(a) + RGB_UNPACK_BLUE(b)
+                           + RGB_UNPACK_BLUE(c) + RGB_UNPACK_BLUE(d)) / 4;
+
+            px[y * half + x] = FB_SCALARPACK(LCD_RGBPACK(r, g, bl));
+        }
+}
+
+static const fb_data *art_get(unsigned key, bool half, int *stride, int *w,
+                              int *h)
 {
 #ifdef HAVE_ALBUMART
     char path[MAX_PATH];
@@ -269,13 +317,13 @@ static const fb_data *art_get(unsigned key, int *stride, int *w, int *h)
 
     for (int i = 0; i < ART_SLOTS; i++)
     {
-        if (art_key[i] == key)
+        if (art_key[i] == key && art_half[i] == half)
         {
             art_used[i] = ++art_tick;
             if (!art_ok[i])
                 return NULL;
-            *stride = ART_PX;
-            *w = *h = ART_PX;
+            *stride = half ? ART_PX / 2 : ART_PX;
+            *w = *h = *stride;
             return art_mem + (size_t)i * ART_PX * ART_PX;
         }
         if (art_used[i] < art_used[lru])
@@ -287,6 +335,7 @@ static const fb_data *art_get(unsigned key, int *stride, int *w, int *h)
     art_budget--;
 
     art_key[lru]  = key;
+    art_half[lru] = half;
     art_ok[lru]   = false;
     art_used[lru] = ++art_tick;
     slot = art_mem + (size_t)lru * ART_PX * ART_PX;
@@ -319,13 +368,24 @@ static const fb_data *art_get(unsigned key, int *stride, int *w, int *h)
 
     art_ok[lru] = true;
     hue_store(key, card_paint_dominant_hue(slot, ART_PX, ART_PX, ART_PX));
-    *stride = ART_PX;
-    *w = *h = ART_PX;
+    if (half)
+        art_halve(slot);
+    *stride = half ? ART_PX / 2 : ART_PX;
+    *w = *h = *stride;
     return slot;
 #else
-    (void)key; (void)stride; (void)w; (void)h;
+    (void)key; (void)half; (void)stride; (void)w; (void)h;
     return NULL;
 #endif
+}
+
+/* Mark a picture a card on screen draws from as in use this frame */
+static void art_touch(unsigned key, bool half)
+{
+    int stride, aw, ah;
+
+    if (key)
+        art_get(key, half, &stride, &aw, &ah);
 }
 
 /* What accent a card carrying this picture should wear.
@@ -360,11 +420,28 @@ static int art_tint(unsigned key)
  * The badge face is ours -- apps-ipod/fonts/, shipped beside the binary --
  * for the reason the serif is: a face the core cannot do without must not
  * arrive inside a theme. Missing, the plates are simply empty. */
+#if LCD_HEIGHT >= 240
 #define FONT_TITLE_PATH ROCKBOX_DIR "/fonts/26-noto-sans-medium.fnt"
 #define FONT_NAME_PATH  ROCKBOX_DIR "/fonts/18-noto-sans-bold.fnt"
 #define FONT_BODY_PATH  ROCKBOX_DIR "/fonts/18-noto-sans.fnt"
 #define FONT_FIG_PATH   ROCKBOX_DIR "/fonts/30-noto-serif-figures.fnt"
+#else
+#define FONT_TITLE_PATH ROCKBOX_DIR "/fonts/18-noto-sans-bold.fnt"
+#define FONT_NAME_PATH  ROCKBOX_DIR "/fonts/16-noto-sans-bold.fnt"
+#define FONT_BODY_PATH  ROCKBOX_DIR "/fonts/14-noto-sans.fnt"
+#define FONT_FIG_PATH   ROCKBOX_DIR "/fonts/20-noto-serif.fnt"
+#endif
+
+/* The faces above are sized for 240 rows, and for 176 with the cards, which
+ * CARD_S() scales to 73 %: a size larger and a chart card's figure and its
+ * word no longer fit above its bars. A shorter screen sets every role in the
+ * theme's UI font, and takes the badges at half size. */
+#define PV_OWN_FONTS (LCD_HEIGHT >= 176)
+#if LCD_HEIGHT >= 176
 #define FONT_ICON_PATH  ROCKBOX_DIR "/fonts/24-spun-badges.fnt"
+#else
+#define FONT_ICON_PATH  ROCKBOX_DIR "/fonts/12-spun-badges.fnt"
+#endif
 
 static int font_title = FONT_SYSFIXED;
 static int font_name  = FONT_SYSFIXED;
@@ -398,10 +475,16 @@ static void fonts_load(void)
 {
     int id;
 
-    if ((id = font_load(FONT_TITLE_PATH)) >= 0) font_title = id;
-    if ((id = font_load(FONT_NAME_PATH))  >= 0) font_name  = id;
-    if ((id = font_load(FONT_BODY_PATH))  >= 0) font_body  = id;
-    if ((id = font_load(FONT_FIG_PATH))   >= 0) font_fig   = id;
+    if (!PV_OWN_FONTS)
+        font_title = font_name = font_body = font_fig =
+            screens[SCREEN_MAIN].getuifont();
+    else
+    {
+        if ((id = font_load(FONT_TITLE_PATH)) >= 0) font_title = id;
+        if ((id = font_load(FONT_NAME_PATH))  >= 0) font_name  = id;
+        if ((id = font_load(FONT_BODY_PATH))  >= 0) font_body  = id;
+        if ((id = font_load(FONT_FIG_PATH))   >= 0) font_fig   = id;
+    }
     if ((id = font_load(FONT_ICON_PATH))  >= 0) font_icon  = id;
 
     fonts_apply();
@@ -409,11 +492,14 @@ static void fonts_load(void)
 
 static void fonts_unload(void)
 {
-    if (font_title != FONT_SYSFIXED) font_unload(font_title);
-    if (font_name  != FONT_SYSFIXED) font_unload(font_name);
-    if (font_body  != FONT_SYSFIXED) font_unload(font_body);
-    if (font_fig   != FONT_SYSFIXED) font_unload(font_fig);
-    if (font_icon  != FONT_SYSFIXED) font_unload(font_icon);
+    if (PV_OWN_FONTS)
+    {
+        if (font_title != FONT_SYSFIXED) font_unload(font_title);
+        if (font_name  != FONT_SYSFIXED) font_unload(font_name);
+        if (font_body  != FONT_SYSFIXED) font_unload(font_body);
+        if (font_fig   != FONT_SYSFIXED) font_unload(font_fig);
+    }
+    if (font_icon != FONT_SYSFIXED) font_unload(font_icon);
     font_title = font_name = font_body = FONT_SYSFIXED;
     font_fig = font_icon = FONT_SYSFIXED;
     fonts_apply();
@@ -546,20 +632,27 @@ static void composite(void)
      * notes what is missing; the reading happens after the frame has been
      * flushed, out of what is left of the frame's own time (see the loop).
      *
-     * A file read inside the drawing is what made this screen slow: on a 5G
-     * one load measured 211 ms, so a load a frame was not a small cost paid
-     * smoothly but every frame taking a fifth of a second. */
+     * Trap: a file read inside the drawing makes every frame that loads
+     * take a fifth of a second; one load measures 211 ms on a 5G. */
     art_budget = 0;
     art_want_n = art_want_at = 0;
+    art_frame = art_tick;
     for (int i = 0; i < n; i++)
     {
-        unsigned key = pv_tiles_art_key(it[i].index);
-        int stride, aw, ah;
+        bool half = pv_tiles_art_split(it[i].index);
 
-        if (!key)
-            continue;
-        art_get(key, &stride, &aw, &ah);
-        art_want_add(key);
+        art_touch(pv_tiles_art_key(it[i].index), half);
+        art_touch(pv_tiles_art_key2(it[i].index), true);
+    }
+    art_spare = 0;
+    for (int i = 0; i < ART_SLOTS; i++)
+        if (art_used[i] <= art_frame)
+            art_spare++;
+    for (int i = 0; i < n; i++)
+    {
+        art_want_add(pv_tiles_art_key(it[i].index),
+                     pv_tiles_art_split(it[i].index));
+        art_want_add(pv_tiles_art_key2(it[i].index), true);
     }
 
     /* Then the cards either side of the view, so a picture is in hand before
@@ -567,8 +660,12 @@ static void composite(void)
      * ones, never before them. */
     for (int a = 1; a <= ART_AHEAD && n > 0; a++)
     {
-        art_want_add(pv_tiles_art_key(it[n - 1].index + a));
-        art_want_add(pv_tiles_art_key(it[0].index - a));
+        int after = it[n - 1].index + a, before = it[0].index - a;
+
+        art_want_add(pv_tiles_art_key(after), pv_tiles_art_split(after));
+        art_want_add(pv_tiles_art_key2(after), true);
+        art_want_add(pv_tiles_art_key(before), pv_tiles_art_split(before));
+        art_want_add(pv_tiles_art_key2(before), true);
     }
 
     fill_uncovered(it, n);
@@ -659,6 +756,20 @@ static void draw_title(int year)
         snprintf(line, sizeof(line), str(LANG_PV_YEAR_IN_NUMBERS),
                  year == PV_YEAR_ALL ? (const char *)str(LANG_PV_ALL_TIME)
                                      : pfmt_year(year));
+    else if (sec == PV_SEC_YEARS)
+    {
+        char now[8];
+
+        /* pfmt_year() hands back one buffer, so the first year is copied */
+        snprintf(now, sizeof(now), "%s", pfmt_year(year));
+        struct pv_prev_year prev;
+
+        pv_stats_prev_year(&prev);
+        snprintf(line, sizeof(line),
+                 str(prev.so_far ? LANG_PV_YEAR_SO_FAR_VS
+                                 : LANG_PV_YEAR_VS_YEAR),
+                 now, pfmt_year(year - 1));
+    }
     else
         snprintf(line, sizeof(line), "%s", pv_tiles_section_name(sec));
 
@@ -668,7 +779,7 @@ static void draw_title(int year)
 
     lcd_setfont(font_title);
     lcd_set_drawmode(DRMODE_FG);
-    lcd_set_foreground(LCD_RGBPACK(240, 239, 235));
+    lcd_set_foreground(card_paint_exact(LCD_RGBPACK(240, 239, 235)));
     /* Left, on the row's own margin: the title is the heading of what is
      * under it, and a heading that does not share an edge with the thing it
      * heads is floating. */
@@ -677,11 +788,16 @@ static void draw_title(int year)
 
     /* One each side, and only where there is somewhere to go: an arrow that
      * does nothing is worse than no arrow. */
+#ifdef HAVE_LCD_SHADOW_GREY
+    /* In the title's colour: a grey panel's middle greys barely show */
+    unsigned arrow = card_paint_exact(LCD_RGBPACK(240, 239, 235));
+#else
+    unsigned arrow = LCD_RGBPACK(120, 120, 128);
+#endif
     if (sec_at > 0)
-        draw_arrow(ROW_X / 2 - 2, cy, -1, LCD_RGBPACK(120, 120, 128));
+        draw_arrow(ROW_X / 2 - 2, cy, -1, arrow);
     if (sec_at < sec_n - 1)
-        draw_arrow(LCD_WIDTH - ROW_X / 2 + 1, cy, +1,
-                   LCD_RGBPACK(120, 120, 128));
+        draw_arrow(LCD_WIDTH - ROW_X / 2 + 1, cy, +1, arrow);
 
     lcd_update_rect(0, 0, LCD_WIDTH, ROW_Y);
 }
@@ -728,6 +844,31 @@ static void repaint(int year)
  * ACTION_STD_CANCEL as "the callback asked us to exit" when the action it was
  * given was ACTION_STD_OK; anything else falls through to its own handling,
  * which for CANCEL leaves without the root-menu return. */
+/* Save Top 100 as Playlist: the year shown, named for it, in the playlist
+ * folder */
+static void save_top(int year)
+{
+    static char dir[MAX_PATH], name[48], file[MAX_PATH];
+    int written;
+
+    catalog_get_directory(dir, sizeof(dir));
+    if (!dir_exists(dir))
+        mkdir(dir);
+    snprintf(name, sizeof(name), str(LANG_PV_TOP100_NAME),
+             year == PV_YEAR_ALL ? (const char *)str(LANG_PV_ALL_TIME)
+                                 : pfmt_year(year));
+    snprintf(file, sizeof(file), "%s/%s.m3u8", dir, name);
+
+    splash(0, ID2P(LANG_WAIT));
+    written = pv_play_save_top(file);
+    if (written > 0)
+        splashf(HZ * 2, str(LANG_PV_TOP100_SAVED), written, name);
+    else if (written == 0)
+        splash(HZ * 2, ID2P(LANG_PV_NO_PLAYS_YET));
+    else
+        splash(HZ * 2, ID2P(LANG_FAILED));
+}
+
 static int year_menu_action(int action, struct gui_synclist *lists)
 {
     (void)lists;
@@ -767,6 +908,7 @@ static int year_menu(int cur, bool *to_root, bool *reload)
      * a held Menu is for are then one press away, and the alternative -- a
      * menu whose two rows are "which year" and "settings" -- makes the year,
      * which is the reason this gesture exists, two presses deep. */
+    simplelist_addline("%s", str(LANG_PV_SAVE_TOP100));
     simplelist_addline("%s", str(LANG_PV_SETTINGS));
 
     info.selection = at;
@@ -780,6 +922,9 @@ static int year_menu(int cur, bool *to_root, bool *reload)
     pick = info.selection;
 
     if (pick == n + 1)
+        save_top(cur);
+
+    if (pick == n + 2)
     {
         if (do_menu(&spun_menu, NULL, NULL, false) == MENU_ATTACHED_USB)
             *to_root = true;
@@ -867,15 +1012,18 @@ static int row_session(bool *again)
     bool held = false;
     bool art_on;
 
-    band_bg = LCD_RGBPACK(8, 8, 12);
+#ifdef HAVE_LCD_SHADOW_GREY
+    /* The report takes the theme's side: black on white under a light one */
+    card_paint_set_paper(grey_luma(global_settings.bg_color) >= 128);
+#endif
+    band_bg = card_paint_exact(LCD_RGBPACK(8, 8, 12));
 
     buf = app_claim_buffer(&bufsz, "spun row");
 
     /* Two consumers share this, and dividing it is the screen's job because
      * the screen is the only thing that knows both exist. The artwork takes a
-     * fixed slice off the front; the model sizes itself to what is left --
-     * except for the pass that resolves names, which runs before the slice is
-     * in use and is given all of it. See build_model().
+     * fixed slice off the front; the model, and the pass that resolves its
+     * names, size themselves to what is left. See build_model().
      *
      * With artwork switched off the slice is not taken at all, which is the
      * second reason that setting exists: it is the largest fixed claim Spun
@@ -1000,6 +1148,15 @@ static int row_session(bool *again)
                 default_event_handler(btn);
                 continue;
             }
+#ifdef HAVE_MULTIMEDIA_KEYS
+            /* a dock's, a car's or the inline remote's keys, which the
+             * handler plays, skips and turns the volume with */
+            if (btn & BUTTON_MULTIMEDIA)
+            {
+                default_event_handler(btn);
+                continue;
+            }
+#endif
 
             /* Raw button codes rather than an action context, the way the
              * rest of Spun does it. CONTEXT_STD maps Right and Select to one
@@ -1007,13 +1164,13 @@ static int row_session(bool *again)
              *
              * Trap: BUTTON_REL rides in the same word as the button, so a
              * switch that masks off only BUTTON_REPEAT never matches a
-             * release -- which is how Menu stopped being a way out. Menu is
+             * release, and Menu is no way out. Menu is
              * the one button that cares about the release, so it is taken
              * first and every other release is dropped; without that, the
              * release of Select would toggle a second time. */
             code = btn & ~(BUTTON_REPEAT | BUTTON_REL);
 
-            if (code != BUTTON_MENU && (btn & BUTTON_REL))
+            if (code != PAD_BACK && (btn & BUTTON_REL))
                 continue;
 
             switch (code)
@@ -1048,7 +1205,7 @@ static int row_session(bool *again)
                 break;
             }
 
-            case BUTTON_SELECT:
+            case PAD_OK:
                 if (card_row_toggle(&row))
                 {
                     pv_tiles_open(row.focus);
@@ -1056,7 +1213,7 @@ static int row_session(bool *again)
                 }
                 break;
 
-            case BUTTON_PLAY:
+            case PAD_PLAY:
             {
                 /* Play what the card is about, where it is about something
                  * that can be played. A card naming nothing -- a figure, a
@@ -1093,7 +1250,7 @@ static int row_session(bool *again)
                 break;
             }
 
-            case BUTTON_MENU:
+            case PAD_BACK:
                 /* Menu held switches year; Menu pressed and let go leaves.
                  * Telling them apart means waiting for the release, so the
                  * press itself does nothing and 'held' remembers whether a
@@ -1115,7 +1272,7 @@ static int row_session(bool *again)
                     /* Asking the keypad rather than assuming: the list
                      * usually eats the release as well, and a stuck 'held'
                      * would swallow the next press to leave. */
-                    held = (button_status() & BUTTON_MENU) != 0;
+                    held = (button_status() & PAD_BACK) != 0;
 
                     if (y2 == PV_YEAR_REBUILD)
                     {
@@ -1136,7 +1293,17 @@ static int row_session(bool *again)
                         {
                             splash(0, ID2P(LANG_WAIT));
                             year = y2;
-                            build_model(buf, bufsz, art_on, &totals, year);
+                            r = build_model(buf, bufsz, art_on, &totals,
+                                            year);
+                            if (r != PV_BUILD_OK)
+                            {
+                                /* a model that failed is half built, and
+                                 * nothing is left to show */
+                                splash(HZ * 2, r == PV_BUILD_NO_LOG
+                                               ? ID2P(LANG_PV_NO_LOG)
+                                               : ID2P(LANG_PV_NO_MEMORY));
+                                goto done;
+                            }
                             memset(art_key, 0, sizeof(art_key));
                             memset(hue_key, 0, sizeof(hue_key));
                         }
@@ -1268,14 +1435,15 @@ static int row_session(bool *again)
              * a frame is what keeps it to that. */
             while (art_want_at < art_want_n && left > 0)
             {
+                bool half = art_want_half[art_want_at];
                 unsigned key = art_want[art_want_at++];
                 int stride, aw, ah;
 
-                if (art_resolved(key))
+                if (art_resolved(key, half))
                     continue;       /* arrived since the plan was made */
 
                 art_budget = 1;
-                art_get(key, &stride, &aw, &ah);
+                art_get(key, half, &stride, &aw, &ah);
 
                 left = FRAME_MS - (int)((USEC_TIMER - now) / 1000);
                 break;              /* one a frame; the screen stays alive */

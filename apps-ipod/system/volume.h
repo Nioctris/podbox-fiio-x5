@@ -23,6 +23,14 @@ enum volume_adjust_mode
 #define MIN_NORM_VOLUME_STEPS 10
 #define MAX_NORM_VOLUME_STEPS 100
 
+/* Maximum Volume Limit's default: 0 dB. The codec's gain above it is there
+ * for headphones that need it, chosen rather than given. */
+int volume_limit_default(void);
+
+/* The loudest the volume goes: the codec's maximum or the Maximum Volume
+ * Limit, whichever is lower. The top of every volume bar. */
+int volume_ceiling(void);
+
 /* check range, set volume and save settings */
 void setvol(void);
 void set_normalized_volume(int vol);
@@ -30,6 +38,21 @@ int get_normalized_volume(void);
 void adjust_volume(int steps);
 void adjust_volume_ex(int steps, enum volume_adjust_mode mode);
 int volume_stepped(int vol, int steps);
+
+/* Loudness Compensation's settings, and following a change of output */
+void loudness_enable(bool on);
+void loudness_set_reference(int reference);
+void loudness_update(void);
+/* What Loudness and Hearing Correction take off the audio in the DSP, which
+ * the analog volume makes up: tenths of a dB */
+int volume_dsp_cut(void);
+/* The hearing test's hold on the codec's volume: loudness_update() does
+ * nothing while held */
+void volume_hold(bool held);
+
+/* Valve Drive: VALVE_DRIVE_FIXED, or VALVE_DRIVE_VOLUME to drive the Valve
+ * Amp's curve by the volume as well */
+void valve_set_drive(int mode);
 
 /* Return current ReplayGain mode a file should have (REPLAYGAIN_TRACK or
  * REPLAYGAIN_ALBUM) if ReplayGain processing is enabled, or -1 if no

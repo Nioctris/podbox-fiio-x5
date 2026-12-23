@@ -34,6 +34,7 @@
 #ifdef HAVE_LCD_SLEEP
 /* Included only for lcd_awake() prototype */
 #include "backlight-target.h"
+#include "hwcompat.h"
 #endif
 #ifdef HAVE_COMPOSITE_VIDEO_OUT
 #include <string.h>
@@ -42,6 +43,7 @@
 #endif
 #include "lcd-e2-video.h"
 #include "lcd-slide.h"
+#include "lcd-colour.h"
 
 /* The BCM bus width is 16 bits. But since the low address bits aren't decoded
  * by the chip (the 3 BCM address bits are mapped to address bits 16..18 of the
@@ -88,11 +90,18 @@
 /* The following might do more depending on word at 0xE00000 */
 #define BCMCMD_LCD_UPDATERECT BCM_CMD(5)
 #define BCMCMD_LCD_SLEEP      BCM_CMD(8)
+/* Apple's bootloader sends this 50 ms after the panel's model: probably the
+   panel's power-on */
+#define BCMCMD_LCD_ON         BCM_CMD(10)
 /* BCM_CMD(12) involved in shutdown */
 /* Macrovision analog copy prevention is on by default on TV output.
    Execute this command after enabling TV out to turn it off.
  */
 #define BCMCMD_TV_MVOFF       BCM_CMD(14)
+/* The panel's model: the vmcs powers the panel on with the gamma and power
+   registers of the model sent since its upload, model 1 (the 5G's) if none.
+   Apple sends model 2 on hardware revision 0xB0010 and above, the 5.5G. */
+#define BCMCMD_PANEL_MODEL2   BCM_CMD(20)
 
 enum lcd_status
 {
@@ -421,11 +430,29 @@ void lcd_init_device(void)
 
 /*** update functions ***/
 
+/* Pixels to the BCM in the screen's colour mode, read once per rectangle.
+ * Not lcd_write_data() itself: it uploads the BCM's firmware too. */
+static inline void write_pixels(const fb_data *addr, int count,
+                                unsigned int colour)
+{
+#ifdef HAVE_LCD_COLOUR_MODE
+    if (colour)
+    {
+        lcd_colour_write(&BCM_DATA32, (const uint32_t *)addr, count / 2,
+                         colour);
+        return;
+    }
+#endif
+    (void)colour;
+    lcd_write_data(addr, count);
+}
+
 static void update_rect(int x, int y, int width, int height,
                         const struct frame_buffer_t *fb, bool locked)
 {
     const fb_data *addr;
     unsigned bcmaddr;
+    unsigned int colour = lcd_colour;
 
 #ifdef HAVE_LCD_SLEEP
     if (!lcd_state.display_on)
@@ -464,13 +491,13 @@ static void update_rect(int x, int y, int width, int height,
     if (width == LCD_WIDTH)
     {
         size_t bytes = width * height * 2;
-        size_t done = locked ? lcd_e2_push(bcmaddr, addr, bytes) : 0;
+        size_t done = locked ? lcd_e2_push(bcmaddr, addr, bytes, colour) : 0;
 
         /* What is left is always an even number of pixels */
         if (done < bytes)
         {
             bcm_write_addr(bcmaddr + done);
-            lcd_write_data(addr + done / 2, (bytes - done) / 2);
+            write_pixels(addr + done / 2, (bytes - done) / 2, colour);
         }
     }
     else
@@ -479,7 +506,7 @@ static void update_rect(int x, int y, int width, int height,
         {
             bcm_write_addr(bcmaddr);
             bcmaddr += (LCD_WIDTH*2);
-            lcd_write_data(addr, width);
+            write_pixels(addr, width, colour);
             addr += LCD_WIDTH;
         }
         while (--height > 0);
@@ -583,6 +610,7 @@ bool lcd_slide_rect(int x, int y, int width, int height, int split,
     const fb_data *l = left + LCD_WIDTH * y + left_x;
     const fb_data *r = right + LCD_WIDTH * y + right_x;
     unsigned bcmaddr = BCMA_CMDPARAM + (LCD_WIDTH*2) * y + (x << 1);
+    unsigned int colour = lcd_colour;
 
     lcd_block_tick();
     /* A whole-width rectangle is one run on the BCM's side */
@@ -593,9 +621,9 @@ bool lcd_slide_rect(int x, int y, int width, int height, int split,
         if (width != LCD_WIDTH)
             bcm_write_addr(bcmaddr);
         if (split > 0)
-            lcd_write_data(l, split);
+            write_pixels(l, split, colour);
         if (split < width)
-            lcd_write_data(r, width - split);
+            write_pixels(r, width - split, colour);
         bcmaddr += LCD_WIDTH*2;
         l += LCD_WIDTH;
         r += LCD_WIDTH;
@@ -624,7 +652,9 @@ void lcd_update_start(int y, int height)
         return;
     if (y + height > LCD_HEIGHT)
         height = LCD_HEIGHT - y;
-    if (y < 0 || height <= 0 || lcd_port_held_elsewhere()
+    /* A colour mode's pieces are converted on the way, which this cannot
+     * do while the caller works on */
+    if (y < 0 || height <= 0 || lcd_port_held_elsewhere() || lcd_colour
 #ifdef HAVE_LCD_SLEEP
         || !lcd_state.display_on
 #endif
@@ -755,6 +785,26 @@ static void bcm_command(unsigned cmd)
     }
 }
 
+/* bcm_command() for one a vmcs might never answer: given up after 200 ms */
+static void bcm_command_bounded(unsigned cmd)
+{
+    unsigned status;
+    unsigned long start = USEC_TIMER;
+
+    bcm_write32(BCMA_COMMAND, cmd);
+
+    BCM_CONTROL = 0x31;
+
+    while (1)
+    {
+        status = bcm_read32(BCMA_COMMAND);
+        if ((status != cmd && status != 0xFFFF)
+            || USEC_TIMER - start > 200000)
+            break;
+        yield();
+    }
+}
+
 #ifdef HAVE_COMPOSITE_VIDEO_OUT
 /*** TV output ***
  * One bitmap command puts the BCM's TV encoder in PAL or NTSC mode. From
@@ -788,11 +838,12 @@ static struct mutex tv_lock;
 static long tv_stack[DEFAULT_STACK_SIZE / sizeof(long)];
 static bool tv_thread_running;
 
-/* RGB565 channels to 8 bits at TV levels. */
-static unsigned char tv_lvl5[32] IBSS_ATTR, tv_lvl6[64] IBSS_ATTR;
+/* RGB565 channels to 8 bits at TV levels. The TV path is all in DRAM: its
+ * IRAM goes to the main stack. */
+static unsigned char tv_lvl5[32], tv_lvl6[64];
 
 /* One LCD row, 4 pixels to 3 words. */
-static void ICODE_ATTR __attribute__((noinline))
+static void __attribute__((noinline))
 tv_write_row_1x(const fb_data *p)
 {
     const unsigned long *in = (const unsigned long *)p;
@@ -811,7 +862,7 @@ tv_write_row_1x(const fb_data *p)
 }
 
 /* One LCD row with every pixel doubled, 2 pixels to 3 words. */
-static void ICODE_ATTR __attribute__((noinline))
+static void __attribute__((noinline))
 tv_write_row_2x(const fb_data *p)
 {
     const unsigned long *in = (const unsigned long *)p;
@@ -1213,6 +1264,16 @@ static void bcm_init(void)
     while (bcm_read32(BCMA_COMMAND) == 0)
         yield();
 
+    /* The 5.5G's panel model, as Apple's bootloader sends it after each
+       upload, before the first update powers the panel on: without it the
+       panel runs the 5G's setup, black and the darkest greys lifted. */
+    if ((IPOD_HW_REVISION >> 16) == 0xB && (IPOD_HW_REVISION & 0xFFFF) >= 0x10)
+    {
+        bcm_command_bounded(BCMCMD_PANEL_MODEL2);
+        sleep(HZ/20);
+        bcm_command_bounded(BCMCMD_LCD_ON);
+    }
+
     /* sleep(HZ/2) apparently unneeded */
 }
 
@@ -1292,6 +1353,10 @@ bool lcd_active(void)
 #ifdef HAVE_LCD_SHUTDOWN
 void lcd_shutdown(void)
 {
+    /* Dark first: the BCM's power-down shows a garbled frame on a lit panel */
+    _backlight_led_off();
+    _backlight_hw_enable(false);
+    sleep(HZ/50);
     lcd_sleep();
 }
 #endif /* HAVE_LCD_SHUTDOWN */

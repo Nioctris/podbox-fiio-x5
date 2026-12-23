@@ -22,6 +22,8 @@
 #include "tag_table.h"
 
 #define BAR_PARAMS "?[iP][iP][iP][iP]|s*"
+/* a bar's, or the one word "vu" for the number with VU ballistics */
+#define PEAK_PARAMS "?[iPs]|[iP][iP][iP]s*"
 /* The tag definition table */
 static const struct tag_info legal_tags[] =
 {
@@ -148,8 +150,8 @@ static const struct tag_info legal_tags[] =
     TAG(SKIN_TOKEN_BUTTON_VOLUME,         "mv", "|D", SKIN_REFRESH_DYNAMIC),
 
     TAG(SKIN_TOKEN_PEAKMETER,             "pm", "", SKIN_REFRESH_PEAK_METER),
-    TAG(SKIN_TOKEN_PEAKMETER_LEFT,        "pL", BAR_PARAMS, SKIN_REFRESH_PEAK_METER),
-    TAG(SKIN_TOKEN_PEAKMETER_RIGHT,       "pR", BAR_PARAMS, SKIN_REFRESH_PEAK_METER),
+    TAG(SKIN_TOKEN_PEAKMETER_LEFT,        "pL", PEAK_PARAMS, SKIN_REFRESH_PEAK_METER),
+    TAG(SKIN_TOKEN_PEAKMETER_RIGHT,       "pR", PEAK_PARAMS, SKIN_REFRESH_PEAK_METER),
 
     TAG(SKIN_TOKEN_PLAYER_PROGRESSBAR,    "pf", "", SKIN_REFRESH_DYNAMIC|SKIN_REFRESH_PLAYER_PROGRESS),
     TAG(SKIN_TOKEN_PROGRESSBAR,           "pb" , BAR_PARAMS, SKIN_REFRESH_PLAYER_PROGRESS),
@@ -338,7 +340,9 @@ const struct tag_info* find_tag(const char *name)
      * (e.g. "sel") wins over a shorter upstream tag that prefixes it ("s").
      * The reverse order would let the upstream single-char search below shadow
      * every custom tag whose name starts with an existing 1- or 2-char tag.
-     * Safe because custom names are verified not to clash with upstream ones. */
+     * The cost: a custom name shadows an upstream tag of the same name, and
+     * one that extends an upstream name claims that name followed by its
+     * letters -- "%s" then "l" parses as "%sl". */
     if (find_custom_tag)
         tag = find_custom_tag(name);
     /* Then upstream: three, then two characters after the '%', then a single char */

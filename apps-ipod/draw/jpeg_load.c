@@ -100,6 +100,10 @@ typedef struct uint8_rgb jpeg_pix_t;
  * colour image and 6 for a grey one. */
 #define PROG_MAX_SCANS 32
 
+/* Huffman table slots: four, as the standard allows. A baseline image uses
+ * two; an encoder optimising each scan of a progressive one may use all four */
+#define HUFF_TBLS 4
+
 /* One scan of a progressive image, and where it was left: everything needed
  * to carry on decoding it from the next row of MCUs. */
 struct prog_scan
@@ -112,14 +116,16 @@ struct prog_scan
     int eobrun;                 /* blocks still to skip in an end-of-band run */
     int restart_interval;
     int restart;                /* MCUs until the next restart marker */
-    const unsigned char *dc_tbl[2]; /* Huffman tables by slot, as DHT bytes */
-    const unsigned char *ac_tbl[2];
+    const unsigned char *dc_tbl[HUFF_TBLS]; /* Huffman tables by slot, as DHT
+                                             * bytes */
+    const unsigned char *ac_tbl[HUFF_TBLS];
     unsigned char comps;        /* components in the scan */
     unsigned char comp[4];      /* their frame component indices */
     unsigned char dc_sel[4];
     unsigned char ac_sel[4];
     unsigned char ss, se, ah, al; /* spectral band, successive approximation */
     int read_size;              /* bytes to refill with: about a row's */
+    int past_end;               /* bytes it asked for past the data */
     bool needed;
 };
 
@@ -133,10 +139,12 @@ struct prog
     int nscans;
     long end_pos;               /* file offset just past the image */
     int row;                    /* MCU row the stripe is decoded for next */
+    bool spent;                 /* every scan has run past the data */
     int eobrun;
     int restart;
-    const unsigned char *loaded_dc[2]; /* tables now in the derived slots */
-    const unsigned char *loaded_ac[2];
+    const unsigned char *loaded_dc[HUFF_TBLS]; /* tables now in the derived
+                                                * slots */
+    const unsigned char *loaded_ac[HUFF_TBLS];
     bool refines[4];            /* component has AC refinement scans */
     int nstore[4];
     int stripe_w[4];            /* blocks across the stripe */
@@ -166,6 +174,7 @@ struct jpeg
     unsigned long int bitbuf;
     int bitbuf_bits;
     int marker_val;
+    int past_end; /* bytes the decoder asked for past the end of the data */
     unsigned char marker;
     int x_size, y_size; /* size of image (can be less than block boundary) */
     int x_phys, y_phys; /* physical size, block aligned */
@@ -192,9 +201,9 @@ struct jpeg
 
     int16_t quanttable[4][QUANT_TABLE_LENGTH];/* raw quantization tables 0-3 */
 
-    struct huffman_table hufftable[2]; /* Huffman tables  */
-    struct derived_tbl dc_derived_tbls[2]; /* Huffman-LUTs */
-    struct derived_tbl ac_derived_tbls[2];
+    struct huffman_table hufftable[HUFF_TBLS]; /* Huffman tables  */
+    struct derived_tbl dc_derived_tbls[HUFF_TBLS]; /* Huffman-LUTs */
+    struct derived_tbl ac_derived_tbls[HUFF_TBLS];
 
     struct frame_component frameheader[4]; /* Component descriptor */
     struct scan_component scanheader[4]; /* Huffman tables per component */
@@ -1029,7 +1038,14 @@ do {\
 #define d_getc(jpeg, def) \
 ({ \
     unsigned char *cp = jpeg_getc(jpeg); \
-    unsigned char c = LIKELY(cp) ? *cp : (def); \
+    unsigned char c; \
+    if (LIKELY(cp)) \
+        c = *cp; \
+    else \
+    { \
+        c = (def); \
+        (jpeg)->past_end++; \
+    } \
     c; \
 })
 
@@ -1212,7 +1228,7 @@ static int process_markers(struct jpeg* p_jpeg)
                     p_jpeg->dht_gen++;
                     int sum = 0;
                     i = c & 0x0F; /* table index */
-                    if (i > 1)
+                    if (i >= HUFF_TBLS)
                     {
                         return (-5); /* Huffman table index out of range */
                     } else {
@@ -1253,10 +1269,15 @@ static int process_markers(struct jpeg* p_jpeg)
                                    p_jpeg->hufftable[i].huffmancodes_dc))
                                 return -13; /* not a prefix code */
 
+                            /* a DC symbol is the bit count of the difference
+                               that follows, which get_bits() takes up to 16
+                               of; more would shift past the bit buffer */
                             for (; j < 16 + sum; j++)
                             {
-                                p_jpeg->hufftable[i].huffmancodes_dc[j] =
-                                    e_getc(p_jpeg, -1);
+                                c = e_getc(p_jpeg, -1);
+                                if (c > 16)
+                                    return -15; /* DC symbol out of range */
+                                p_jpeg->hufftable[i].huffmancodes_dc[j] = c;
                                 marker_size--;
                             }
                         }
@@ -1314,7 +1335,7 @@ static int process_markers(struct jpeg* p_jpeg)
                         /* checked before it is stored: indexing stops at a
                          * bad scan and decodes the scans before it, and the
                          * selectors index the derived tables */
-                        if ((c >> 4) > 1 || (c & 0x0F) > 1)
+                        if ((c >> 4) >= HUFF_TBLS || (c & 0x0F) >= HUFF_TBLS)
                             return -7;
                         p_jpeg->scanheader[i].DC_select = c >> 4;
                         p_jpeg->scanheader[i].AC_select = c & 0x0F;
@@ -1355,8 +1376,8 @@ static int process_markers(struct jpeg* p_jpeg)
                         >> 4;
                     p_jpeg->scanheader[i].AC_select = c & 0x0F;
                     marker_size -= 2;
-                    if (p_jpeg->scanheader[i].DC_select > 1
-                     || p_jpeg->scanheader[i].AC_select > 1)
+                    if (p_jpeg->scanheader[i].DC_select >= HUFF_TBLS
+                     || p_jpeg->scanheader[i].AC_select >= HUFF_TBLS)
                     {
                         return (-5); /* Huffman table index out of range */
                     }
@@ -1711,14 +1732,15 @@ INLINE void fix_headers(struct jpeg* p_jpeg)
 
 INLINE void fix_huff_tables(struct jpeg *p_jpeg)
 {
-    fix_huff_tbl(p_jpeg->hufftable[0].huffmancodes_dc,
-        &p_jpeg->dc_derived_tbls[0]);
-    fix_huff_tbl(p_jpeg->hufftable[0].huffmancodes_ac,
-        &p_jpeg->ac_derived_tbls[0]);
-    fix_huff_tbl(p_jpeg->hufftable[1].huffmancodes_dc,
-        &p_jpeg->dc_derived_tbls[1]);
-    fix_huff_tbl(p_jpeg->hufftable[1].huffmancodes_ac,
-        &p_jpeg->ac_derived_tbls[1]);
+    int i;
+
+    for (i = 0; i < HUFF_TBLS; i++)
+    {
+        fix_huff_tbl(p_jpeg->hufftable[i].huffmancodes_dc,
+            &p_jpeg->dc_derived_tbls[i]);
+        fix_huff_tbl(p_jpeg->hufftable[i].huffmancodes_ac,
+            &p_jpeg->ac_derived_tbls[i]);
+    }
 }
 
 /* Because some of the IDCT routines never multiply by any constants, and
@@ -2088,8 +2110,8 @@ static int prog_skip_scan(struct jpeg *p_jpeg)
 static int prog_index(struct jpeg *p_jpeg, char *top, char *floor)
 {
     struct prog *pr = &p_jpeg->prog;
-    const unsigned char *cur_dc[2] = { NULL, NULL };
-    const unsigned char *cur_ac[2] = { NULL, NULL };
+    const unsigned char *cur_dc[HUFF_TBLS] = { NULL };
+    const unsigned char *cur_ac[HUFF_TBLS] = { NULL };
     uint64_t want[4], done[4] = { 0, 0, 0, 0 };
     int seen_gen = -1;
     unsigned char *tbl;
@@ -2122,7 +2144,8 @@ static int prog_index(struct jpeg *p_jpeg, char *top, char *floor)
         memset(sc, 0, sizeof(*sc));
         if (seen_gen != p_jpeg->dht_gen)
         {
-            cur_dc[0] = cur_dc[1] = cur_ac[0] = cur_ac[1] = NULL;
+            memset(cur_dc, 0, sizeof(cur_dc));
+            memset(cur_ac, 0, sizeof(cur_ac));
             seen_gen = p_jpeg->dht_gen;
         }
 
@@ -2617,19 +2640,32 @@ static void prog_scan_row(struct jpeg *p_jpeg, struct prog_scan *sc)
     prog_suspend(p_jpeg, sc);
 }
 
+/* more than the bit buffer's few bytes of a whole file's last row */
+#define JPEG_PAST_END_SLACK 16
+
 static void prog_decode_row(struct jpeg *p_jpeg)
 {
     struct prog *pr = &p_jpeg->prog;
     int i;
 
     memset(pr->stripe, 0, pr->stripe_bytes);
+    pr->spent = true;
     for (i = 0; i < pr->nscans; i++)
     {
-        if (pr->scans[i].needed)
-        {
-            prog_scan_row(p_jpeg, &pr->scans[i]);
-            yield();
-        }
+        struct prog_scan *sc = &pr->scans[i];
+        int past_end = p_jpeg->past_end;
+
+        if (!sc->needed)
+            continue;
+        prog_scan_row(p_jpeg, sc);
+        /* A scan cut short is dropped from the rows after, which keep what
+         * the scans before it decode */
+        sc->past_end += p_jpeg->past_end - past_end;
+        if (sc->past_end > JPEG_PAST_END_SLACK)
+            sc->needed = false;
+        else
+            pr->spent = false;
+        yield();
     }
     pr->row++;
 }
@@ -2828,6 +2864,24 @@ static void cmyk_to_rgb(unsigned char *px, unsigned width, int kind)
     }
 }
 
+/* What is left of the data after the headers, in the read buffer and after
+   it: an upper bound, as a segment skipped by a seek isn't counted off. */
+static uint64_t jpeg_data_left(const struct jpeg *p_jpeg)
+{
+    return (uint64_t)p_jpeg->len + MAX(p_jpeg->buf_left, 0);
+}
+
+/* The blocks the scan codes, after fix_headers(): every block of every MCU
+   when its components are interleaved. A scan of one component isn't
+   interleaved: it codes each 8 x 8 block of the picture. */
+static uint64_t jpeg_coded_blocks(const struct jpeg *p_jpeg)
+{
+    if (p_jpeg->mcu_membership[p_jpeg->blocks - 1] == 0)
+        return (uint64_t)((p_jpeg->x_size + 7) / 8) *
+               ((p_jpeg->y_size + 7) / 8);
+    return (uint64_t)p_jpeg->x_mbl * p_jpeg->y_mbl * p_jpeg->blocks;
+}
+
 static struct img_part *store_row_jpeg(void *jpeg_args)
 {
     struct jpeg *p_jpeg = (struct jpeg*) jpeg_args;
@@ -2839,7 +2893,20 @@ static struct img_part *store_row_jpeg(void *jpeg_args)
     unsigned int b_width = width * JPEG_PIX_SZ;
     int height = BIT_N(mcu_vscale);
     int x;
-    if (!p_jpeg->mcu_row) /* Need to decode a new row of MCUs */
+    /* The data ended a row or more ago, as a damaged or hostile file's does,
+       which may claim 32767 x 32767 pixels in a few bytes: the rest of the
+       picture is grey, as blocks of no coefficients decode, with nothing more
+       read or decoded, so that its time follows its data. A whole file is
+       read at most a few bytes past its end, in its last row. A progressive
+       one is grey only once every scan is spent (prog_decode_row()). */
+    if (!p_jpeg->mcu_row
+        && UNLIKELY(p_jpeg->progressive ? p_jpeg->prog.spent
+                    : p_jpeg->past_end > JPEG_PAST_END_SLACK))
+    {
+        p_jpeg->out_ptr = (unsigned char *)p_jpeg->img_buf;
+        memset(p_jpeg->img_buf, 128, b_width * height);
+    }
+    else if (!p_jpeg->mcu_row) /* Need to decode a new row of MCUs */
     {
         p_jpeg->out_ptr = (unsigned char *)p_jpeg->img_buf;
         int store_offs[4];
@@ -3093,6 +3160,17 @@ static int decode_jpeg_fd(int fd, int flags,
     {
         JDEBUGF("Aborting resize of image > 32767 pixels\n");
         return -1;
+    }
+
+    /* Each block's coded data is at least a DC code and an AC one, a bit or
+       more each. A file whose data can't hold half of that for its blocks,
+       as one claiming 27848 x 8392 pixels in a kilobyte, is refused before
+       any row is made: its decode and scaling would walk every row it
+       claims. Half: a whole file cut short still shows what it holds. */
+    if (jpeg_data_left(p_jpeg) * 8 < jpeg_coded_blocks(p_jpeg))
+    {
+        JDEBUGF("data too short for %dx%d\n", p_jpeg->x_size, p_jpeg->y_size);
+        return -17;
     }
 
     src_dim.width = p_jpeg->x_size;

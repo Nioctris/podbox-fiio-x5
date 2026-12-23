@@ -72,9 +72,6 @@ static void say_time(int cursorpos, const struct tm *tm)
 #define IDX_MONTH   4
 #define IDX_DAY     5
 
-#define TS_MARGIN    12   /* gap from the display edge to the box */
-#define TS_BTN_GAP   10   /* gap between the Cancel and OK buttons */
-#define TS_BTN_PAD_Y  5   /* vertical padding inside each button */
 
 /* Selection runs through the fields, then Cancel, then OK. */
 struct ts_edit
@@ -228,18 +225,18 @@ static void ts_measure(struct dialog *d, struct screen *display,
     struct dialog_insets in;
     int ch = display->getcharheight();
     int rows = (s->last_field == IDX_DAY) ? 2 : 1;
-    int bh = ch + 2 * TS_BTN_PAD_Y;
     int gap = ch / 2;
     int box_h;
 
     dialog_get_insets(&d->style, &in);
 
-    box_h = rows * ch + gap + bh + in.top + in.bottom;
+    box_h = dialog_heading_height(d) + rows * ch + gap
+            + dialog_button_height(display) + in.top + in.bottom;
     if (box_h > display->lcdheight)
         box_h = display->lcdheight;
 
-    box->x = TS_MARGIN;
-    box->width = display->lcdwidth - 2 * TS_MARGIN;
+    box->x = DIALOG_EDGE;
+    box->width = display->lcdwidth - 2 * DIALOG_EDGE;
     box->y = (display->lcdheight - box_h) / 2;
     box->height = box_h;
 }
@@ -249,7 +246,6 @@ static void ts_draw(struct dialog *d, struct screen *display,
 {
     struct ts_edit *s = data;
     int ch = display->getcharheight();
-    int bh = ch + 2 * TS_BTN_PAD_Y;
     int y = 0;
 
     ts_normalise(s->tm);
@@ -265,15 +261,11 @@ static void ts_draw(struct dialog *d, struct screen *display,
                        IDX_YEAR, 3);
     }
 
-    int by = content->height - bh;
-    int bw = (content->width - TS_BTN_GAP) / 2;
-    if (bw > 0)
-    {
-        dialog_draw_button(display, &d->style, 0, by, bw, bh,
-                           str(LANG_DIAG_CANCEL), s->sel == TS_CANCEL(s));
-        dialog_draw_button(display, &d->style, bw + TS_BTN_GAP, by, bw, bh,
-                           str(LANG_DIAG_OK), s->sel == TS_OK(s));
-    }
+    dialog_draw_button_row(display, &d->style, content->width,
+                           content->height - dialog_button_height(display),
+                           str(LANG_DIAG_CANCEL), str(LANG_DIAG_OK),
+                           s->sel == TS_CANCEL(s) ? 0
+                           : s->sel == TS_OK(s) ? 1 : -1);
 }
 
 /* say_time() indexes by field, and the button positions reuse those numbers
@@ -379,6 +371,15 @@ static int ts_on_action(struct dialog *d, int action, void *data)
             break;
 
         case ACTION_STD_OK:
+#if CONFIG_KEYPAD == EROSQ_PAD
+            /* The H2's centre goes down a row, as Back comes up one, and
+             * presses a button once it is on them */
+            if (s->sel <= s->last_field)
+            {
+                ts_move_row(s, +1);
+                break;
+            }
+#endif
             /* Selecting a field accepts too, so the buttons are a way to
              * confirm rather than the only one. */
             if (s->sel == TS_CANCEL(s))

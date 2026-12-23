@@ -99,6 +99,9 @@ struct shortcut_handle {
 };
 static int first_handle = 0;
 static int shortcut_count = 0;
+/* Whether shortcuts.txt has a shortcut in it; -1 until read, and again once
+ * the computer has had the disk */
+static int shortcuts_in_file = -1;
 
 static int buflib_move_lock;
 static int move_callback(int handle, void *current, void *new)
@@ -284,8 +287,9 @@ static void shortcuts_ata_idle_callback(void)
      * raw shortcut pointer, and the reload at the end of this function frees
      * the whole chain -- which the lock does not prevent, since a free is not
      * a move. The write stays owed and do_shortcut_menu() registers it again
-     * as it closes; registering it from here is a no-op, because this
-     * one-shot event is still in its slot while it runs. */
+     * as it closes. Trap: registering it from here asks the send that is
+     * running it to run it again at once, up to ONESHOT_RUNS times, with the
+     * lock still taken each time. */
     if (buflib_move_lock > 0)
         return;
 
@@ -338,7 +342,26 @@ static void shortcuts_ata_idle_callback(void)
     }
     --buflib_move_lock;
     if (ok)
+    {
         first_idx_to_writeback = -1;
+        shortcuts_in_file = shortcut_count > 0;
+    }
+}
+
+/* A folder shortcut's path ends in a slash, so the folder is opened rather
+ * than selected */
+static void set_shortcut_path(struct shortcut* sc, const char* value)
+{
+    char *p = strmemccpy(sc->u.path, value, MAX_PATH);
+    /* the path's length, 0 for one cut short: the slash goes in only with
+       room for it and its terminator, and never before u.path */
+    const size_t len = p ? (size_t)(p - sc->u.path) - 1 : 0;
+    if (sc->type == SHORTCUT_BROWSER && len > 0 && len + 1 < MAX_PATH
+        && sc->u.path[len - 1] != '/' && dir_exists(value))
+    {
+        sc->u.path[len] = '/';
+        sc->u.path[len + 1] = '\0';
+    }
 }
 
 void shortcuts_add(enum shortcut_type type, const char* value)
@@ -355,7 +378,7 @@ void shortcuts_add(enum shortcut_type type, const char* value)
         cfg_to_string(sc->setting, sc->u.path,  sizeof(sc->u.path));
     }
     else
-        strmemccpy(sc->u.path, value, MAX_PATH);
+        set_shortcut_path(sc, value);
 
     /* A write already owed covers this one: an append from its own first
      * index, or a rewrite of the whole list */
@@ -413,17 +436,8 @@ static int readline_cb(int n, char *buf, void *parameters)
                     *param = NULL;
                     break;
                 case SHORTCUT_BROWSER:
-                {
-                    char *p = strmemccpy(sc->u.path, value, MAX_PATH);
-                    if (p && dir_exists(value))
-                    {
-                        /* ensure ending slash */
-                        *p = '\0';
-                        if (*(p-2) != '/')
-                            *(p-1) = '/';
-                    }
+                    set_shortcut_path(sc, value);
                     break;
-                }
                 case SHORTCUT_FILE:
                 case SHORTCUT_DEBUGITEM:
                 case SHORTCUT_PLAYLISTMENU:
@@ -494,6 +508,7 @@ void shortcuts_init(void)
     struct shortcut *param = NULL;
     struct shortcut_handle *h;
     shortcut_count = 0;
+    shortcuts_in_file = 0;
     fd = open_utf8(SHORTCUTS_FILENAME, O_RDONLY);
     if (fd < 0)
         return;
@@ -512,6 +527,7 @@ void shortcuts_init(void)
     close(fd);
     if (param && verify_shortcut(param))
         shortcut_count++;
+    shortcuts_in_file = shortcut_count > 0;
 
     /* invalidate at scope end since "param" contains
        the shortcut pointer */
@@ -521,13 +537,17 @@ void shortcuts_init(void)
 /* Cheap probe for the root menu: true if there is at least one shortcut. The
  * in-RAM count comes first because shortcuts_add() writes the file only at
  * storage idle, so a shortcut added a moment ago is not in it yet. The file is
- * still read for one copied over USB, which the in-RAM list never sees. Its
- * first [shortcut] header sits at the top, so the head of the file is enough. */
+ * read again after USB, for one copied over, which the in-RAM list never
+ * sees. Its first [shortcut] header sits at the top, so the head of the file
+ * is enough. */
 bool shortcuts_available(void)
 {
     char buf[512];
     if (shortcut_count > 0)
         return true;
+    if (shortcuts_in_file >= 0)
+        return shortcuts_in_file;
+    shortcuts_in_file = 0;
     int fd = open_utf8(SHORTCUTS_FILENAME, O_RDONLY);
     if (fd < 0)
         return false;
@@ -536,7 +556,13 @@ bool shortcuts_available(void)
     if (n <= 0)
         return false;
     buf[n] = '\0';
-    return strstr(buf, SHORTCUTS_HDR) != NULL;
+    shortcuts_in_file = strstr(buf, SHORTCUTS_HDR) != NULL;
+    return shortcuts_in_file;
+}
+
+void shortcuts_file_changed(void)
+{
+    shortcuts_in_file = -1;
 }
 
 /* The shortcut being carried by Move, and where it was picked up; -1 when
@@ -621,6 +647,13 @@ static int shortcut_menu_speak_item(int selected_item, void * data)
         if (sc->talk_clip[0])
         {
             talk_file(NULL, NULL, sc->talk_clip, NULL, NULL, false);
+        }
+        else if (sc->name[0] && (sc->type == SHORTCUT_BROWSER ||
+                                 sc->type == SHORTCUT_FILE ||
+                                 sc->type == SHORTCUT_PLAYLISTMENU))
+        {
+            /* the name the owner gave it, rather than the file's */
+            talk_name(sc->name, false);
         }
         else
         {
@@ -810,7 +843,7 @@ static void rename_shortcut(int index)
     if (!sc)
         return;
     strmemccpy(name, shortcut_label(index, label, sizeof(label)), sizeof(name));
-    if (kbd_input(name, sizeof(name), NULL) < 0)
+    if (dialog_input(str(LANG_RENAME), name, sizeof(name)) < 0)
         return;
 
     sc = get_shortcut(index, NULL);
@@ -1000,10 +1033,11 @@ int do_shortcut_menu(void *ignored)
                     }
                     else
                     {
-                        context_menu_show_playlist(sc->u.path,
+                        if (context_menu_show_playlist(sc->u.path,
                                                   dir_exists(sc->u.path) ? ATTR_DIRECTORY :
                                                   filetype_get_attr(sc->u.path),
-                                                  NULL, false);
+                                                  NULL, false) == ONPLAY_MAINMENU)
+                            done = GO_TO_ROOT;
                     }
                     break;
                 case SHORTCUT_FILE:

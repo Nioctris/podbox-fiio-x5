@@ -67,8 +67,12 @@ void* iap_platform_malloc(struct IAPContext* iap_ctx, size_t size, int flags) {
     return NULL;
 }
 
+/* NULL, what a failed iap_init_ctx() leaves, frees nothing */
 void iap_platform_free(struct IAPContext* iap_ctx, void* ptr) {
     struct Platform* plt = iap_ctx->platform;
+    if(ptr == NULL) {
+        return;
+    }
     for(size_t i = 0; i < ARRAYLEN(plt->malloc_results); i += 1) {
         if(plt->malloc_results[i].ptr == ptr) {
             core_free(plt->malloc_results[i].handle);
@@ -313,6 +317,12 @@ void iap_platform_control(struct IAPContext* iap_ctx, enum IAPPlatformControl co
     }
     long button = BUTTON_NONE;
     if(control == IAPPlatformControl_Play || (control == IAPPlatformControl_TogglePlayPause && !(audio_status() & AUDIO_STATUS_PLAY))) {
+        /* One held answer at a time: holding a second would leave the
+         * first's transaction unanswered */
+        if(plt->control_pending) {
+            ret = iap_false;
+            goto exit;
+        }
         if(iap_library_building()) {
             /* The library starts playback once the Queue is built, and an
              * accessory told before then asks about a Queue half made */
@@ -418,25 +428,45 @@ IAPBool iap_platform_get_shuffle_setting(struct IAPContext* iap_ctx, uint8_t* st
     return iap_true;
 }
 
-IAPBool iap_platform_set_shuffle_setting(struct IAPContext* iap_ctx, uint8_t status) {
-    (void)iap_ctx;
+static void apply_shuffle(bool shuffle, bool save) {
+    global_settings.playlist_shuffle = shuffle;
+    if(save) {
+        settings_save();
+    }
+    if(audio_status() & AUDIO_STATUS_PLAY) {
+        if(shuffle) {
+            playlist_randomise(NULL, current_tick, true);
+        } else {
+            playlist_sort(NULL, true);
+        }
+    }
+}
+
+IAPBool iap_platform_set_shuffle_setting(struct IAPContext* iap_ctx, uint8_t status, IAPBool restore_on_exit) {
+    struct Platform* plt = iap_ctx->platform;
 
     if(iap_library_queue_lent()) {
         return iap_false;
     }
-    if(status == IAPIPodStateShuffleSettingState_Tracks && !global_settings.playlist_shuffle) {
-        global_settings.playlist_shuffle = true;
-        settings_save();
-        if(audio_status() & AUDIO_STATUS_PLAY) {
-            playlist_randomise(NULL, current_tick, true);
-        }
-    } else if(status == IAPIPodStateShuffleSettingState_Off && global_settings.playlist_shuffle) {
-        global_settings.playlist_shuffle = false;
-        settings_save();
-        if(audio_status() & AUDIO_STATUS_PLAY) {
-            playlist_sort(NULL, true);
-        }
+    const bool shuffle = status == IAPIPodStateShuffleSettingState_Tracks;
+    if(status > IAPIPodStateShuffleSettingState_Tracks) {
+        return iap_true;
     }
+    if(!restore_on_exit) {
+        plt->saved_shuffle = -1; /* a lasting change replaces the owner's */
+    }
+    if(shuffle == global_settings.playlist_shuffle) {
+        return iap_true;
+    }
+    if(restore_on_exit) {
+        /* the owner's: one chosen on the player since the accessory's last
+         * such change is the one to put back */
+        if(plt->saved_shuffle < 0 || global_settings.playlist_shuffle != plt->acc_shuffle) {
+            plt->saved_shuffle = global_settings.playlist_shuffle;
+        }
+        plt->acc_shuffle = shuffle;
+    }
+    apply_shuffle(shuffle, !restore_on_exit);
     return iap_true;
 }
 
@@ -446,9 +476,22 @@ IAPBool iap_platform_get_repeat_setting(struct IAPContext* iap_ctx, uint8_t* sta
     return iap_true;
 }
 
-IAPBool iap_platform_set_repeat_setting(struct IAPContext* iap_ctx, uint8_t status) {
-    (void)iap_ctx;
+static void apply_repeat(int mode, bool save) {
+    global_settings.repeat_mode = mode;
+    if(save) {
+        settings_save();
+    }
+    if(audio_status() & AUDIO_STATUS_PLAY) {
+        audio_flush_and_reload_tracks();
+    }
+}
 
+IAPBool iap_platform_set_repeat_setting(struct IAPContext* iap_ctx, uint8_t status, IAPBool restore_on_exit) {
+    struct Platform* plt = iap_ctx->platform;
+
+    if(!restore_on_exit) {
+        plt->saved_repeat_mode = -1; /* a lasting change replaces the owner's */
+    }
     /* there are more repeat options in Rockbox rather than iAP.
      * e.g. RB Repeat One and AB are both mapped to iAP Repeat One.
      * so we should not accept iAP Repeat One as RB Repeat One, if we have
@@ -464,12 +507,44 @@ IAPBool iap_platform_set_repeat_setting(struct IAPContext* iap_ctx, uint8_t stat
         [IAPIPodStateRepeatSettingState_All] = REPEAT_ALL,
     };
     check_act(status < ARRAY_SIZE(table), return iap_false);
-    global_settings.repeat_mode = table[status];
-    settings_save();
-    if(audio_status() & AUDIO_STATUS_PLAY) {
-        audio_flush_and_reload_tracks();
+    /* a Volvo XC40 sets repeat all, restored on exit, whenever it starts
+     * playback: kept to the session rather than saved */
+    if(restore_on_exit) {
+        if(plt->saved_repeat_mode < 0 || global_settings.repeat_mode != plt->acc_repeat_mode) {
+            plt->saved_repeat_mode = global_settings.repeat_mode;
+        }
+        plt->acc_repeat_mode = table[status];
     }
+    apply_repeat(table[status], !restore_on_exit);
     return iap_true;
+}
+
+/* each mode only while it is still the accessory's: one chosen on the
+ * player since stays */
+void iap_platform_restore_on_exit(struct Platform* plt) {
+    bool restored = false;
+    if(plt->saved_repeat_mode >= 0) {
+        if(global_settings.repeat_mode == plt->acc_repeat_mode &&
+           global_settings.repeat_mode != plt->saved_repeat_mode) {
+            apply_repeat(plt->saved_repeat_mode, false);
+            restored = true;
+        }
+        plt->saved_repeat_mode = -1;
+    }
+    if(plt->saved_shuffle >= 0) {
+        /* a lent Queue is not reordered, as the setter refuses to */
+        if(global_settings.playlist_shuffle == plt->acc_shuffle &&
+           global_settings.playlist_shuffle != plt->saved_shuffle &&
+           !iap_library_queue_lent()) {
+            apply_shuffle(plt->saved_shuffle, false);
+            restored = true;
+        }
+        plt->saved_shuffle = -1;
+    }
+    /* anything saved during the session stored the session's values */
+    if(restored) {
+        settings_save();
+    }
 }
 
 IAPBool iap_platform_get_date_time(struct IAPContext* iap_ctx, struct IAPDateTime* time) {
@@ -506,6 +581,15 @@ IAPBool iap_platform_get_lineout_usage(struct IAPContext* iap_ctx, IAPBool* used
     return iap_true;
 }
 
+/* Spoken Word Speed as the nearest of the three */
+uint8_t iap_platform_get_audiobook_speed(struct IAPContext* iap_ctx) {
+    (void)iap_ctx;
+    const int pct = global_settings.spoken_speed;
+    return pct < 100   ? IAPIPodStateAudiobookSpeeed_Slower
+           : pct > 100 ? IAPIPodStateAudiobookSpeeed_Faster
+                       : IAPIPodStateAudiobookSpeeed_Normal;
+}
+
 IAPBool iap_platform_get_storage_space(struct IAPContext* iap_ctx, uint64_t* total, uint64_t* avail) {
     sector_t size_kib, free_kib;
 
@@ -517,7 +601,7 @@ IAPBool iap_platform_get_storage_space(struct IAPContext* iap_ctx, uint64_t* tot
 }
 
 /* taken from iap-core.c */
-static void get_trackinfo(const unsigned int track, struct mp3entry* id3) {
+static bool get_trackinfo(const unsigned int track, struct mp3entry* id3) {
     int tracknum = track;
     tracknum += playlist_get_first_index(NULL);
     if(tracknum >= playlist_amount()) {
@@ -527,15 +611,24 @@ static void get_trackinfo(const unsigned int track, struct mp3entry* id3) {
     /* Stopped, the current track's tags are empty */
     if(playlist_next(0) != tracknum || !(audio_status() & AUDIO_STATUS_PLAY)) {
         struct playlist_track_info info;
-        playlist_get_track_info(NULL, tracknum, &info);
+        if(playlist_get_track_info(NULL, tracknum, &info) < 0) {
+            return false;
+        }
         /* The database first: a dock listing a playlist asks for every
-         * track, and the file is a parse each. */
+         * track, and the file is a parse each. A file neither can read
+         * leaves id3 cleared, and goes with empty tags. */
         if(!tagcache_fill_tags(id3, info.filename)) {
             get_metadata(id3, -1, info.filename);
         }
     } else {
-        memcpy(id3, audio_current_track(), sizeof(*id3));
+        const struct mp3entry* current = audio_current_track();
+        if(current == NULL) {
+            return false;
+        }
+        /* a copy whose strings are its own: playback rewrites the live one */
+        copy_mp3entry(id3, current);
     }
+    return true;
 }
 
 IAPBool iap_platform_get_indexed_track_info(struct IAPContext* iap_ctx, uint32_t index, struct IAPPlatformTrackInfo* info) {
@@ -546,7 +639,7 @@ IAPBool iap_platform_get_indexed_track_info(struct IAPContext* iap_ctx, uint32_t
      * parse below already strains */
     static struct mp3entry     id3;
     check_act(playlist_get_track_info(NULL, index, &track) == 0, return iap_false);
-    get_trackinfo(index, &id3);
+    check_act(get_trackinfo(index, &id3), return iap_false);
 
     if(info->total_ms != NULL) {
         *info->total_ms = id3.length;
@@ -685,6 +778,39 @@ void iap_platform_chapter_tick(struct IAPContext* ctx) {
     struct iap_chapter_info info;
     const bool              has = iap_current_chapter(&info);
     iap_notify_chapter_index(ctx, has ? info.index : 0xFFFFFFFF, has ? info.count : 0);
+}
+
+/* Here rather than in the playback callbacks, so that every route to a new
+ * track is seen, and the art check is never asked from the audio thread. An
+ * art check still pending reads as no art, and its answer as a change. */
+void iap_platform_track_tick(struct IAPContext* ctx) {
+    struct Platform* plt = ctx->platform;
+    struct mp3entry* id3 = audio_current_track();
+    if(id3 == NULL || !(audio_status() & AUDIO_STATUS_PLAY)) {
+        return;
+    }
+
+    iap_platform_track_id(ctx);
+
+    const uint32_t caps = track_caps(plt, playlist_get_display_index() - 1, id3);
+    if(caps != plt->track_caps) {
+        plt->track_caps = caps;
+        iap_notify_track_caps(ctx, caps);
+    }
+}
+
+void iap_platform_track_id(struct IAPContext* ctx) {
+    struct Platform* plt = ctx->platform;
+    struct mp3entry* id3 = audio_current_track();
+    if(id3 == NULL) {
+        return;
+    }
+
+    const uint64_t key = iap_library_key(id3->path);
+    if(key != plt->track_key) {
+        plt->track_key = key;
+        iap_notify_track_unique_id(ctx, key);
+    }
 }
 
 IAPBool iap_platform_open_artwork(struct IAPContext* iap_ctx, uint32_t index, struct IAPPlatformArtwork* artwork) {

@@ -110,7 +110,7 @@ enum
     USB_EXTRACTED = 0,       /* Event+State */
     USB_INSERTED,            /* Event+State */
     USB_POWERED,             /* State - transitional indicator if no host */
-#if (CONFIG_STORAGE & STORAGE_MMC)
+#if CONFIG_STORAGE_HAS(MMC)
     USB_REENABLE,            /* Event */
 #endif
 #ifdef HAVE_USBSTACK
@@ -132,9 +132,11 @@ enum
     USB_HOST_DAC,            /* Event - data: DAC output on now, or off */
     USB_HOST_HUB,            /* Event - read the hub port a DAC is on */
     USB_HOST_STREAM,         /* Event - data: stream to the probe's DAC, or stop */
+    USB_HOST_VOLUME,         /* Event - set the DAC's volume to the player's */
 #endif
 #ifdef USB_ENABLE_IAP
     USB_CAR_RECONNECT,       /* Event - a car: again without the sound card */
+    USB_CAR_SETTINGS,        /* Event - a car setting changed: again with it */
 #endif
 #endif
 #ifdef USB_FIREWIRE_HANDLING
@@ -327,6 +329,9 @@ bool usb_dac_searching(void);
  * thread, which owns the role. For the host probe's debug screen. */
 void usb_host_stream(bool on);
 bool usb_dac_playing(void);
+/* The player's volume moved while a DAC plays: set the DAC's to match, on
+ * the USB thread. Safe from an interrupt. */
+void usb_host_volume_changed(void);
 /* While a DAC behind a hub plays, read its hub port once a second: taking
  * the DAC off the hub leaves the player's own port connected. */
 void usb_host_hub_watch(bool on);
@@ -426,18 +431,31 @@ void usb_set_iap(bool enable);
 void usb_set_iap2_mode(int mode);
 /* The host has sent Apple's 0x53, as a car does; from the USB stack */
 void usb_car_found(void);
+/* The USB iAP accessory starts and stops playback itself, as a car does */
+bool usb_iap_drives_playback(void);
 
 /* Identify As: what an accessory is told the player is -- the USB product ID
- * from the next connection, and the iAP model number over USB and serial */
+ * and names from the next connection, and the iAP model number over USB and
+ * serial. Saved by name, so the order is the menu's. */
 enum {
-    USB_IDENTITY_OWN,           /* the player's own product ID */
+    USB_IDENTITY_OWN,           /* the player's own product ID and names */
+    USB_IDENTITY_IPOD_VIDEO,
     USB_IDENTITY_IPOD_CLASSIC,
     USB_IDENTITY_IPHONE_4,
+    USB_IDENTITY_IPHONE_5,      /* Lightning iPhones: 5 and later */
 };
+/* The first the Identify As setting offers: a player whose own vendor ID is
+ * not Apple's has no "this player" */
+#ifdef USB_IAP_IDENTITY_ONLY
+#define USB_IDENTITY_FIRST USB_IDENTITY_IPOD_VIDEO
+#else
+#define USB_IDENTITY_FIRST USB_IDENTITY_OWN
+#endif
 struct usb_identity {
     uint16_t    product_id;     /* 0 for the player's own */
     uint32_t    model_id;       /* ReturniPodModelNum's */
     const char* model;
+    bool        phone;          /* product string "iPhone", else "iPod" */
 };
 void usb_set_identity(int identity);
 const struct usb_identity* usb_identity(void);

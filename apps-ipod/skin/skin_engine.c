@@ -57,6 +57,10 @@ static const struct gui_skin_helper * const skin_helpers[SKINNABLE_SCREENS_COUNT
     &empty_skin_helper,
     [CUSTOM_STATUSBAR] = SKH(sb_process, sb_create_from_settings, true),
     [WPS] =  SKH(dummy_process, wps_default_skin, true),
+    /* Loaded with the others, while the audio buffer is released: opened
+     * during playback, it would be pinned at the top of the pool. A theme
+     * with no .fms has none, and the tuner draws its own. */
+    [FM_SCREEN] = SKH(dummy_process, NULL, true),
 };
 
 static struct gui_skin {
@@ -187,10 +191,11 @@ void settings_apply_skins(void)
         }
     }
 
-    /* any backdrop that was loaded with "-" has to be reloaded because
-     * the setting may have changed */
-    skin_backdrop_load_setting();
-    viewportmanager_theme_changed(THEME_STATUSBAR);
+    /* A "-" backdrop has the backdrop setting's image already: each
+     * skin_load() preloads it. At boot nothing is on screen to redraw, and
+     * the first screen draws the bar in full. */
+    if (!first_run)
+        viewportmanager_theme_changed(THEME_STATUSBAR);
 
     FOR_NB_SCREENS(i)
         skin_backdrop_show(sb_get_backdrop(i));
@@ -245,6 +250,12 @@ static char* get_skin_filename(char *buf, size_t buf_size,
                 ext = "wps";
             }
             break;
+        case FM_SCREEN:
+            {
+                setting = global_settings.fms_file;
+                ext = "fms";
+            }
+            break;
         default:
             return NULL;
     }
@@ -253,6 +264,15 @@ static char* get_skin_filename(char *buf, size_t buf_size,
     if (strcmp(setting, FAILSAFENAME) && strcmp(setting, "-"))
     {
         snprintf(buf, buf_size, WPS_DIR "/%s.%s", setting, ext);
+    }
+    /* No .fms named: the one beside the theme's .wps, so a theme that
+     * gained one has it without being loaded again */
+    else if (skin == FM_SCREEN && strcmp(global_settings.wps_file, "-")
+             && strcmp(global_settings.wps_file, FAILSAFENAME))
+    {
+        snprintf(buf, buf_size, WPS_DIR "/%s.fms", global_settings.wps_file);
+        if (!file_exists(buf))
+            buf[0] = '\0';
     }
     return buf;
 }
@@ -273,6 +293,16 @@ struct gui_wps *skin_get_gwps(enum skinnable_screens skin, enum screen_type scre
     return &skins[skin][screen].gui_wps;
 }
 
+/* The skin only if it is loaded: never loads one, so safe from outside the
+ * UI thread (the Theme IDE's viewport poll) */
+struct gui_wps *skin_get_gwps_loaded(enum skinnable_screens skin,
+                                     enum screen_type screen)
+{
+    if (!skins_initialised || !skins[skin][screen].data.wps_loaded)
+        return NULL;
+    return &skins[skin][screen].gui_wps;
+}
+
 /* This is called to find out if we the screen needs a full update.
  * if true you MUST do a full update as the next call will return false */
 bool skin_do_full_update(enum skinnable_screens skin,
@@ -280,8 +310,9 @@ bool skin_do_full_update(enum skinnable_screens skin,
 {
     struct viewport *vp = *(screens[screen].current_viewport);
 
+    enum current_activity now = get_current_activity();
     bool vp_is_dirty = ((vp->flags & VP_FLAG_VP_SET_CLEAN) == VP_FLAG_VP_DIRTY) &&
-                       get_current_activity() == ACTIVITY_WPS;
+                       (now == ACTIVITY_WPS || now == ACTIVITY_FM);
 
     bool ret = (skins[skin][screen].needs_full_update || vp_is_dirty);
     skins[skin][screen].needs_full_update = false;
@@ -347,6 +378,8 @@ bool dbg_skin_engine(void)
                         "Images", stats->images_size);
                 simplelist_addline("\t%s: %zd bytes",
                         "Total", stats->browser_size + stats->images_size);
+                simplelist_addline("Parse Depth: %d/%d",
+                        skins[i][j].data.max_depth, SKIN_MAX_DEPTH);
                 total += stats->browser_size + stats->images_size;
             }
         }

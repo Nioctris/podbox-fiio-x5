@@ -69,10 +69,10 @@
 #define HAVE_MULTIDRIVE
 #if !defined(BOOTLOADER) && !defined(SIMULATOR)
 /* Two slots, and a drive on the USB socket */
-#define CONFIG_STORAGE (STORAGE_SD | STORAGE_USB)
+#define CONFIG_STORAGE (STORAGE(0, SD) | STORAGE(1, USB))
 #define NUM_DRIVES 3
 #else
-#define CONFIG_STORAGE STORAGE_SD
+#define CONFIG_STORAGE STORAGE(0, SD)
 #define NUM_DRIVES 2
 #endif
 #define HAVE_FLASH_STORAGE

@@ -26,6 +26,19 @@
  * Returns the handle id of the buffered albumart for the given slot id
  **/
 int playback_current_aa_hid(int slot);
+/* The current track's art is loading: playback_current_aa_hid() still gives
+ * the last track's */
+bool playback_art_pending(void);
+/* For a screen that draws no art and wants the music heard first, the radio:
+ * the current track's art waits ART_FILL_LATE past its codec's start rather
+ * than for the first audio. False again lets waiting art in at once. */
+void playback_art_late(bool late);
+#ifdef USB_ENABLE_AUDIO
+/* Album art for Now Playing's Line In: the picture while show, else none */
+void audio_show_line_in_art(bool show);
+/* The picture asked for has loaded, or failed to */
+bool audio_line_in_art_loaded(void);
+#endif
 
 /*
  * Hands out an albumart slot for buffering albumart using the size
@@ -44,6 +57,13 @@ int playback_claim_aa_slot(struct dim *dim);
  * that rewrites the buffered pixels in place passes a nonzero key naming
  * what it does to them, so nobody else draws the result. */
 int playback_claim_aa_slot_keyed(struct dim *dim, uint32_t key);
+
+/*
+ * As playback_claim_aa_slot_keyed(), for a caller that scales the art itself:
+ * it shares the smallest claimed slot of the same key at least `dim` in both
+ * directions, and otherwise claims `dim`, or failing that the largest claimed
+ * slot of the key. */
+int playback_claim_aa_slot_covering(struct dim *dim, uint32_t key);
 
 /*
  * Releases the albumart slot with given id

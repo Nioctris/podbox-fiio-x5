@@ -1,20 +1,24 @@
-- The **Playback Report** reads only the iPod's own listening log now, so its
-  album and song pictures show under **On + Last.fm** too.
-- **Bony, Jive and Obsede' 2** are no longer on the Themes release. They are
-  at https://github.com/anthonyfletcher/podbox-themes; a copy already on the
-  iPod keeps working.
-- The **Playlist Engine** measures your Opus, Speex, ADX and game-music
-  tracks again on its next update, as they were measured wrongly; the rest of
-  the library is kept.
-- The library no longer reads hidden folders and files (the `._` files a Mac
-  copies beside each song, and names that start with a dot and a letter,
-  such as `.Trashes`), `__MACOSX` folders, or the Windows recycle bin; Images,
-  Books, Documents and Sound Scan pass them by too. Music kept in a folder
-  such as `.music` leaves the library, with its play counts, at the next
-  update: rename the folder first to keep it. Names such as
-  `...And Justice for All` and `.38 Special` are read as before, and Images,
-  Books and Sound Scan now find what is in them.
-- **Rebuild Database** keeps your old database until the new one is
-  finished, so a rebuild cut short by USB, a restart or a flat battery leaves
-  the library as it was. While it runs, the old database takes its space a
-  second time. A rebuild that finds no music at all now keeps the old one.
+- `database_pb.exe` now joins accents to their letters the way the player
+  does. If a library built on a computer shows an artist or album twice, the
+  same name spelled two ways, run `database_pb.exe --rebuild` once.
+- The first art cache pass after updating works out every album's colours
+  from the pictures already cached, a few minutes in **Background Tasks**.
+  After that, dynamic colours change with the track without reading the
+  disk.
+- The iClassic themes now draw the iPod's scroll bar beside a list too long
+  for the screen, and Scrim draws its own when **Settings > Appearance >
+  Interface Elements > Scroll Bar** is on. Load your theme again from
+  `Settings > Appearance > Load Theme` to have it: loading an iClassic theme
+  turns Scroll Bar on, loading Scrim turns it off. With it on, text boxes
+  such as **Explain** show their own bar as before.
+- A saved playlist now keeps each change as you make it: removing, moving
+  or shuffling tracks writes the file at once, and leaving no longer asks
+  whether to save. A playlist longer than **Max Files in Playlist**, or one
+  with `#EXTINF` lines such as most `.m3u8` files from a computer, still
+  asks, since saving it would cut it short or lose those lines. Its menu has a new **Remove Missing Tracks**, which takes
+  out every track whose file has been moved, renamed or deleted.
+- Names that start with an accented letter now sort with the plain letter:
+  **Álvaro** beside **Alvaro** rather than after **Z**, in every list and
+  in the letter jumps of Cover Flow. The **Artists**, **Albums** and other
+  library lists take the new order once you run **Rebuild Database** (your
+  play counts and ratings are kept); until then they keep the old one.

@@ -58,6 +58,14 @@ static int                  staging_buffer_index;
 
 #define zero_buffer (staging_buffers[USB_BATCH_SLOTS])
 
+#ifndef USB_BATCH_NON_NATIVE
+/* The ARC controller fetches each packet by DMA only as the host asks for it,
+ * and from SDRAM, under codec, disk and screen DMA load, it misses many; from
+ * IRAM almost none. The silent packet, rarely sent, stays in SDRAM. */
+static uint8_t staging_iram[USB_BATCH_SLOTS][AS_PACKET_SIZE] IBSS_ATTR
+    __attribute__((aligned(32)));
+#endif
+
 static const uint8_t* pulled_buf;
 static size_t         pulled_buf_size;
 static size_t         pulled_buf_cursor;
@@ -86,16 +94,21 @@ static long   asked_tick;
 /* An accessory that sets no rate on the stream within half a second of an
  * announcement plays the announced one: some never set one */
 static bool   host_set_rate = true; /* a SET_CUR since the announcement */
+static bool   stale_set; /* one SET_CUR of another rate since then */
 static long   announced_tick;
 /* An accessory that never answers GetAccessorySampleRateCaps but sets a rate
  * on the stream plays that rate, once it has sent nothing for two seconds,
  * neither a SET_CUR nor a report: one still identifying lists its rates
  * after. One that keeps talking, polling the play status, plays it four
- * seconds after the SET_CUR or the end of authentication, whichever is
+ * seconds after the SET_CUR or the authentication challenge, whichever is
  * later. */
 static int8_t host_rate = -1; /* index into samprs[], or -1 */
 static long   host_rate_tick;     /* the last SET_CUR or report */
-static long   host_rate_set_tick; /* the last SET_CUR, or authentication */
+static long   host_rate_set_tick; /* the last SET_CUR, or the challenge */
+/* only an accessory that has sent a report can be one that never lists its
+ * rates: a car switched off still sets a rate on the stream and says
+ * nothing more, and is not to narrow the sink for the next connection */
+static bool   accessory_heard;
 /* libiap sends no notification while a TrackNewAudioAttributes ack is owed,
  * so one owed for a second is written off: an accessory that never acks
  * still hears of track changes */
@@ -110,8 +123,10 @@ static volatile uint32_t count_bytes, count_chunks, count_silent, count_odd;
 extern struct pcm_sink iap_pcm_sink;
 
 /* The sink offers the rates of samprs[] whose indexes are set in listed,
- * 48 kHz the default where it is one. The list does not change under a sink
- * in use, which gives way to the built-in one while it does. */
+ * 48 kHz the default where it is one. A sink in use whose rate the new list
+ * has keeps playing it, silent while the list changes and announcing it
+ * again after. One whose rate the list lacks gives way to the built-in sink
+ * while it changes, so that the mixer takes the new rate. */
 static void offer_rates(unsigned listed) {
     struct pcm_sink_caps* caps = &iap_pcm_sink.caps;
     unsigned long         list[ARRAYLEN(samprs)];
@@ -131,8 +146,17 @@ static void offer_rates(unsigned listed) {
     }
 
     const bool in_use = pcm_current_sink() == PCM_SINK_IAP;
-    if(in_use) {
+    uint8_t    keep   = n; /* the playing rate's index in list, or n */
+    for(uint8_t i = 0; in_use && i < n; i += 1) {
+        if(list[i] == RATE(iap_pcm_sink.pending_freq)) {
+            keep = i;
+        }
+    }
+    const bool give_way = in_use && keep == n;
+    if(give_way) {
         mixer_switch_sink_quiet(PCM_SINK_BUILTIN);
+    } else if(in_use) {
+        pcm_play_lock();
     }
     /* the stream's packets are sized from it in the USB interrupt */
     const int oldlevel = disable_irq_save();
@@ -146,9 +170,17 @@ static void offer_rates(unsigned listed) {
     asked_freq         = -1;
     /* so iap_audio_connected() announces a rate from the new list */
     track_attrs_sent   = false;
+    if(in_use && !give_way) {
+        /* the indexes are the new list's, and the rate is set again */
+        iap_pcm_sink.pending_freq    = keep;
+        iap_pcm_sink.configured_freq = -1U;
+    }
     restore_irq(oldlevel);
-    if(in_use) {
+    if(give_way) {
         mixer_switch_sink_quiet(PCM_SINK_IAP);
+    } else if(in_use) {
+        pcm_apply_settings();
+        pcm_play_unlock();
     }
 }
 
@@ -172,6 +204,7 @@ static void sink_set_freq(uint16_t freq) {
     track_attrs_sent = true;
     track_changed    = false;
     host_set_rate    = false;
+    stale_set        = false;
     announced_tick   = current_tick;
     if(freq != acked_freq) {
         asked_freq = freq;
@@ -235,8 +268,12 @@ start:
     if(pulled_buf_cursor == pulled_buf_size) {
         /* run out of previously pulled data.
          * let's start filling them, by requesting new data from upstream */
-        if(!pcm_play_dma_complete_callback(PCM_DMAST_OK, (const void**)&pulled_buf, &pulled_buf_size)) {
-            /* no more data, but we have to keep sending something as long as the audio stream interface is enabled */
+        if(!pcm_play_dma_complete_callback(PCM_DMAST_OK,
+                                           (const void**)&pulled_buf,
+                                           &pulled_buf_size) ||
+           !pulled_buf || !pulled_buf_size) {
+            /* Empty PCM buffers can occur at track boundaries; do not spin
+             * when no samples are available. */
             exhausted = true;
             goto start;
         }
@@ -287,7 +324,7 @@ static void sink_play(const void* addr, size_t size) {
     pulled_buf        = addr;
     pulled_buf_size   = size;
     pulled_buf_cursor = 0;
-    exhausted         = false;
+    exhausted         = !addr || !size;
     staging_buffers[staging_buffer_index].cursor = 0;
     restore_irq(oldlevel);
 
@@ -371,13 +408,14 @@ void iap_audio_tick(void) {
         usb_log(USB_LOG_IAP_RATE, 0, 1, RATE(set_freq), 0);
         cur_freq = set_freq;
     }
-    if(!accessory_ready && host_rate >= 0) {
-        /* not while it authenticates: the rates are asked for after that,
-         * so the limit counts from its end */
+    if(!accessory_ready && host_rate >= 0 && accessory_heard) {
+        /* not while its certificate comes in: the rates are asked for once
+         * the challenge is sent, so the limit counts from then */
         struct IAPContext* ctx     = _iap_acquire_ctx(true);
-        const bool         authing = ctx->phase == IAPPhase_Auth;
+        const bool         certing = ctx->phase == IAPPhase_Auth &&
+                                     !ctx->auth_challenged;
         _iap_release_ctx();
-        if(authing) {
+        if(certing) {
             host_rate_set_tick = current_tick;
         } else if(TIME_AFTER(current_tick, host_rate_tick + 2 * HZ) ||
                   TIME_AFTER(current_tick, host_rate_set_tick + 4 * HZ)) {
@@ -449,6 +487,12 @@ bool iap_audio_init(void) {
     }
 
     for(size_t i = 0; i < ARRAYLEN(staging_buffers); i += 1) {
+#ifndef USB_BATCH_NON_NATIVE
+        if(i < USB_BATCH_SLOTS) {
+            staging_buffers[i].buf.ptr    = staging_iram[i];
+            staging_buffers[i].buf.handle = 0;
+        } else
+#endif
         check_act(iap_alloc_usb_send_buffer(AS_PACKET_SIZE, &staging_buffers[i].buf), goto error);
         staging_buffers[i].cursor = 0;
     }
@@ -465,6 +509,7 @@ bool iap_audio_init(void) {
     acked_freq       = -1;
     asked_freq       = -1;
     host_rate        = -1;
+    accessory_heard  = false;
     attrs_owed       = false;
     packet_count     = 0;
     logged_stream    = 0xff;
@@ -475,10 +520,10 @@ bool iap_audio_init(void) {
 error:
     usb_drv_batch_deinit();
     for(size_t i = 0; i < ARRAYLEN(staging_buffers); i += 1) {
-        if(staging_buffers[i].buf.ptr != NULL) {
+        if(staging_buffers[i].buf.handle > 0)
             core_free(staging_buffers[i].buf.handle);
-            staging_buffers[i].buf.ptr = NULL;
-        }
+        staging_buffers[i].buf.ptr    = NULL;
+        staging_buffers[i].buf.handle = 0;
     }
     return false;
 }
@@ -488,8 +533,10 @@ bool iap_audio_deinit(void) {
     remove_event(PLAYBACK_EVENT_TRACK_CHANGE, on_track_change);
     check_act(usb_drv_batch_deinit() == 0, );
     for(size_t i = 0; i < ARRAYLEN(staging_buffers); i += 1) {
-        core_free(staging_buffers[i].buf.handle);
-        staging_buffers[i].buf.ptr = NULL;
+        if(staging_buffers[i].buf.handle > 0)
+            core_free(staging_buffers[i].buf.handle);
+        staging_buffers[i].buf.ptr    = NULL;
+        staging_buffers[i].buf.handle = 0;
     }
     return true;
 }
@@ -545,6 +592,7 @@ void iap_audio_take_counts(struct iap_audio_counts *c) {
 }
 
 void iap_audio_accessory_heard(void) {
+    accessory_heard = true;
     host_rate_tick = current_tick;
 }
 
@@ -569,7 +617,6 @@ bool iap_audio_set_sampr(uint32_t sampr) {
 
     usb_log(USB_LOG_IAP_RATE, set_freq >= 0 && freq != set_freq, 0, sampr,
             set_freq >= 0 ? RATE(set_freq) : 0);
-    host_set_rate = true;
 
     if(set_freq >= 0 && freq != set_freq) {
         /* Accessories should only set the frequency we requested via
@@ -577,9 +624,16 @@ bool iap_audio_set_sampr(uint32_t sampr) {
          * breaking established cur_freq == set_freq.
          * Ignoring sets of frequencies that were not requested can work around this. */
         ERROR("wrong frequency set: expected=%d got=%d", set_freq, freq);
+        /* One late request leaves the half-second fallback, which plays the
+         * announced rate, to run. A second means the host wants its own
+         * rate, so the stream waits rather than play at the wrong pitch. */
+        if(stale_set)
+            host_set_rate = true;
+        stale_set = true;
         return true;
     }
 
+    host_set_rate = true;
     cur_freq = freq;
 
     LOG("sampr=%lu, set_freq=%d cur_freq=%d", sampr, set_freq, cur_freq);

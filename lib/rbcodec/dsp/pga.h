@@ -27,10 +27,15 @@ enum pga_gain_ids
 {
     PGA_EQ_PRECUT = 0,
     PGA_REPLAYGAIN,
+    PGA_TONE_PRECUT,    /* hardware bass/treble boost, no hardware prescaler */
     PGA_NUM_GAINS,
 };
 
 void pga_set_gain(enum pga_gain_ids id, int32_t value);
 void pga_enable_gain(enum pga_gain_ids id, bool enable);
+bool pga_gain_enabled(enum pga_gain_ids id);
+/* Leave an enabled gain out of the product, or put it back; enabling and
+ * disabling it meanwhile still take effect once it is back */
+void pga_bypass_gain(enum pga_gain_ids id, bool bypass);
 
 #endif /* PGA_H */

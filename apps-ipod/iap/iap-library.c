@@ -6,11 +6,11 @@
  *
  * Playlists are [All Tracks] at index 0, which accessories hide and open as
  * their Songs list, then the Queue, then the folders Moods and Journeys while
- * the Playlist Engine is on, and Audiobooks, then the playlist catalogue's
- * files in directory order. A folder's Track category lists what it holds,
- * and choosing one plays it. Choosing the Queue leaves playback alone and a
- * file plays at once; either way the Track category is then the Queue, which
- * the caller names and plays.
+ * the Playlist Engine is on, and Audiobooks, then On Repeat, then the
+ * playlist catalogue's files in directory order. A folder's Track category
+ * lists what it holds, and choosing one plays it. Choosing the Queue leaves
+ * playback alone, and On Repeat or a file plays at once; either way the Track
+ * category is then the Queue, which the caller names and plays.
  *
  * Genres, Artists (album artists), Composers, Albums and Audiobooks come from
  * the database, and only while it is in RAM. Choosing one narrows everything
@@ -21,8 +21,10 @@
  * it is played from its start.
  *
  * Every list lives in one block, allocated the first time the database is
- * browsed or a car asks for a cover, sized by Accessory Browsing, and freed
- * when the accessory goes. A list longer than the block is cut short. The
+ * browsed (over USB iAP1, at the accessory's first report), sized by
+ * Accessory Browsing, and freed when the accessory goes; iAP2's playlists
+ * and covers have pools of their own, allocated at a car's first ask for
+ * them. A list longer than the block is cut short. The
  * block also holds the stack of a thread that builds the Queue and the
  * engine's playlists, which take longer than an accessory waits for a reply;
  * while it runs the Track category is the Queue as it grows, and the
@@ -40,7 +42,7 @@
  *   - playlists for iAP2: the Playlist category's rows as lists of keys,
  *     read together, and the Queue as one of its own
  *   - artwork for iAP2: the playing track's JPEG, read on the worker, and
- *     the next one's encoded ahead
+ *     the next one's encoded ahead, or the disk woken for it
  *   - the player's name
  ****************************************************************************/
 
@@ -60,7 +62,9 @@
 #include "string-extra.h"
 #include "playlist/playlist.h"
 #include "playlist/mood_screen.h"
+#include "playlist/on_repeat.h"
 #include "database/tagcache.h"
+#include "system/collate.h"
 #include "database/path_key.h"
 #include "database/sound_index.h"
 #include "database/sound_mix.h"
@@ -76,7 +80,10 @@
 #include "rbpaths.h"
 #include "iap-library.h"
 #include "iap-core.h"
+#include "input/pad.h"
+#ifdef HAVE_ARCADE
 #include "games/arcade/shell_tracks.h"
+#endif
 
 /* iAP's database categories */
 enum {
@@ -169,7 +176,17 @@ struct entry {
 
 #define WORKER_STACK_SIZE (DEFAULT_STACK_SIZE * 12)
 
-/* iAP2's pools, in the block so they cost nothing with no accessory */
+struct block {
+    long stack[WORKER_STACK_SIZE / sizeof(long)];
+    struct tagcache_search tcs;
+    struct book_resume resume;
+    char name[TAGCACHE_BUFSZ];
+    char other[TAGCACHE_BUFSZ]; /* the second name a comparison reads */
+    struct entry entries[];
+};
+
+/* iAP2's playlists and covers, the worker's alone; see their parts. Apart
+ * from the block, so that a serial or iAP1 accessory never pays for them. */
 #define LIST_MAX  4096
 #define LISTS_MAX IAP_LIBRARY_LISTS_MAX
 #define QUEUE_MAX 300
@@ -177,13 +194,7 @@ struct entry {
 #define BOOK_MAX  512
 #define ART_JPEG_MAX (64 * 1024)    /* 25-50 KB a 300px cover at 85 */
 
-struct block {
-    long stack[WORKER_STACK_SIZE / sizeof(long)];
-    struct tagcache_search tcs;
-    struct book_resume resume;
-    char name[TAGCACHE_BUFSZ];
-    char other[TAGCACHE_BUFSZ]; /* the second name a comparison reads */
-    /* iAP2's playlists and covers, the worker's alone; see their parts */
+struct pools {
     uint64_t list_keys[LIST_MAX];
     struct iap_library_list lists[LISTS_MAX];
     uint64_t queue_keys[QUEUE_MAX];
@@ -195,7 +206,6 @@ struct block {
     unsigned int art_jpeg_gen;      /* art_cache_generation() it was made at */
     struct mp3entry art_next;       /* the track a prefetch encodes for */
     fb_data art_band[16 * ART_CACHE_MAX_DIM];
-    struct entry entries[];
 };
 
 /* Accessory Browsing, as list entries */
@@ -204,14 +214,16 @@ static const uint32_t size_entries[] = { 0, 5000, 10000, 20000, 40000 };
 static int handle;
 static struct block *block;
 static uint32_t capacity;
+static int pools_handle;
+static struct pools *pools;
 
 static int list_type;           /* the category entries[] holds, or 0 */
 static uint32_t list_count;
 /* The database commit the lists and the selection were read under */
 static int32_t lists_commit = -1;
 
-enum { EV_PLAY = 1, EV_MIX, EV_START, EV_ARTWORK, EV_PREFETCH, EV_LIST,
-       EV_SHUFFLE, EV_REPEAT, EV_EXIT };
+enum { EV_PLAY = 1, EV_MIX, EV_ON_REPEAT, EV_ON_REPEAT_ASK, EV_START,
+       EV_ARTWORK, EV_PREFETCH, EV_LIST, EV_SHUFFLE, EV_REPEAT, EV_EXIT };
 static struct event_queue worker_q;
 static unsigned int worker_id;
 /* Set by the caller before it posts work and cleared by the worker; while it
@@ -221,14 +233,18 @@ static volatile bool leaving;
 /* IAP_LIST_*, the playlists' and the Queue's: see the playlists for iAP2 */
 static volatile int lists_state, queue_state;
 
+/* An EV_ON_REPEAT_ASK is waiting, so another is not posted */
+static volatile bool repeat_asked;
+
 /* What EV_PLAY plays, taken before the selection is cleared */
 static bool play_book;
 static long play_book_seek;
 
 static void play_tracks(uint32_t start);
 static void play_mix(int mix);
+static void play_on_repeat(void);
 static void read_artwork(intptr_t request);
-static void prefetch_artwork(void);
+static void prefetch_artwork(bool wake);
 static void read_lists(intptr_t what);
 
 static void worker(void)
@@ -247,12 +263,19 @@ static void worker(void)
         }
         if (ev.id == EV_PREFETCH)
         {
-            prefetch_artwork();
+            prefetch_artwork(ev.data);
             continue;
         }
         if (ev.id == EV_LIST)
         {
             read_lists(ev.data);    /* nor are iAP2's */
+            continue;
+        }
+        if (ev.id == EV_ON_REPEAT_ASK)
+        {
+            if (!leaving)
+                on_repeat_refresh(&leaving);
+            repeat_asked = false;
             continue;
         }
         if (ev.id == EV_SHUFFLE || ev.id == EV_REPEAT)
@@ -269,10 +292,23 @@ static void worker(void)
             play_tracks(ev.data);
         else if (ev.id == EV_MIX)
             play_mix(ev.data);
+        else if (ev.id == EV_ON_REPEAT)
+            play_on_repeat();
         else if (ev.id == EV_START && !leaving)
             playlist_start(ev.data, 0, 0);
         building = false;
     }
+}
+
+/* The thread holding USB iAP's lock, or 0; see iap_library_lock_held() */
+static unsigned int lock_thread;
+/* USB iAP1 has opened the block, or tried to, this connection */
+static bool usb_opened;
+
+/* Allocating can shrink the audio buffer, which waits on the audio thread */
+static bool may_allocate(void)
+{
+    return thread_self() != lock_thread;
 }
 
 /* lists is whether the caller needs entries[]; without, Accessory Browsing
@@ -283,7 +319,7 @@ static bool open_block(bool lists)
 
     if (block)
         return !lists || capacity > 0;
-    if (lists && n == 0)
+    if ((lists && n == 0) || !may_allocate())
         return false;
 
     /* Immovable: the thread's stack is in it */
@@ -295,8 +331,6 @@ static bool open_block(bool lists)
         return false;
     }
     block = core_get_data(handle);
-    block->art_jpeg_of[0] = '\0';
-    block->art_next.path[0] = '\0';
     capacity = n;
 
     /* Not on the broadcast list, so it has no USB connection to answer */
@@ -313,6 +347,41 @@ static bool open_block(bool lists)
         return false;
     }
     return true;
+}
+
+/* The block, and iAP2's pools with it */
+static bool open_pools(void)
+{
+    if (pools)
+        return true;
+    if (!open_block(false) || !may_allocate())
+        return false;
+
+    /* Immovable: the worker fills them while it yields */
+    pools_handle = core_alloc_ex(sizeof(struct pools), &buflib_ops_locked);
+    if (pools_handle <= 0)
+    {
+        pools_handle = 0;
+        return false;
+    }
+    pools = core_get_data(pools_handle);
+    pools->art_jpeg_of[0] = '\0';
+    pools->art_next.path[0] = '\0';
+    return true;
+}
+
+void iap_library_open(void)
+{
+    if (!usb_opened)
+    {
+        usb_opened = true;
+        open_block(false);
+    }
+}
+
+void iap_library_lock_held(bool held)
+{
+    lock_thread = held ? thread_self() : 0;
 }
 
 static void prefetch_give_way(void);
@@ -406,7 +475,7 @@ static const char *value_name(const struct entry *e, int tag, char *buf)
 
 static int compare_name(const void *p1, const void *p2)
 {
-    int res = strcasecmp(
+    int res = collate_cmp(
         tagcache_sort_name(value_name(p1, sort_tag, block->name)),
         tagcache_sort_name(value_name(p2, sort_tag, block->other)));
 
@@ -422,8 +491,8 @@ static int compare_song_tag(const struct entry *e1, const struct entry *e2,
     if (!tagcache_entry_string(e2->idx, tag, block->other,
                                sizeof(block->other)))
         *block->other = '\0';
-    return strcasecmp(tagcache_sort_name(block->name),
-                      tagcache_sort_name(block->other));
+    return collate_cmp(tagcache_sort_name(block->name),
+                       tagcache_sort_name(block->other));
 }
 
 static int compare_song_number(const struct entry *e1, const struct entry *e2,
@@ -742,7 +811,7 @@ static void play_tracks(uint32_t start)
     }
     else if (!play_book && global_settings.playlist_shuffle)
     {
-        index = playlist_shuffle(current_tick, index);
+        index = playlist_shuffle(0, index);
         if (!global_settings.play_selected)
             index = 0;
     }
@@ -852,10 +921,59 @@ static void play_mix(int mix)
                                &leaving);
 }
 
+/* On the worker: On Repeat's tracks become the song list, and play */
+static void play_on_repeat(void)
+{
+    static uint64_t keys[ON_REPEAT_MAX];
+    int i, n;
+
+    if (leaving || iap_library_queue_lent())
+        return;
+    n = on_repeat_keys(keys, MIN(global_settings.on_repeat_length,
+                                 (int)capacity), &leaving);
+    list_count = 0;
+    for (i = 0; i < n; i++)
+    {
+        int idx = tagcache_find_key(keys[i]);
+
+        if (idx < 0)
+            continue;
+        block->entries[list_count].key = 0;
+        block->entries[list_count].idx = idx;
+        list_count++;
+    }
+    play_book = false;
+    if (list_count > 0)
+        play_tracks(0);
+}
+
+/* The On Repeat row, after the folders: 1 when it is offered. Asked without
+ * reading the log, which an accessory would not wait for: an answer On Repeat
+ * does not remember is taken as yes, and the worker is sent to work it out
+ * for the next count. */
+static int repeat_count_seen = -1;
+
+static int repeat_offered(void)
+{
+    if (repeat_count_seen < 0)
+    {
+        repeat_count_seen = global_settings.iap_browse_size != 0
+                            && on_repeat_offered(false);
+        if (repeat_count_seen && block && !repeat_asked)
+        {
+            repeat_asked = true;
+            queue_post(&worker_q, EV_ON_REPEAT_ASK, 0);
+        }
+    }
+    return repeat_count_seen;
+}
+
 static bool is_playlist_file(const char *name)
 {
     const char *ext = strrchr(name, '.');
-    return ext && (!strcasecmp(ext, ".m3u") || !strcasecmp(ext, ".m3u8"));
+    /* not macOS's AppleDouble "._" beside each one Finder copied */
+    return ext && !(name[0] == '.' && name[1] == '_')
+           && (!strcasecmp(ext, ".m3u") || !strcasecmp(ext, ".m3u8"));
 }
 
 /* Counts the catalogue's playlists, stopping at the nth (from 1) and copying
@@ -946,7 +1064,7 @@ static bool play_catalog_playlist(uint32_t nth)
     if (playlist_create(global_settings.playlist_catalog_dir, file) == -1)
         return false;
     if (global_settings.playlist_shuffle)
-        playlist_shuffle(current_tick, -1);
+        playlist_shuffle(0, -1);
     playlist_start(0, 0, 0);
     return true;
 }
@@ -955,6 +1073,7 @@ static bool playlist_record_name(uint32_t index, char *buf, size_t size)
 {
     const int *rows;
     uint32_t folders = folders_offered(&rows);
+    uint32_t repeat = repeat_offered();
 
     if (index == PLAYLIST_ALL)
         strmemccpy(buf, str(LANG_TAGNAVI_ALL_TRACKS), size);
@@ -963,10 +1082,12 @@ static bool playlist_record_name(uint32_t index, char *buf, size_t size)
     else if (index <= PLAYLIST_QUEUE + folders)
         strmemccpy(buf, str(folder_lang[rows[index - PLAYLIST_QUEUE - 1]]),
                    size);
+    else if (index <= PLAYLIST_QUEUE + folders + repeat)
+        strmemccpy(buf, str(LANG_ON_REPEAT), size);
     else
     {
         *buf = '\0';
-        catalog_name(index - PLAYLIST_QUEUE - folders, buf, size);
+        catalog_name(index - PLAYLIST_QUEUE - folders - repeat, buf, size);
         char *dot = strrchr(buf, '.');
         if (dot)
             *dot = '\0';
@@ -978,6 +1099,7 @@ static bool playlist_record_select(uint32_t index)
 {
     const int *rows;
     uint32_t folders = folders_offered(&rows);
+    uint32_t repeat = repeat_offered();
 
     if (index == INDEX_UP)
         return true;
@@ -1003,7 +1125,14 @@ static bool playlist_record_select(uint32_t index)
     }
     if (queue_refused())
         return false;
-    return play_catalog_playlist(index - PLAYLIST_QUEUE - folders);
+    if (index <= PLAYLIST_QUEUE + folders + repeat)
+    {
+        if (!open_block(true))
+            return false;
+        start_work(EV_ON_REPEAT, 0);
+        return true;
+    }
+    return play_catalog_playlist(index - PLAYLIST_QUEUE - folders - repeat);
 }
 
 /* The Track category of a folder */
@@ -1089,7 +1218,8 @@ bool iap_library_count(int type, uint32_t *count)
     if (type == TYPE_PLAYLIST)
     {
         folder_count_seen = find_folders(folder_rows);
-        *count = PLAYLIST_QUEUE + 1 + folder_count_seen
+        repeat_count_seen = -1;
+        *count = PLAYLIST_QUEUE + 1 + folder_count_seen + repeat_offered()
                  + count_catalog();
         return true;
     }
@@ -1198,7 +1328,11 @@ bool iap_library_start(int index)
 
 bool iap_library_queue_lent(void)
 {
+#ifdef HAVE_ARCADE
     return shell_tracks_owned();
+#else
+    return false;
+#endif
 }
 
 static int claims;
@@ -1206,6 +1340,8 @@ static int claims;
 void iap_library_claim(int transport)
 {
     claims |= transport;
+    if (transport == IAP_LIBRARY_USB)
+        usb_opened = false;
 }
 
 void iap_library_close(int transport)
@@ -1223,12 +1359,18 @@ void iap_library_close(int transport)
         building = false;
         leaving = false;
     }
+    if (pools_handle > 0)
+        core_free(pools_handle);
+    pools_handle = 0;
+    pools = NULL;
     if (handle > 0)
         core_free(handle);
     handle = 0;
     block = NULL;
     capacity = 0;
     folder_count_seen = -1;
+    repeat_count_seen = -1;
+    repeat_asked = false;
     catalog_cached = false;
     lists_state = queue_state = IAP_LIST_IDLE;
     iap_library_reset();
@@ -1389,7 +1531,9 @@ void iap_library_repeat_next(void)
 
 /* iAP2's playlists are the Playlist category's rows, without [All Tracks]
  * and without the engine's Moods and Journeys: the Queue, Audiobooks and
- * each book, then the catalogue. A car names a playlist's tracks to play it,
+ * each book, On Repeat when it holds anything, then the catalogue. On Repeat
+ * costs a read of the playback log's files that cover its span, at every
+ * connection. A car names a playlist's tracks to play it,
  * never the playlist, so a mix would have to be made for every connection,
  * not when chosen; seconds each on the 5G, with its audio heard to stutter.
  * All are read on the worker in one go, every list of track keys into one
@@ -1406,6 +1550,7 @@ static struct iap_library_list queue_list;
 static struct {
     int folders[3], n_folders;
     int books;
+    bool on_repeat;
     uint32_t catalog;
 } rows;
 
@@ -1422,10 +1567,10 @@ static int find_books(void)
            && tagcache_get_next(tcs, block->name, sizeof(block->name)))
     {
         int i = 0;
-        while (i < n && block->book_seeks[i] != tcs->result_seek)
+        while (i < n && pools->book_seeks[i] != tcs->result_seek)
             i++;
         if (i == n)
-            block->book_seeks[n++] = tcs->result_seek;
+            pools->book_seeks[n++] = tcs->result_seek;
     }
     tagcache_search_finish(tcs);
     return n;
@@ -1443,6 +1588,8 @@ static void find_rows(void)
             rows.folders[rows.n_folders++] = all[i];
             rows.books = find_books();
         }
+    rows.on_repeat = global_settings.iap_browse_size != 0
+                     && tagcache_is_in_ram();
     rows.catalog = count_catalog();
 }
 
@@ -1485,12 +1632,12 @@ static uint32_t book_keys(int32_t seek, uint64_t *keys, uint32_t room)
             | (tagcache_get_numeric(tcs, tag_tracknumber) & 0xffff);
         const uint64_t key = path_key(block->name);
         uint32_t i = n++;
-        for (; i > 0 && block->book_order[i - 1] > order; i--)
+        for (; i > 0 && pools->book_order[i - 1] > order; i--)
         {
-            block->book_order[i] = block->book_order[i - 1];
+            pools->book_order[i] = pools->book_order[i - 1];
             keys[i] = keys[i - 1];
         }
-        block->book_order[i] = order;
+        pools->book_order[i] = order;
         keys[i] = key;
     }
     tagcache_search_finish(tcs);
@@ -1538,11 +1685,11 @@ static void list_name(struct iap_library_list *l, const char *name)
 static void read_book(struct iap_library_list *l, int index,
                       const char *folder_name, uint32_t room)
 {
-    if (!tagcache_seek_string(tag_album, block->book_seeks[index], block->name,
+    if (!tagcache_seek_string(tag_album, pools->book_seeks[index], block->name,
                               sizeof(block->name)))
         strmemccpy(block->name, UNTAGGED, sizeof(block->name));
     list_name(l, block->name);
-    l->count = book_keys(block->book_seeks[index], (uint64_t *)l->keys, room);
+    l->count = book_keys(pools->book_seeks[index], (uint64_t *)l->keys, room);
     l->id = name_id(5, l->name, folder_name);
 }
 
@@ -1580,6 +1727,19 @@ static bool read_row(int row, struct iap_library_list *l, uint64_t *keys,
         }
         r -= 1 + held;
     }
+    if (rows.on_repeat)
+    {
+        if (r == 0)
+        {
+            int n = on_repeat_keys(keys, MIN(room,
+                (uint32_t)global_settings.on_repeat_length), &leaving);
+            list_name(l, str(LANG_ON_REPEAT));
+            l->id = name_id(8, l->name, NULL);
+            l->count = n > 0 ? n : 0;
+            return true;
+        }
+        r--;
+    }
     if (r < 0 || (uint32_t)r >= rows.catalog)
         return false;
 
@@ -1604,9 +1764,9 @@ static void read_lists(intptr_t what)
     if (what)
     {
         memset(&queue_list, 0, sizeof(queue_list));
-        queue_list.keys = block->queue_keys;
+        queue_list.keys = pools->queue_keys;
         if (!leaving)
-            queue_list.count = queue_keys(block->queue_keys, QUEUE_MAX);
+            queue_list.count = queue_keys(pools->queue_keys, QUEUE_MAX);
         queue_state = leaving ? IAP_LIST_IDLE : IAP_LIST_READY;
         return;
     }
@@ -1616,8 +1776,8 @@ static void read_lists(intptr_t what)
     find_rows();
     for (int row = 0; lists_n < LISTS_MAX && !leaving; row++)
     {
-        struct iap_library_list *l = &block->lists[lists_n];
-        if (!read_row(row, l, block->list_keys + used, LIST_MAX - used))
+        struct iap_library_list *l = &pools->lists[lists_n];
+        if (!read_row(row, l, pools->list_keys + used, LIST_MAX - used))
             break;
         if (l->folder || l->count)
         {
@@ -1630,7 +1790,7 @@ static void read_lists(intptr_t what)
 
 bool iap_library_playlists_ask(void)
 {
-    if (lists_state == IAP_LIST_BUSY || !open_block(false))
+    if (lists_state == IAP_LIST_BUSY || !open_pools())
         return false;
     lists_state = IAP_LIST_BUSY;
     prefetch_give_way();
@@ -1642,7 +1802,7 @@ int iap_library_playlists(const struct iap_library_list **all)
 {
     if (lists_state != IAP_LIST_READY)
         return -1;
-    *all = block->lists;
+    *all = pools->lists;
     return lists_n;
 }
 
@@ -1654,7 +1814,7 @@ void iap_library_playlists_done(void)
 
 bool iap_library_queue_ask(void)
 {
-    if (queue_state == IAP_LIST_BUSY || !open_block(false))
+    if (queue_state == IAP_LIST_BUSY || !open_pools())
         return false;
     queue_state = IAP_LIST_BUSY;
     prefetch_give_way();
@@ -1682,8 +1842,9 @@ void iap_library_queue_done(void)
  * into a ring of blocks the USB side sends from a packet's worth at a time.
  * Trap: a read per packet seeks the disk away from the buffering thread
  * hundreds of times a cover, and on the 5G the new track's audio runs dry.
- * An image is sent as stored, and larger ones than ART_MAX not at all; a
- * cache thumbnail is encoded as a JPEG first, into art_jpeg. The next
+ * An image is sent as stored when it is a JPEG a car shows (car_jpeg()) of
+ * ART_MAX at most, and is otherwise replaced by the thumbnail; a cache
+ * thumbnail is encoded as a JPEG first, into art_jpeg. The next
  * track's thumbnail is encoded there ahead of time, once the playing one's
  * cover has gone, so that it is ready the moment the track starts. */
 #define ART_MAX   (512 * 1024)
@@ -1752,11 +1913,11 @@ static uint32_t encode_cache(const char *path, bool prefetch)
     {
         struct aat_read a = { fd, hdr.width, prefetch };
         const struct jpeg_enc_src src =
-            { hdr.width, hdr.height, block->art_band, aat_rows, &a };
+            { hdr.width, hdr.height, pools->art_band, aat_rows, &a };
         for (size_t i = 0; n < 0 && i < ARRAYLEN(quality); i++)
             if (lseek(fd, sizeof(hdr), SEEK_SET) == (off_t)sizeof(hdr))
-                n = jpeg_encode(&src, quality[i], block->art_jpeg,
-                                sizeof(block->art_jpeg));
+                n = jpeg_encode(&src, quality[i], pools->art_jpeg,
+                                sizeof(pools->art_jpeg));
     }
     close(fd);
     return n > 0 ? n : 0;
@@ -1770,16 +1931,16 @@ static uint32_t cache_jpeg(const char *path, bool prefetch)
 {
     unsigned int gen = art_cache_generation();
 
-    if (strcmp(path, block->art_jpeg_of) || gen != block->art_jpeg_gen)
+    if (strcmp(path, pools->art_jpeg_of) || gen != pools->art_jpeg_gen)
     {
-        block->art_jpeg_of[0] = '\0';
-        block->art_jpeg_gen = gen;
-        block->art_jpeg_len = encode_cache(path, prefetch);
-        if ((prefetch && art.prefetch_stop) || block->art_jpeg_len == 0)
+        pools->art_jpeg_of[0] = '\0';
+        pools->art_jpeg_gen = gen;
+        pools->art_jpeg_len = encode_cache(path, prefetch);
+        if ((prefetch && art.prefetch_stop) || pools->art_jpeg_len == 0)
             return 0;
-        strlcpy(block->art_jpeg_of, path, sizeof(block->art_jpeg_of));
+        strlcpy(pools->art_jpeg_of, path, sizeof(pools->art_jpeg_of));
     }
-    return block->art_jpeg_len;
+    return pools->art_jpeg_len;
 }
 
 /* Album Art's preference for the car, or AA_OFF */
@@ -1790,11 +1951,86 @@ static int car_preference(void)
     return global_settings.car_artwork - 1;
 }
 
+#define EOI_SEARCH 512
+
+/* Whether the image at pos is a JPEG a car shows, as an iPhone sends one:
+ * SOI, a baseline frame (SOF0, or SOF1 of 8 bits) within 64 segments before
+ * the scan, and EOI within its last EOI_SEARCH bytes. Its length up to and
+ * including the EOI, so padding after it is not sent; else 0. A progressive
+ * JPEG, or a PNG named .jpg, is not one. */
+static off_t car_jpeg(int fd, off_t pos, off_t size)
+{
+    static uint8_t tail[EOI_SEARCH];    /* the worker's alone */
+    const off_t start = pos, n = MIN(size, EOI_SEARCH);
+    off_t end = 0;
+    uint8_t b[5];
+    bool baseline = false;
+
+    if (size < 4 || lseek(fd, pos + size - n, SEEK_SET) != pos + size - n ||
+        read(fd, tail, n) != n)
+        return 0;
+    for (off_t i = n - 2; i >= 0 && !end; i--)
+        if (tail[i] == 0xFF && tail[i + 1] == 0xD9)
+            end = pos + size - n + i + 2;
+    if (!end || lseek(fd, pos, SEEK_SET) != pos ||
+        read(fd, b, 2) != 2 || b[0] != 0xFF || b[1] != 0xD8)
+        return 0;
+    pos += 2;
+    for (int i = 0; i < 64 && pos + 5 <= end; i++)
+    {
+        if (lseek(fd, pos, SEEK_SET) != pos || read(fd, b, 5) != 5 ||
+            b[0] != 0xFF)
+            return 0;
+        if (b[1] == 0xFF)       /* a fill byte */
+        {
+            pos++;
+            continue;
+        }
+        if (b[1] == 0xDA)
+            return baseline ? end - start : 0;
+        if (b[1] == 0xC0 || b[1] == 0xC1)
+            baseline = b[4] == 8;
+        else if (b[1] >= 0xC2 && b[1] <= 0xCF &&
+                 b[1] != 0xC4 && b[1] != 0xC8 && b[1] != 0xCC)
+            return 0;           /* progressive, lossless or arithmetic */
+        pos += 2 + (b[2] << 8 | b[3]);
+    }
+    return 0;
+}
+
+/* The JPEG's size, positioned at its start, when it is one a car shows and
+ * the stored image is not past ART_MAX; else 0 */
+static uint32_t stored_cover(int fd)
+{
+    off_t size = art_source.size;
+    if (size < 0)
+        size = lseek(fd, 0, SEEK_END);
+    if (size > 0 && size <= ART_MAX &&
+        (size = car_jpeg(fd, art_source.pos, size)) > 0 &&
+        lseek(fd, art_source.pos, SEEK_SET) == art_source.pos)
+        return size;
+    return 0;
+}
+
+/* The track's thumbnail, encoded. Trap: encoding at the worker's raised
+ * priority takes the CPU from the codec just as the new track starts. */
+static uint32_t thumbnail_cover(int priority)
+{
+#ifdef HAVE_PRIORITY_SCHEDULING
+    thread_set_priority(worker_id, priority);
+#else
+    (void)priority;
+#endif
+    return cache_jpeg(art_source.path, false);
+}
+
 static void read_artwork(intptr_t request)
 {
     int fd = -1;
     uint32_t left = 0, sent = 0;
     const long start = current_tick;
+    bool thumbnail_tried = false;
+    int priority = 0;
 
     /* Trap: a find that timed out can still be queued when the next is
      * posted, and reading both fills the ring a second time with nobody
@@ -1806,19 +2042,15 @@ static void read_artwork(intptr_t request)
     /* Trap: at background priority the worker waits behind the codec and
      * the library sync, seconds before the first bytes and a cover at a
      * fraction of the 140 KB/s the car takes from an iPhone */
-    int priority = thread_set_priority(worker_id, PRIORITY_USER_INTERFACE);
+    priority = thread_set_priority(worker_id, PRIORITY_USER_INTERFACE);
 #endif
     if (!albumart_find_source(&art_track, car_preference(), true,
                               &art_source))
         art_source.kind = AA_SOURCE_NONE;
     if (art_source.kind == AA_SOURCE_CACHE)
     {
-#ifdef HAVE_PRIORITY_SCHEDULING
-        /* Trap: encoding at the raised priority takes the CPU from the
-         * codec just as the new track starts */
-        thread_set_priority(worker_id, priority);
-#endif
-        left = cache_jpeg(art_source.path, false);
+        thumbnail_tried = true;
+        left = thumbnail_cover(priority);
         /* Unreadable, or too busy even at 60: the image itself, if any */
         if (!left &&
             (art.cancel || leaving ||
@@ -1829,14 +2061,18 @@ static void read_artwork(intptr_t request)
     }
     if (art_source.kind != AA_SOURCE_NONE &&
         art_source.kind != AA_SOURCE_CACHE &&
-        (fd = open(art_source.path, O_RDONLY)) >= 0)
+        (fd = open(art_source.path, O_RDONLY)) >= 0 &&
+        !(left = stored_cover(fd)))
     {
-        off_t size = art_source.size;
-        if (size < 0)
-            size = lseek(fd, 0, SEEK_END);
-        if (size > 0 && size <= ART_MAX &&
-            lseek(fd, art_source.pos, SEEK_SET) == art_source.pos)
-            left = size;
+        close(fd);
+        fd = -1;
+        /* Not one a car shows: the thumbnail instead, if there is one */
+        if (thumbnail_tried || art.cancel || leaving ||
+            !albumart_find_source(&art_track, AA_PREFER_CACHE, true,
+                                  &art_source) ||
+            art_source.kind != AA_SOURCE_CACHE ||
+            !(left = thumbnail_cover(priority)))
+            art_source.kind = AA_SOURCE_NONE;
     }
 
     usb_log(USB_LOG_IAP2_EVENT, USB_LOG_IAP2_COVER, 0,
@@ -1855,7 +2091,7 @@ static void read_artwork(intptr_t request)
         if (fd >= 0)
             got = read(fd, art.buf[art.wr], got);
         else
-            memcpy(art.buf[art.wr], block->art_jpeg + sent, got);
+            memcpy(art.buf[art.wr], pools->art_jpeg + sent, got);
         if (got <= 0)
         {
             art.state = IAP_ART_FAILED;
@@ -1878,9 +2114,9 @@ static void read_artwork(intptr_t request)
  * building the queue; the find waits behind that rather than giving up. */
 bool iap_library_artwork_find(const struct mp3entry *id3)
 {
-    if (art.reading || !open_block(false))
+    if (art.reading || !open_pools())
         return false;
-    if (art.prefetching && strcmp(id3->path, block->art_next.path))
+    if (art.prefetching && strcmp(id3->path, pools->art_next.path))
         art.prefetch_stop = true;
     copy_mp3entry(&art_track, id3);
     art.cancel = false;
@@ -1898,28 +2134,49 @@ bool iap_library_artwork_busy(void)
     return art.reading;
 }
 
-static void prefetch_artwork(void)
+/* The next track's thumbnail encoded; with wake, a stored image's head read
+ * as well, which spins the disk up for the change. Trap: iap_library_close()
+ * waits for the worker on the USB thread, so a wake that goes ahead once the
+ * link is leaving holds that thread through the spin-up. */
+static void prefetch_artwork(bool wake)
 {
     if (!art.prefetch_stop &&
-        albumart_find_source(&block->art_next, car_preference(), true,
-                             &art_source) &&
-        art_source.kind == AA_SOURCE_CACHE)
-        cache_jpeg(art_source.path, true);
+        albumart_find_source(&pools->art_next, car_preference(), true,
+                             &art_source))
+    {
+        if (art_source.kind == AA_SOURCE_CACHE)
+            cache_jpeg(art_source.path, true);
+        else if (wake && !leaving && !art.prefetch_stop)
+        {
+            const int fd = open(art_source.path, O_RDONLY);
+            if (fd >= 0)
+            {
+                if (!leaving && !art.prefetch_stop)
+                    stored_cover(fd);
+                close(fd);
+            }
+        }
+    }
     art.prefetching = false;
 }
 
 /* Looked at once a second, and taken once a track: only while the disk is
  * spinning, or in the playing track's last PREFETCH_LEAD ms, when the cover
  * would be read at the change anyway. The lead covers the two to three
- * seconds the 5G takes to encode one. */
+ * seconds the 5G takes to encode one. A disk asleep in the last WAKE_LEAD
+ * ms is woken for a stored image, read at the change: its 1 to 2 s of
+ * spin-up are longer than a car waits for a cover. */
 #define PREFETCH_LEAD (20 * 1000)
+#define WAKE_LEAD     (3 * 1000)
 
 void iap_library_artwork_prefetch(void)
 {
     static long next_look;
-    const struct mp3entry *id3;
+    static bool woken;      /* art_next's disk wake has been posted */
+    const struct mp3entry *id3, *next;
+    bool wake;
 
-    if (!block || building || art.reading || art.prefetching ||
+    if (!pools || building || art.reading || art.prefetching ||
         car_preference() == AA_OFF || TIME_BEFORE(current_tick, next_look))
         return;
     next_look = current_tick + HZ;
@@ -1927,13 +2184,24 @@ void iap_library_artwork_prefetch(void)
     if (!id3 || (!storage_disk_is_active() &&
                  id3->elapsed + PREFETCH_LEAD < id3->length))
         return;
-    id3 = audio_next_track();
-    if (!id3 || !strcmp(id3->path, block->art_next.path))
+    next = audio_next_track();
+    if (!next)
         return;
-    copy_mp3entry(&block->art_next, id3);
+    if (strcmp(next->path, pools->art_next.path))
+    {
+        copy_mp3entry(&pools->art_next, next);
+        woken = false;
+        wake = false;
+    }
+    else if (!woken && id3->elapsed + WAKE_LEAD >= id3->length &&
+             !storage_disk_is_active() &&
+             !(audio_status() & AUDIO_STATUS_PAUSE))
+        wake = woken = true;
+    else
+        return;
     art.prefetch_stop = false;
     art.prefetching = true;
-    queue_post(&worker_q, EV_PREFETCH, 0);
+    queue_post(&worker_q, EV_PREFETCH, wake);
 }
 
 int iap_library_artwork_state(uint32_t *size)

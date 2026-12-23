@@ -165,6 +165,13 @@ typedef int list_get_range(int selected_item, void * data);
  */
 typedef bool list_is_playing(int selected_item, void * data);
 
+/* Disc callback, read by %Ls and %Lp: the disc a track row is on, 0 for one
+ * that names none. */
+typedef int list_get_disc(int selected_item, void * data);
+
+/* Length callback, read by %Lz: a track row's length in ms, 0 for none. */
+typedef long list_get_length(int selected_item, void * data);
+
 struct list_selection_color
 {
     /* text color, in native lcd format
@@ -244,6 +251,10 @@ struct gui_synclist
     bool count_down;
     /* %Lp is empty: an order that numbers nothing */
     bool unnumbered;
+    /* Set on a list of tracks from more than one disc: %Lp starts again on
+     * each disc, and %Ls names it */
+    list_get_disc *callback_get_item_disc;
+    list_get_length *callback_get_item_length;
 
     /* Changes whenever the items may have: init, the item count or the kind
      * callback. Unique across lists, so a reused struct gets a new one. */
@@ -285,6 +296,12 @@ extern void gui_synclist_set_count_down(struct gui_synclist * lists,
                                         bool count_down);
 extern void gui_synclist_set_unnumbered(struct gui_synclist * lists,
                                         bool unnumbered);
+/* The answer to %Ls, NULL on a list of one disc or none. */
+extern void gui_synclist_set_disc_callback(struct gui_synclist * lists,
+                                           list_get_disc disc_callback);
+/* The answer to %Lz. May be NULL. */
+extern void gui_synclist_set_length_callback(struct gui_synclist * lists,
+                                             list_get_length length_callback);
 /* The answer to %LD. May be NULL. */
 extern void gui_synclist_set_description_callback(struct gui_synclist * lists,
                                                   list_get_name callback);
@@ -294,6 +311,9 @@ extern int gui_synclist_get_nb_items(struct gui_synclist * lists);
 extern int  gui_synclist_get_sel_pos(struct gui_synclist * lists);
 
 extern void gui_synclist_draw(struct gui_synclist * lists);
+/* Whether `list` was the last list drawn: still on screen, unless something
+ * that is not a list has been drawn over it since */
+bool gui_synclist_drawn_last(const struct gui_synclist *list);
 /* The opening draw of a list screen: draws twice so the shared skin
    conditionals are settled, with the first pass never reaching the panel.
    Use it wherever a list is first shown; plain gui_synclist_draw() for the
@@ -337,7 +357,6 @@ extern bool gui_synclist_keyclick_callback(int action, void* data);
 extern bool gui_synclist_do_button(struct gui_synclist * lists, int *action);
 struct listitem_viewport_cfg;
 
-bool skinlist_get_item(struct screen *display, struct gui_synclist *list, int x, int y, int *item);
 bool skinlist_draw(struct screen *display, struct gui_synclist *list);
 /* Before a list's draw: render the bar first where the row layout it sets
  * has been dropped since */
@@ -362,9 +381,14 @@ bool skinlist_item_is_playing(int offset, bool wrap);
 int skinlist_get_item_range(int offset, bool wrap);
 /* %LD of the list on screen, or NULL */
 const char *skinlist_get_selected_description(char *buf, int buf_size);
-/* %Lp: the row's number among the list's tracks, from 1; -1 on any row that
- * is not a track. */
+/* %Lp: the row's number among the list's tracks, or its disc's, from 1; -1 on
+ * any row that is not a track. */
 int skinlist_get_item_position(int offset, bool wrap);
+/* %Ls: the track row's disc on a list of several, 0 for one that names none;
+ * -1 on any other row and list. */
+int skinlist_get_item_disc(int offset, bool wrap);
+/* %Lz: the track row's length in ms; 0 for one with none, and any other row */
+long skinlist_get_item_length(int offset, bool wrap);
 const struct bitmap* skinlist_get_item_albumart(int offset, bool wrap,
                                                 struct dim *size,
                                                 const struct img_filter *filter,
@@ -374,6 +398,9 @@ const struct bitmap* skinlist_get_item_albumart(int offset, bool wrap,
 bool skinlist_item_is_art_row(enum screen_type screen, int offset, bool wrap);
 bool skinlist_needs_scrollbar(enum screen_type screen);
 void skinlist_get_scrollbar(int* nb_item, int* first_shown, int* last_shown);
+/* The list as %LB(thumb) shows it: its length, its first row on screen and
+ * how many rows the screen holds */
+void skinlist_get_scrollbar_page(int *nb_items, int *first, int *shown);
 int skinlist_get_line_count(enum screen_type screen, struct gui_synclist *list);
 /* The skin's own row pitch (%Lb) when a non-tiled skinned list is drawing
  * `list`; -1 otherwise, so the caller falls back to the font height. */
@@ -410,6 +437,9 @@ struct simplelist_info {
     bool scroll_all;
     bool hide_theme;
     bool speak_onshow; /* list speaks first item or 'empty list' */
+    bool slides;       /* slides in, and out again on Left, as a submenu does:
+                          for a list opened from a menu row that looks like
+                          one */
     bool wps_on_play;  /* PLAY exits with selection == -2, meaning "go to the
                           playing screen". Only for callers that can act on it:
                           the settings lists have no GO_TO_* to return, and

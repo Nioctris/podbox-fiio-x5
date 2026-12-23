@@ -14,7 +14,7 @@
 #include <stdint.h>
 
 /* The newest API version this engine provides. */
-#define ARCADE_API_VERSION 1
+#define ARCADE_API_VERSION 3
 
 /* playback.sound()'s record: SOUND.SIZE in arcade_api.def */
 #define ARCADE_SOUND_FIELDS 31
@@ -294,6 +294,10 @@ void arcade_paused(struct vm *vm);
  * options: arcade_audio() then mixes silence, its effects ending on time */
 void arcade_mute(struct vm *vm, int on);
 int arcade_muted(const struct vm *vm);
+/* The owner's Fill Screen, kept with the options as well: off, a screen
+ * between one and two times the game's width shows it at 1x */
+void arcade_set_fill(struct vm *vm, int on);
+int arcade_fill(const struct vm *vm);
 const uint8_t *arcade_id(const struct vm *vm);
 
 /* The buttons for btn(): one bit each, in btn()'s numbering. */
@@ -323,6 +327,11 @@ int arcade_menu_choose(struct vm *vm, int i, int button);
 
 /* Whether the cart has called quit(). */
 int arcade_quit_asked(const struct vm *vm);
+
+/* The screen shows this many greys, 0 for one in colour: what
+ * color.greys() reports. Between arcade_load and arcade_start, so a cart
+ * with a mono stand-in for its first palette starts in that. */
+void arcade_set_greys(struct vm *vm, int greys);
 
 /* Runs the cart's global setup, then init(). */
 int arcade_start(struct vm *vm);
@@ -449,6 +458,9 @@ int arcade_between_calls(const struct vm *vm);
  * for its next tick, or NULL when mem is not one */
 struct vm *arcade_resume(void *mem, uint32_t size,
                          const struct arcade_host *host);
+/* whether the cart left beat.listen(true), as a resumed one may have: the
+ * host's analyser is started again to match */
+int arcade_listening(const struct vm *vm);
 
 /* sys_score.c: a cart's high scores. Its boards come from the cart (the
  * BORD chunk); the host fills them from its file when the cart starts and

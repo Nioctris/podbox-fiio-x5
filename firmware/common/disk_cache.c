@@ -97,9 +97,13 @@ struct mutex disk_cache_mutex SHAREDBSS_ATTR;
 #define DCE_NEXT(fce)  ((struct disk_cache_entry *)(fce)->node.next)
 #define NODE_DCE(node) ((struct disk_cache_entry *)(node))
 
-/* get the cache index from a pointer to a buffer */
+/* get the cache index from a pointer anywhere in a buffer, counted in bytes.
+   Trap: subtracting as pointers to whole buffers lets the compiler assume a
+   whole number of buffers between them, and GCC for ARM then takes any
+   pointer past the start of the last buffer for one beyond the cache. */
 #define DCIDX_FROM_BUF(buf) \
-    ((uint8_t (*)[DC_CACHE_BUFSIZE])(buf) - cache_buffer)
+    ((unsigned int)(((uintptr_t)(buf) - (uintptr_t)cache_buffer) \
+                    / DC_CACHE_BUFSIZE))
 
 #define DCIDX_FROM_DCE(dce) \
     ((dce) - cache_entry)
@@ -168,6 +172,62 @@ static inline void cache_discard_entry(struct disk_cache_entry *dce,
     dce->flags = 0;
 }
 
+/* commit the volume's dirty entries that the client wants on the disk ahead
+   of the others, the highest sector first: a chain grows toward higher
+   clusters, so the entry it gains is there before the one that links it in,
+   unless the search for a free cluster wrapped to a lower one; ordered
+   write-back from ProkBox5g (prokopto-dev), GPLv2+ */
+static void commit_first(IF_MV_NONVOID(int volume))
+{
+    while (1)
+    {
+        int first = -1;
+
+        FOR_EACH_BITARRAY_SET_BIT(&CACHE_VOL_MAP(volume), index)
+        {
+            struct disk_cache_entry *dce = &cache_entry[index];
+
+            if ((dce->flags & DCE_DIRTY) &&
+                (first < 0 || dce->sector > cache_entry[first].sector) &&
+                dc_writeback_first(IF_MV(volume,) dce->sector))
+                first = index;
+        }
+
+        if (first < 0)
+            break;
+
+        dc_writeback_callback(IF_MV(volume,) cache_entry[first].sector,
+                              cache_buffer[first]);
+        cache_entry[first].flags &= ~DCE_DIRTY;
+    }
+}
+
+/* write back a dirty entry being evicted, after those that go first, or
+   with them in their order if it's one */
+static void evict_writeback(IF_MV(int volume,) sector_t sector, void *buf)
+{
+    commit_first(IF_MV(volume));
+
+    if (!dc_writeback_first(IF_MV(volume,) sector))
+        dc_writeback_callback(IF_MV(volume,) sector, buf);
+}
+
+/* the cached buffer of a sector, or NULL; does not allocate or reorder */
+void * dc_cache_find(IF_MV(int volume,) sector_t sector)
+{
+    unsigned int mapnum = map_sector(sector);
+
+    FOR_EACH_BITARRAY_SET_BIT(&CACHE_MAP_ENTRY(volume, mapnum), index)
+    {
+        struct disk_cache_entry *dce = &cache_entry[index];
+
+        if (dce->sector == sector)
+            return cache_buffer[index];
+    }
+
+    return NULL;
+}
+
 /* search the cache for the specified sector, returning a buffer, either
    to the specified sector, if it exists, or a new/evicted entry that must
    be filled */
@@ -203,7 +263,7 @@ void * dc_cache_probe(IF_MV(int volume,) sector_t sector,
         unsigned int old_mapnum = map_sector(sector);
 
         if (old_flags & DCE_DIRTY)
-            dc_writeback_callback(IF_MV(old_volume,) sector, buf);
+            evict_writeback(IF_MV(old_volume,) sector, buf);
 
         if (mapnum == old_mapnum IF_MV( && volume == old_volume ))
             goto finish_setup;
@@ -222,6 +282,23 @@ finish_setup:
 
     *flagsp = 0;
     return buf;
+}
+
+/* make an in-use entry the next one to be evicted (for speculative fills);
+ * the caller holds the cache lock */
+void dc_demote_buf(void *buf)
+{
+    unsigned int index = DCIDX_FROM_BUF(buf);
+
+    if (index >= DC_NUM_ENTRIES)
+        return;
+
+    struct disk_cache_entry *dce = &cache_entry[index];
+    if (!(dce->flags & DCE_INUSE) || &dce->node == cache_lru.head)
+        return;
+
+    lldc_remove(&cache_lru, &dce->node);
+    lldc_insert_first(&cache_lru, &dce->node);
 }
 
 /* mark in-use cache entry as dirty by buffer */
@@ -255,6 +332,8 @@ void dc_discard_buf(void *buf)
 void dc_commit_all(IF_MV_NONVOID(int volume))
 {
     DEBUGF("dc_commit_all()\n");
+
+    commit_first(IF_MV(volume));
 
     FOR_EACH_BITARRAY_SET_BIT(&CACHE_VOL_MAP(volume), index)
     {
@@ -298,7 +377,7 @@ void * dc_get_buffer(void)
         {
             /* must first commit this sector if dirty */
             if (flags & DCE_DIRTY)
-                dc_writeback_callback(IF_MV(dce->volume,) dce->sector, buf);
+                evict_writeback(IF_MV(dce->volume,) dce->sector, buf);
 
             cache_discard_entry(dce, index);
         }

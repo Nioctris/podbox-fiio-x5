@@ -5,6 +5,21 @@
 - Created by: Anthony Fletcher
 - License: CC BY-SA 3.0 (https://creativecommons.org/licenses/by-sa/3.0/deed.en)
 
+With `Settings > Appearance > Interface Elements > Scroll Bar` on, a list too long for the screen has a thin line at its
+right edge with a marker in the selection's colour, as long as the share of
+the list on screen. Loading Scrim switches it off.
+
+## Radio
+
+`Playlists > Radio` has Scrim's own tuner. It shows no cover, so a station
+starts without waiting for one: the album's colours become a dark gradient
+with a soft glow behind a tall dial on a frosted panel, with a mark at each
+station and the needle in the album's brightest colour. The station and its
+frequency sit centred above the dial, the title and artist below with Now
+Playing's progress bar, and five small bars top right show how near a
+station the needle is, or a pause sign while the station is paused. `scrim` and `scrim_p` share
+the same tuner.
+
 ## Fonts
 
 Scrim ships with the firmware, so its fonts land in `/.rockbox/fonts/` on the
@@ -18,14 +33,6 @@ player, each with its full licence text beside it.
   - Noto Sans built from MicroNotoSans - a fork of Noto Sans by Evan Kenny aka [Dook](https://d00k.net/)
   - Copyright 2026 Micro Noto Sans Authors (https://github.com/D0-0K/MicroNotoSans)
   - SIL Open Font License, Version 1.1 — `LICENSE-Noto.txt`
-- Seven Fifteen (`24-seven-fifteen`)
-  - Copyright Douglas Vautour (https://burpyfresh.itch.io/seven-fifteen-font)
-  - Bundled with UnifontEX, a fork of GNU Unifont maintained by stgiga
-    (https://github.com/stgiga/UnifontEX), which draws the scripts Seven
-    Fifteen does not cover
-  - CC BY-SA 4.0; UnifontEX under the GPL v2 or later with the GNU font
-    embedding exception, or the SIL Open Font License 1.1 —
-    `LICENSE-Seven-Fifteen.txt`
 
 ## Screenshots
 

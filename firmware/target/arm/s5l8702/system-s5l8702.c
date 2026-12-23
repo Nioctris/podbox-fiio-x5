@@ -28,6 +28,9 @@
 #include "gpio-s5l8702.h"
 #include "dma-s5l8702.h"
 #include "clocking-s5l8702.h"
+#ifdef IPOD_6G
+#include "lcd-s5l8702.h"
+#endif
 
 #define default_interrupt(name) \
   extern __attribute__((weak,alias("UIRQ"))) void name (void)
@@ -124,6 +127,10 @@ static const struct clocking_mode clk_modes[] =
      * the normal and boosted clocks. */
     { 2,    2,    2,     4 },        /* 108   108   54    27          */
     { 4,    4,    2,     2 },        /* 54    54    27    27      21  */
+#ifdef CPUFREQ_ASLEEP
+    /* Asleep on battery only: PClk stays at 27 for the wheel and I2C */
+    { 8,    8,    1,     1 },        /* 27    27    27    27          */
+#endif
 #endif
 };
 #endif
@@ -131,7 +138,12 @@ static const struct clocking_mode clk_modes[] =
 
 enum {
     CLK_BOOST = 0,
+#ifdef CPUFREQ_ASLEEP
+    CLK_ASLEEP = N_CLK_MODES - 1,
+    CLK_UNBOOST = N_CLK_MODES - 2,
+#else
     CLK_UNBOOST = N_CLK_MODES - 1,
+#endif
 };
 
 
@@ -374,6 +386,9 @@ static unsigned vcore_mv_for(long frequency)
 
 void set_cpu_frequency(long frequency)
 {
+#ifdef CPUFREQ_ASLEEP
+    frequency = cpu_asleep_frequency(frequency);
+#endif
     if (cpu_frequency == frequency)
         return;
 
@@ -432,8 +447,24 @@ void set_cpu_frequency(long frequency)
     }
     else
     {
+#ifdef HAVE_LCD_TE_SYNC
+        /* an update timed for the boosted clock goes out first; boosted
+         * again meanwhile, or lowered by another thread, the clock is left */
+        if (lcd_te_wait_unboost()
+            && (get_cpu_boost_counter() > 0 || cpu_frequency == frequency))
+            return;
+#endif
+#ifdef CPUFREQ_ASLEEP
+        set_clocking_level(frequency == CPUFREQ_ASLEEP ? CLK_ASLEEP
+                                                       : CLK_UNBOOST);
+#else
         set_clocking_level(CLK_UNBOOST);
+#endif
+        /* Recorded before the voltage write, which can yield: a boost from
+         * another thread then finds a clock to raise, and its record stands */
+        cpu_frequency = frequency;
         pmu_set_cpu_voltage(false); /* low */
+        return;
     }
 #endif
 

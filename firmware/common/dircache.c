@@ -109,6 +109,8 @@ struct sab
         int volatile      idx;       /* cache index of directory */
         int               *downp;    /* pointer to ce->down */
         int *volatile     prevp;     /* previous item accessed */
+        long              dircluster; /* its first cluster, which is its
+                                         entries' parent cluster */
     } stack[];                       /* "recursion" stack */
 };
 
@@ -772,7 +774,10 @@ static int alloc_name(size_t size)
 
         while (1)
         {
-            if ((size_t)(bufend - p) >= size && (p = memchr(p, 0xff, end - p)))
+            /* p can pass end after a failed fit; the fit is checked against
+               the buffer end since a gap may run on past the wrap point */
+            if (p < end && (p = memchr(p, 0xff, end - p)) &&
+                (size_t)(bufend - p) >= size)
             {
                 /* found a sentinel; see if there are enough in a row */
                 unsigned char *q = p + size - 1;
@@ -1261,7 +1266,12 @@ static void sab_process_sub(struct sab *sabp)
         fat_rewind(&streamp->fatstr);
         uncached_rewinddir_internal(infop);
 
+        /* kept with its component: a subfolder picked after the scan has
+           come back up from a deeper one is this folder's, and a wrong
+           parent cluster binds its stream to any open file with its entry
+           number in the folder read last, whose bytes are then cached */
         const long dircluster = streamp->infop->fatfile.firstcluster;
+        compp->dircluster = dircluster;
 
         /* first pass: read directory */
         while (1)
@@ -1386,7 +1396,7 @@ static void sab_process_sub(struct sab *sabp)
         /* set up info for next open
          * IF_MV: "volume" was set when scan began */
         infop->fatfile.firstcluster = ce->firstcluster;
-        infop->fatfile.dircluster   = dircluster;
+        infop->fatfile.dircluster   = compp->dircluster; /* ce's parent's */
         infop->fatfile.e.entry      = ce->direntry;
         infop->fatfile.e.entries    = ce->direntries;
         infop->dcfile.idx           = idx;
@@ -2808,7 +2818,7 @@ int dircache_fileref_cmp(const struct dircache_fileref *dcfrefp1,
  * is there a complete cache to walk?
  *
  * Deliberately unlocked. dircache_get_info() answers the same question but
- * takes the lock to do it, and a build holds the writer for its whole
+ * takes the lock to do it, and a build holds the writer for nearly its whole
  * duration -- so asking that way during a scan blocks until the scan finishes,
  * which is exactly the wait a caller checks in order to avoid.
  */
@@ -2845,10 +2855,12 @@ int dircache_foreach_name(bool (*cb)(const char *name, int idx,
      * WRITER. The sweep only reads entries, and it is long enough that the
      * exclusive lock would hold off the audio thread's buffering for its whole
      * duration. Reader still excludes the scanning thread, which holds the
-     * writer across a build. */
+     * writer across a build but lets go between entries, so a build can
+     * have started while this waited for the lock: readiness is asked again
+     * once it is held. */
     file_internal_lock_READER();
 
-    if (!dircache_runinfo.handle)
+    if (!dircache_runinfo.handle || !dircache_is_ready())
         count = -1;
     else
     {

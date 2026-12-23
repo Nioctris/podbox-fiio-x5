@@ -59,13 +59,22 @@
 #include "screens/shortcuts.h"
 #include "screens/system/beat_debug.h"
 #include "screens/system/probe_debug.h"
-#include "screens/system/eq_cop_check.h"
+#ifdef HAVE_LCD_SHADOW_GREY
+#include "screens/system/lcd_lab.h"
+#endif
+#ifdef HAVE_LCD_PHOTO_LAB
+#include "screens/system/photo_lab.h"
+#endif
+#if defined(HAVE_ATA_POWER_OFF) && (CONFIG_PLATFORM & PLATFORM_NATIVE)
+#include "screens/system/wake_test.h"
+#endif
 #include "screens/system/codec_cop_check.h"
 #include "dircache.h"
 #include "draw/viewport.h"
 #include "database/tagcache.h"
 #include "system/app_buffer.h"
 #include "database/db_featured.h"
+#include "database/db_names.h"
 #include "crc32.h"
 #include "logf.h"
 #include "disk.h"
@@ -77,6 +86,13 @@
 #include "eeprom_24cxx.h"
 #include "ata.h"
 #include "power.h"
+#if defined(EROS_QN) && !defined(SIMULATOR)
+#include "devicedata.h"
+#include "power-erosqnative.h"
+#include "lcd-erosqnative.h"
+#include "eros_qn_codec.h"
+#include "x1000/gpio.h"
+#endif
 
 
 #include "audio/peak_meter.h"
@@ -119,6 +135,7 @@
 
 #include "speech/talk.h"
 #include "system/library_files.h"
+#include "system/output_sound.h"
 
 
 /* The SysCfg and bootflash screens below, and this header, reach the 6G's NOR
@@ -128,6 +145,9 @@
 #endif
 
 #include "iap.h"
+#ifdef HAVE_BLUETOOTH
+#include "bluetooth/bt.h"
+#endif
 
 
 #define SCREEN_MAX_CHARS (LCD_WIDTH / SYSFONT_WIDTH)
@@ -777,6 +797,7 @@ static bool view_battery(void)
  * storage is the host filesystem and has none of that. */
 #if (CONFIG_PLATFORM & PLATFORM_NATIVE) && !defined(FIIO_X5)
 
+#if CONFIG_STORAGE_HAS(ATA)
 static int disk_callback(int btn, struct gui_synclist *lists)
 {
     static const char atanums[] = { " 0 1 2 3 4 5 6" };
@@ -1179,6 +1200,17 @@ static bool dbg_identify_info(void)
     return false;
 }
 
+static bool dbg_disk_info(void)
+{
+    struct simplelist_info info;
+    simplelist_info_init(&info, "Disk Info", 1, NULL);
+    info.action_callback = disk_callback;
+    info.scroll_all = true;
+    return simplelist_show_list(&info);
+}
+#endif /* CONFIG_STORAGE_HAS(ATA) */
+
+#ifdef CPU_ARM
 /* The firmware supplies the lines, so they stay beside the hardware they
  * read; refreshed twice a second for the ones that change. */
 static int hw_info_callback(int action, struct gui_synclist *lists)
@@ -1201,15 +1233,7 @@ static bool dbg_hw_info_list(void)
     dbg_hw_info_lines(simplelist_addline, true);
     return simplelist_show_list(&info);
 }
-
-static bool dbg_disk_info(void)
-{
-    struct simplelist_info info;
-    simplelist_info_init(&info, "Disk Info", 1, NULL);
-    info.action_callback = disk_callback;
-    info.scroll_all = true;
-    return simplelist_show_list(&info);
-}
+#endif /* CPU_ARM */
 
 #endif /* CONFIG_PLATFORM & PLATFORM_NATIVE -- the disk screens */
 
@@ -1551,6 +1575,12 @@ static void usb_host_probe_dac_lines(void)
                        (unsigned long)a->rate_set,
                        (unsigned long)a->rate_read);
     simplelist_addline("  Volume: %d dB", a->gain_cb / 10);
+    if (a->dac_volume)
+        simplelist_addline("  DAC volume %d dB, samples %d dB",
+                           a->dac_cb / 10, a->sample_cb / 10);
+    else
+        simplelist_addline("  No DAC volume, samples %d dB",
+                           a->sample_cb / 10);
     simplelist_addline("  Feedback: %lu Hz (%u ok, %u bad) %08lx",
                        (unsigned long)(((uint64_t)iso.feedback *
                         (usb_host_get_enum()->high_speed ? 8000 : 1000)) >> 16),
@@ -1797,6 +1827,51 @@ static bool dbg_featured(void)
     return simplelist_show_list(&info);
 }
 
+/* Split Album Artists' table (database/db_names.c), for the guest table's
+ * reason: its sizes are fixed, and a joint string that does not fit stays
+ * one artist without a word anywhere else. */
+static bool dbg_split_artists(void)
+{
+    struct simplelist_info info;
+    struct db_names_stats st;
+    int n, shown;
+
+    if (!global_settings.split_album_artists)
+    {
+        splash(HZ * 3, "Off: Settings > Library > Music");
+        return false;
+    }
+    if (!tagcache_is_in_ram())
+    {
+        splash(HZ * 3, "Needs the database loaded to RAM");
+        return false;
+    }
+
+    db_names_ensure();
+    db_names_get_stats(&st);
+    n = db_names_count();
+
+    simplelist_info_init(&info, "Split album artists", 0, NULL);
+    info.scroll_all = true;
+    simplelist_reset_lines();
+
+    simplelist_addline("Build %ld ms%s", st.build_ticks * 1000 / HZ,
+                       st.truncated ? " TRUNCATED" : "");
+    simplelist_addline("Joint strings %d/%d", st.joints, DB_NAMES_JOINTS_MAX);
+    simplelist_addline("Artists %d/%d, links %d/%d", st.parts,
+                       DB_NAMES_PARTS_MAX, st.links, DB_NAMES_LINKS_MAX);
+    simplelist_addline("Names %d/%d B", st.arena_used, DB_NAMES_ARENA);
+
+    shown = MIN(n, 24);
+    for (int i = 0; i < shown; i++)
+        simplelist_addline("%s%s", db_names_name(i),
+                           db_names_own_seek(i) < 0 ? " (joint only)" : "");
+    if (shown < n)
+        simplelist_addline("... and %d more", n - shown);
+
+    return simplelist_show_list(&info);
+}
+
 static bool dbg_tagcache_info(void)
 {
     struct simplelist_info info;
@@ -1838,7 +1913,7 @@ static bool dbg_metadatalog(void)
 
 /* The click wheel's own driver state. A simulator sends button events from a
  * keyboard and has no wheel to instrument. */
-#ifndef SIMULATOR
+#if !defined(SIMULATOR) && (CONFIG_KEYPAD == IPOD_4G_PAD)
 extern bool wheel_is_touched;
 extern int old_wheel_value;
 extern int new_wheel_value;
@@ -2156,6 +2231,67 @@ static bool dbg_bootflash_dump(void) {
 #endif
 
 
+#if defined(EROS_QN) && !defined(SIMULATOR)
+/* What the firmware found at boot: the board's revision and which DAC, PMU
+ * and LCD it has, which tell the H2's revisions apart */
+static bool dbg_device_data(void)
+{
+    struct simplelist_info info;
+
+    simplelist_info_init(&info, "Device data", 0, NULL);
+    info.scroll_all = true;
+    simplelist_reset_lines();
+
+    simplelist_addline("Hardware Revision: %d", (int)device_data.hw_rev);
+    simplelist_addline("DAC type: %s",
+                       es9018k2m_present_flag ? "ES9018K2M" : "PCM5102A");
+    simplelist_addline("PMU Type: %s",
+                       eros_qn_pmu_type == EROS_QN_PMU_AXP192 ? "AXP192" :
+                       eros_qn_pmu_type == EROS_QN_PMU_AXP2101 ? "AXP2101" :
+                       "unknown!");
+    simplelist_addline("LCD autodetected: %s",
+                       eros_qn_lcd_autodetected ? "yes" : "no");
+    simplelist_addline("LCD ID: %06lx", (unsigned long)eros_qn_lcd_id);
+    simplelist_addline("LCD ID4: %06lx", (unsigned long)eros_qn_lcd_id4);
+    for (int i = 0; i < 4; ++i)
+        simplelist_addline("GPIO_%c: %08lx", "ABCD"[i],
+                           (unsigned long)(REG_GPIO_PIN(i) & REG_GPIO_PAT1(i) &
+                                           REG_GPIO_MSK(i) &
+                                           ~REG_GPIO_INT(i)));
+    simplelist_addline("Struct Ver: %d", (int)device_data.version);
+
+    return simplelist_show_list(&info);
+}
+#endif
+
+#ifdef HAVE_OUTPUT_SOUND
+/* The sound settings, their menus and Signal Path act as though a USB DAC
+ * or a dock were playing, while the sound stays where it is: Off and Own
+ * can then be heard on headphones, and checked in the simulator */
+static bool dbg_pretend_output(void)
+{
+    /* In enum output_sound_to's order */
+#ifdef HAVE_OUTPUT_SOUND_BLUETOOTH
+    MENUITEM_STRINGLIST(menu, "Pretend output", NULL,
+                        "Nothing (real output)", "USB DAC", "Dock or car",
+                        "Bluetooth");
+    const int last = OUTPUT_TO_BLUETOOTH;
+#else
+    MENUITEM_STRINGLIST(menu, "Pretend output", NULL,
+                        "Nothing (real output)", "USB DAC", "Dock or car");
+    const int last = OUTPUT_TO_DOCK;
+#endif
+    int sel = output_sound_pretending();
+    int choice = do_menu(&menu, &sel, NULL, false);
+
+    if (choice == MENU_ATTACHED_USB || choice == GO_TO_ROOT)
+        return true;
+    if (choice >= OUTPUT_TO_HEADPHONES && choice <= last)
+        output_sound_pretend(choice);
+    return false;
+}
+#endif
+
 /** The menu **/
 /* Grouped, in this order: playback, library, display, accessories, hardware.
  * A saved shortcut names its screen by desc, so renaming one strands it. */
@@ -2180,7 +2316,6 @@ static const struct {
         { "Beat analysis", beat_debug_screen, true, NULL },
         { "Sound probe", probe_debug_screen, false, NULL },
 #if NUM_CORES > 1 && (CONFIG_PLATFORM & PLATFORM_NATIVE)
-        { "EQ on COP Check", eq_cop_check_screen, false, NULL },
         { "Codec on COP Check", codec_cop_check_screen, false, NULL },
 #endif
 #ifdef PM_DEBUG
@@ -2192,12 +2327,22 @@ static const struct {
 
         { "Database", dbg_tagcache_info, false, NULL },
         { "Directory cache", dbg_dircache_info, false, NULL },
+#if defined(HAVE_ATA_POWER_OFF) && (CONFIG_PLATFORM & PLATFORM_NATIVE)
+        { "Storage wake test", wake_test_screen, true, NULL },
+#endif
         { "Featured artists", dbg_featured, false, NULL },
+        { "Split album artists", dbg_split_artists, false, NULL },
         { "Metadata log", dbg_metadatalog, false, &write_metadata_log },
 
         { "Skin memory", dbg_skin_engine, false, NULL },
         { "Screendump on USB", dbg_screendump, false,
           &do_screendump_instead_of_usb },
+#ifdef HAVE_LCD_SHADOW_GREY
+        { "LCD lab", lcd_lab_screen, true, NULL },
+#endif
+#ifdef HAVE_LCD_PHOTO_LAB
+        { "LCD lab", photo_lab_screen, true, NULL },
+#endif
 
 #ifdef HAVE_USBSTACK
         { "USB info", dbg_usb_info, false, NULL },
@@ -2212,11 +2357,17 @@ static const struct {
 #ifdef IPOD_ACCESSORY_PROTOCOL
         { "Serial iAP", dbg_iap, false, NULL },
 #endif
+#ifdef HAVE_BLUETOOTH
+        { "Bluetooth", bt_heap_info, false, NULL },
+#endif
+#ifdef HAVE_OUTPUT_SOUND
+        { "Pretend output", dbg_pretend_output, false, NULL },
+#endif
 
 #if (CONFIG_BATTERY_MEASURE != 0) && !defined(SIMULATOR)
         { "Battery", view_battery, true, NULL },
 #endif
-#if !defined(SIMULATOR) && !defined(FIIO_X5)  /* reads the wheel driver */
+#if !defined(SIMULATOR) && (CONFIG_KEYPAD == IPOD_4G_PAD)
         { "Click wheel", dbg_scrollwheel, false, NULL },
 #endif
 #if defined(HAVE_MIKEY_REMOTE) && !defined(SIMULATOR)
@@ -2226,13 +2377,22 @@ static const struct {
  * the entries is enough -- the screens themselves are static and the compiler
  * drops them once nothing names them. */
 #if (CONFIG_PLATFORM & PLATFORM_NATIVE) && !defined(FIIO_X5)
+#if CONFIG_STORAGE_HAS(ATA)
         { "Disk info", dbg_disk_info, false, NULL },
+#endif
         { "Partitions", dbg_partitions, false, NULL },
-#if (CONFIG_STORAGE & STORAGE_ATA)
+#if CONFIG_STORAGE_HAS(ATA)
         { "S.M.A.R.T.", dbg_ata_smart, false, NULL },
         { "Dump ATA identify", dbg_identify_info, false, NULL },
 #endif
+#ifdef CPU_ARM
         { "Hardware info", dbg_hw_info_list, false, NULL },
+#else
+        { "Hardware info", dbg_hw_info, false, NULL },
+#endif
+#endif
+#if defined(EROS_QN) && !defined(SIMULATOR)
+        { "Device data", dbg_device_data, false, NULL },
 #endif
 #if defined(IPOD_6G) && !defined(SIMULATOR)
         { "SysCfg", dbg_syscfg, false, NULL },

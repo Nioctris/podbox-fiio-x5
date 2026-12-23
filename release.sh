@@ -1,20 +1,20 @@
 #!/bin/sh
 # Build the current commit on the build server and publish it as the rolling
-# `latest` release, plus the Windows simulator as `Simulator`, the extra
-# themes as `Themes`, the voice files as `Voices` and the bootloader installer
-# as `Bootloader`.
+# `latest` release, plus the Windows simulator as `Simulator`, the voice files
+# as `Voices` and the bootloader installer as `Bootloader`. The themes ship
+# inside the firmware zips, each player's in the versions made for its screen.
 #
-# There are no version tags. Every run replaces all five releases and moves
+# There are no version tags. Every run replaces all four releases and moves
 # their tags to the commit that was built, so the release page always shows the
 # current build and nothing else.
 #
-# Five releases rather than one page of assets: the firmware zips unpack onto
-# a player, the simulator zips unpack onto a PC, the theme and voice zips are
-# optional extras and the bootloader is installed once from a PC, and a page
-# that offers them all side by side invites unpacking the wrong one.
+# Four releases rather than one page of assets: the firmware zips unpack onto
+# a player, the simulator zips unpack onto a PC, the voice zips are optional
+# extras and the bootloader is installed once from a PC, and a page that offers
+# them all side by side invites unpacking the wrong one.
 #
 # Only `latest` is marked Latest. GitHub features that release and the
-# repository's front page links to it, so the other four are created with
+# repository's front page links to it, so the other three are published with
 # --latest=false: what a visitor is offered first has to be the firmware.
 #
 # The build server is not recorded here -- see PODBOX_BUILD_SERVER below.
@@ -32,7 +32,7 @@
 # applied to a binary (the 4bpp theme font) silently eats any 0x0D that happens
 # to precede a 0x0A.
 #
-# Nothing reaches GitHub until both targets have built and both zips have been
+# Nothing reaches GitHub until every target has built and every zip has been
 # checked, so a failed build leaves the previous release standing.
 #
 # Usage: ./release.sh [options]
@@ -41,13 +41,19 @@
 #   --root PATH   build directory on the server, relative to its home
 #                 directory. Defaults to $PODBOX_BUILD_ROOT or podbox-release.
 #   -y            don't ask for confirmation before publishing
-#   --draft       create the releases as drafts
+#   --draft       upload each release as a draft named <release>-next and
+#                 stop there: the published releases, their tags, the Tools
+#                 build and the Arcade's repositories are left as they are
 #   --dry-run     build and verify, then stop -- the existing releases stand.
 #                 Required on any branch but master.
+#   --first-release  publish although origin has no `latest` tag, listing
+#                 the whole history (capped) as the changes
 #   --no-sim      skip the simulator; leave the Simulator release as it is
 #   --no-voices   skip the voice files; leave the Voices release as it is
-#   --no-arcade   leave the Arcade's build action, game template and IDE
-#                 page as they are (release-arcade.sh publishes them)
+#   --no-arcade   leave the Arcade's build action, game template and the
+#                 two IDE pages as they are (release-arcade.sh publishes them)
+#   --no-tools    leave the Tools release (the library fetch tools for
+#                 Windows and macOS) as it is
 #
 # Requires: ssh to the build server (key-based, non-interactive), and `gh`
 # installed and authenticated THERE -- see the --repo note further down, and
@@ -68,24 +74,27 @@ SERVER=${PODBOX_BUILD_SERVER:-}
 # no username is written down here either.
 REMOTE_ROOT=${PODBOX_BUILD_ROOT:-podbox-release}
 
-TARGETS="ipod6g ipodvideo"
+TARGETS="ipod6g ipodvideo ipod4g ipodcolor erosqnative"
 
 # The four releases, reused forever. Their tags are moved to each commit built.
 RELEASE=latest
 SIM_RELEASE=Simulator
-THEMES_RELEASE=Themes
 VOICES_RELEASE=Voices
 BOOT_RELEASE=Bootloader
 
 # What build-bootloader.sh makes, under the name it is published as.
 BOOT_ASSET=podbox-bootloader.zip
 
-# The themes published as their own download. Scrim is not among them: it is
-# the theme the firmware ships with, and bundle-theme.sh puts it in the build.
-# Named rather than globbed, for the same reason bundle-theme.sh names its one
-# -- a `git merge rockbox/master` must not start publishing stock themes that
-# were never converted.
-EXTRA_THEMES="themify_2 iclassic_square"
+# The player each target is, as the notes name it
+player_name() {
+    case "$1" in
+        ipod6g)    echo "iPod Classic 6G/7G" ;;
+        ipodvideo) echo "iPod Video 5G/5.5G" ;;
+        ipod4g)    echo "iPod 4G (greyscale)" ;;
+        ipodcolor) echo "iPod photo / iPod with colour display" ;;
+        erosqnative) echo "HiFi Walker H2" ;;
+    esac
+}
 
 # Published asset names. The build directory's own name means nothing to
 # somebody choosing a download.
@@ -93,6 +102,9 @@ asset_name() {
     case "$1" in
         ipod6g)    echo "rockbox-ipod6g.zip" ;;
         ipodvideo) echo "rockbox-ipodvideo-5g.zip" ;;
+        ipod4g)    echo "rockbox-ipod4g.zip" ;;
+        ipodcolor) echo "rockbox-ipodcolor.zip" ;;
+        erosqnative) echo "rockbox-h2.zip" ;;
     esac
 }
 
@@ -102,6 +114,9 @@ notools_asset_name() {
     case "$1" in
         ipod6g)    echo "rockbox-ipod6g-no-tools.zip" ;;
         ipodvideo) echo "rockbox-ipodvideo-5g-no-tools.zip" ;;
+        ipod4g)    echo "rockbox-ipod4g-no-tools.zip" ;;
+        ipodcolor) echo "rockbox-ipodcolor-no-tools.zip" ;;
+        erosqnative) echo "rockbox-h2-no-tools.zip" ;;
     esac
 }
 
@@ -113,6 +128,9 @@ map_name() {
     case "$1" in
         ipod6g)    echo "symbols-ipod6g.map" ;;
         ipodvideo) echo "symbols-ipodvideo-5g.map" ;;
+        ipod4g)    echo "symbols-ipod4g.map" ;;
+        ipodcolor) echo "symbols-ipodcolor.map" ;;
+        erosqnative) echo "symbols-h2.map" ;;
     esac
 }
 
@@ -120,20 +138,79 @@ sim_asset_name() {
     case "$1" in
         ipod6g)    echo "simulator-ipod6g.zip" ;;
         ipodvideo) echo "simulator-ipodvideo-5g.zip" ;;
+        ipod4g)    echo "simulator-ipod4g.zip" ;;
+        ipodcolor) echo "simulator-ipodcolor.zip" ;;
+        erosqnative) echo "simulator-h2.zip" ;;
     esac
 }
-theme_asset_name() { echo "$1.zip"; }
 
-# A voice file is made for one build and will not load on the other player
+# A voice file is made for one build and will not load on another player
 voices_asset_name() {
     case "$1" in
         ipod6g)    echo "voices-ipod6g.zip" ;;
         ipodvideo) echo "voices-ipodvideo-5g.zip" ;;
+        ipod4g)    echo "voices-ipod4g.zip" ;;
+        ipodcolor) echo "voices-ipodcolor.zip" ;;
+        erosqnative) echo "voices-h2.zip" ;;
     esac
 }
 
-# Every extra theme in one download, beside the single ones.
-ALL_THEMES_ASSET=all-themes.zip
+# The firmware binary in each zip
+firmware_file() {
+    case "$1" in
+        erosqnative) echo .rockbox/rockbox.erosq ;;
+        *)      echo .rockbox/rockbox.ipod ;;
+    esac
+}
+
+# What bundle-font.sh and bundle-games.sh add: the Arcade's text font and
+# carts. The H2 has no Arcade, and its zip none of them.
+games_want() {
+    case "$1" in
+        erosqnative) ;;
+        *)      echo .rockbox/games/font.bin .rockbox/games/spike.pbg \
+                     .rockbox/games/musicquiz.pbg \
+                     .rockbox/games/brickmania.pbg ;;
+    esac
+}
+
+# The themes bundle-theme.sh puts in each player's zip, named by files only it
+# writes: a .cfg, a .sbs and, where the theme has one, a bitmap, because a
+# half-copied theme still passes a .cfg-only check
+theme_want() {
+    case "$1" in
+        ipod4g) set -- .rockbox/themes/scrim160.cfg .rockbox/wps/scrim160.sbs \
+                       .rockbox/themes/iclassic160.cfg \
+                       .rockbox/wps/iclassic160.sbs \
+                       .rockbox/fonts/LICENSE-Galmuri.txt ;;
+        ipodcolor) set -- .rockbox/themes/scrim220.cfg \
+                       .rockbox/wps/scrim220.sbs \
+                       .rockbox/wps/scrim220/volband.bmp \
+                       .rockbox/themes/iclassic220.cfg \
+                       .rockbox/wps/iclassic220.sbs \
+                       .rockbox/wps/iclassic220/battery.bmp ;;
+        *)      set -- .rockbox/themes/scrim.cfg .rockbox/wps/scrim.sbs \
+                       .rockbox/wps/scrim/volband.bmp \
+                       .rockbox/themes/iclassic_square.cfg \
+                       .rockbox/wps/iclassic_square.sbs \
+                       .rockbox/wps/iclassic_square/battery.bmp ;;
+    esac
+    echo "$*"
+}
+
+# The theme a simulator's simdisk starts on
+sim_theme() {
+    case "$1" in
+        ipod4g) echo scrim160 ;;
+        ipodcolor) echo scrim220 ;;
+        *)      echo scrim ;;
+    esac
+}
+
+# Every target's asset of one kind, for a gh upload: assets NAME_FUNCTION
+assets() {
+    for t in $TARGETS; do printf '%s ' "$("$1" "$t")"; done
+}
 
 cd "$(dirname "$0")"
 
@@ -143,18 +220,22 @@ say() { echo; echo "==> $*"; }
 ASSUME_YES=
 DRAFT=
 DRY_RUN=
+FIRST_RELEASE=
 WITH_SIM=1
 WITH_VOICES=1
 WITH_ARCADE=1
+WITH_TOOLS=1
 
 while [ $# -gt 0 ]; do
     case "$1" in
         -y|--yes)   ASSUME_YES=1 ;;
         --draft)    DRAFT=--draft ;;
         --dry-run)  DRY_RUN=1 ;;
+        --first-release) FIRST_RELEASE=1 ;;
         --no-sim)   WITH_SIM= ;;
         --no-voices) WITH_VOICES= ;;
         --no-arcade) WITH_ARCADE= ;;
+        --no-tools) WITH_TOOLS= ;;
         --server)   [ $# -ge 2 ] || die "--server needs user@host"
                     SERVER=$2; shift ;;
         --root)     [ $# -ge 2 ] || die "--root needs a path"
@@ -169,6 +250,10 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
+
+# A draft run publishes nothing, so it leaves the Tools build and the
+# Arcade's repositories alone too
+[ -z "$DRAFT" ] || { WITH_TOOLS=; WITH_ARCADE=; }
 
 [ -n "$SERVER" ] || die "no build server. Either
          export PODBOX_BUILD_SERVER=user@host
@@ -190,6 +275,10 @@ say "Checking the tree"
 # written, and a release has none.
 sh tools/check-settings-docs.sh ||
     die "settings and their documents disagree -- see the lines above"
+
+# Fetched first, so the comparison below and the notes' start point are
+# against origin as it is now, not as of this checkout's last fetch.
+git fetch --quiet --no-tags origin || die "can't fetch origin"
 
 # A rehearsal tags nothing, and builds from git archive, so it needs nothing
 # pushed: unpushed work can be rehearsed before it goes out.
@@ -223,6 +312,8 @@ ssh -o BatchMode=yes -o ConnectTimeout=10 "$SERVER" true 2>/dev/null ||
 
 ssh -o BatchMode=yes "$SERVER" 'command -v arm-elf-eabi-gcc >/dev/null' ||
     die "no arm-elf-eabi-gcc on $SERVER"
+ssh -o BatchMode=yes "$SERVER" 'command -v mipsel-elf-gcc >/dev/null' ||
+    die "no mipsel-elf-gcc on $SERVER -- the H2 needs it (tools/rockboxdev.sh --target=i)"
 
 # build-sim.sh checks this too, but only after configure has wiped and
 # recreated the build directory -- and finding out here costs two firmware
@@ -264,21 +355,44 @@ PREV=$(printf '%s\n' "$REMOTE_TAG" | sed -n 's/^\([0-9a-f]\{7,\}\).*\^{}$/\1/p')
 [ -n "$PREV" ] ||
     PREV=$(printf '%s\n' "$REMOTE_TAG" | sed -n 's/^\([0-9a-f]\{7,\}\).*/\1/p')
 
-# A release published from some other checkout can name a commit this one has
-# never seen. Listing the whole history beats dying at the last step.
+# The notes start where the last release ended, so a release that cannot be
+# found, or names a commit HEAD does not contain, is refused: the first would
+# list the whole history and the second publishes an older build over a newer
+# one. A rehearsal only warns. --first-release lists the whole history.
 if [ -n "$PREV" ] && ! git cat-file -e "$PREV^{commit}" 2>/dev/null; then
-    echo "  the $RELEASE release names $PREV, which isn't in this checkout --"
-    echo "  listing the full history instead"
+    WHY="the $RELEASE release names $PREV, which origin does not have"
+elif [ -n "$PREV" ] && ! git merge-base --is-ancestor "$PREV" HEAD; then
+    WHY="the $RELEASE release names $PREV, which HEAD does not contain -- this
+       checkout is behind or has diverged from what was released"
+elif [ -z "$PREV" ] && [ -z "$FIRST_RELEASE" ]; then
+    WHY="origin has no $RELEASE tag (a failed swap leaves the build as the
+       draft $RELEASE-next: publish that, or pass --first-release)"
+else
+    WHY=
+fi
+if [ -n "$WHY" ]; then
+    [ -n "$DRY_RUN" ] || die "$WHY"
+    echo "  $WHY"
+    echo "  (--dry-run: listing the full history instead)"
     PREV=
 fi
 
 if [ -n "$PREV" ]; then
     HEADING="Changes since the last release"
-    CHANGES=$(git log --no-merges --pretty='- %s' "$PREV..HEAD")
+    RANGE=$PREV..HEAD
 else
     HEADING="Changes"
-    CHANGES=$(git log --no-merges --pretty='- %s')
+    RANGE=HEAD
 fi
+
+# Capped well inside GitHub's limit on a release's notes, which a whole
+# history passes many times over and which fails the create after the upload.
+MAX_CHANGES=300
+TOTAL=$(git rev-list --no-merges --count "$RANGE")
+CHANGES=$(git log --no-merges --pretty='- %s' -n "$MAX_CHANGES" "$RANGE")
+[ "$TOTAL" -le "$MAX_CHANGES" ] ||
+    CHANGES="$CHANGES
+- ...and $((TOTAL - MAX_CHANGES)) earlier commits."
 
 # Empty means HEAD is already what the release names -- a rebuild, not a
 # mistake, so say so rather than publishing an empty heading.
@@ -289,27 +403,27 @@ echo "  $(printf '%s\n' "$CHANGES" | wc -l | tr -d ' ') commits to list"
 UPGRADE_NOTES=docs/podbox/upgrade-notes.md
 NOTES=$(mktemp)
 SIM_NOTES=$(mktemp)
-THEMES_NOTES=$(mktemp)
 BOOT_NOTES=$(mktemp)
 VOICES_NOTES=$(mktemp)
-trap 'rm -f "$NOTES" "$SIM_NOTES" "$THEMES_NOTES" "$BOOT_NOTES" "$VOICES_NOTES"' EXIT
+trap 'rm -f "$NOTES" "$SIM_NOTES" "$BOOT_NOTES" "$VOICES_NOTES"' EXIT
 
 {
     printf 'Built from `%s` on `%s`.\n\n' "$(git rev-parse HEAD)" "$BRANCH"
     printf '| file | player |\n| --- | --- |\n'
-    printf '| `%s` | iPod Classic 6G/7G |\n' "$(asset_name ipod6g)"
-    printf '| `%s` | iPod Video 5G/5.5G |\n\n' "$(asset_name ipodvideo)"
-    printf 'Unzip onto the root of the player. The `.map` files resolve a\n'
+    for t in $TARGETS; do
+        printf '| `%s` | %s |\n' "$(asset_name "$t")" "$(player_name "$t")"
+    done
+    printf '\nUnzip onto the root of the player. The `.map` files resolve a\n'
     printf 'crash address from this build and are not installed.\n\n'
-    printf 'If your browser or antivirus will not download those, take\n'
-    printf '`%s` or `%s` instead: the same\n' \
-        "$(notools_asset_name ipod6g)" "$(notools_asset_name ipodvideo)"
-    printf 'firmware without the Windows desktop tools in `.rockbox/tools/`.\n\n'
-    printf '**Update your themes too.** If you use any theme from the\n'
-    printf '[%s release](https://github.com/%s/releases/tag/%s), download it\n' \
-        "$THEMES_RELEASE" "$SLUG" "$THEMES_RELEASE"
-    printf 'again with this build: the themes there are made for this firmware.\n'
-    printf 'Scrim ships inside the firmware zip and needs nothing.\n\n'
+    printf 'If your browser or antivirus will not download those, take the\n'
+    printf '`-no-tools` zip for your player instead: the same firmware without\n'
+    printf 'the Windows desktop tools in `.rockbox/tools/`.\n\n'
+    printf 'Scrim and iClassic come inside the firmware zip, made for your\n'
+    printf 'player'"'"'s screen; pick one under Settings > Appearance > Load Theme.\n\n'
+    printf '**HiFi Walker H2, AIGO Eros Q and Surfans F20:** take `rockbox-h2.zip`\n'
+    printf 'and follow the [H2 guide](https://github.com/%s/blob/master/docs/podbox/h2-guide.md).\n' "$SLUG"
+    printf 'PodBox has had limited testing on these players, so treat it as a\n'
+    printf 'beta. It is not for the AIGO Eros K or the AGPTek H3.\n\n'
     # What an owner should know before updating, written by hand and emptied
     # once it has gone out
     if grep -q '[^[:space:]]' "$UPGRADE_NOTES" 2>/dev/null; then
@@ -325,9 +439,10 @@ trap 'rm -f "$NOTES" "$SIM_NOTES" "$THEMES_NOTES" "$BOOT_NOTES" "$VOICES_NOTES"'
     printf 'The same build, running on Windows. From `%s` on `%s`.\n\n' \
         "$(git rev-parse HEAD)" "$BRANCH"
     printf '| file | player it simulates |\n| --- | --- |\n'
-    printf '| `%s` | iPod Classic 6G/7G |\n' "$(sim_asset_name ipod6g)"
-    printf '| `%s` | iPod Video 5G/5.5G |\n\n' "$(sim_asset_name ipodvideo)"
-    printf 'Unzip anywhere and run `rockboxui.exe`, keeping `simdisk\\` beside\n'
+    for t in $TARGETS; do
+        printf '| `%s` | %s |\n' "$(sim_asset_name "$t")" "$(player_name "$t")"
+    done
+    printf '\nUnzip anywhere and run `rockboxui.exe`, keeping `simdisk\\` beside\n'
     printf 'it: that directory is the player'"'"'s storage, and `simdisk\\.rockbox`\n'
     printf 'is this build. Drop music into `simdisk\\` and the database will\n'
     printf 'find it. SDL is linked statically, so there are no DLLs to install.\n\n'
@@ -336,27 +451,6 @@ trap 'rm -f "$NOTES" "$SIM_NOTES" "$THEMES_NOTES" "$BOOT_NOTES" "$VOICES_NOTES"'
     printf '### %s\n\n' "$HEADING"
     printf '%s\n' "$CHANGES"
 } > "$SIM_NOTES"
-
-# The themes are files in the tree rather than something built, so these notes
-# carry no commit list: nothing here changes with most commits, and a changelog
-# of firmware work would only mislead somebody after a theme.
-{
-    printf 'Extra themes for PodBox, each modified to support dynamic colours\n'
-    printf 'and art in lists. Scrim is not here: it ships with the firmware.\n\n'
-    printf '| file | theme |\n| --- | --- |\n'
-    printf '| `%s` | every theme below, in one download |\n' "$ALL_THEMES_ASSET"
-    for theme in $EXTRA_THEMES; do
-        printf '| `%s` | [%s](https://github.com/%s/blob/%s/themes/%s/README.md) |\n' \
-            "$(theme_asset_name "$theme")" "$theme" "$SLUG" "$BRANCH" "$theme"
-    done
-    printf '\nUnzip onto the root of the player, so the `.rockbox` folder lands\n'
-    printf 'on top of the one already there, then pick it under\n'
-    printf 'Settings > Load Theme.\n\n'
-    printf 'Each zip carries the fonts its theme needs, so they can be\n'
-    printf 'installed in any order and on their own.\n\n'
-    printf 'Bony, Jive and Obsede 2 are at\n'
-    printf 'https://github.com/anthonyfletcher/podbox-themes.\n'
-} > "$THEMES_NOTES"
 
 # The voices are made for this build, so the notes say which commit; no
 # commit list, since a voice changes only with the menus' words.
@@ -367,9 +461,10 @@ trap 'rm -f "$NOTES" "$SIM_NOTES" "$THEMES_NOTES" "$BOOT_NOTES" "$VOICES_NOTES"'
     printf 'Deutsch, Français, Español, Italiano, Nederlands, Português\n'
     printf '(Brasil), Polski, Svenska, 日本語 and 简体中文.\n\n'
     printf '| file | player |\n| --- | --- |\n'
-    printf '| `%s` | iPod Classic 6G/7G |\n' "$(voices_asset_name ipod6g)"
-    printf '| `%s` | iPod Video 5G/5.5G |\n\n' "$(voices_asset_name ipodvideo)"
-    printf 'Unzip onto the root of the player, so the `.rockbox` folder lands\n'
+    for t in $TARGETS; do
+        printf '| `%s` | %s |\n' "$(voices_asset_name "$t")" "$(player_name "$t")"
+    done
+    printf '\nUnzip onto the root of the player, so the `.rockbox` folder lands\n'
     printf 'on top of the one already there. The voice for the language chosen\n'
     printf 'in Settings > System > Language & Text > Language is the one used.\n\n'
     printf 'They are optional: without them the built-in voice speaks the\n'
@@ -388,18 +483,21 @@ trap 'rm -f "$NOTES" "$SIM_NOTES" "$THEMES_NOTES" "$BOOT_NOTES" "$VOICES_NOTES"'
     printf 'Unzip `%s` anywhere and follow its `README.txt`:\n' "$BOOT_ASSET"
     printf 'run `install-5g.cmd` for an iPod Video 5G/5.5G, or\n'
     printf '`install-6g.cmd` for an iPod Classic 6G/7G. It is installed once;\n'
-    printf 'updating PodBox does not replace it.\n'
+    printf 'updating PodBox does not replace it.\n\n'
+    printf 'The iPod 4G and the iPod photo start PodBox with Rockbox'"'"'s own\n'
+    printf 'bootloader, which Rockbox Utility installs; this one is not for them.\n'
+    printf 'Nor is it for the HiFi Walker H2, AIGO Eros Q or Surfans F20, which\n'
+    printf 'use Rockbox'"'"'s bootloader as their guide describes.\n'
 } > "$BOOT_NOTES"
 
 # ------------------------------------------------------------------- plan ---
 
 cat <<PLAN
 
-  releases   $THEMES_RELEASE,${WITH_SIM:+ $SIM_RELEASE,}${WITH_VOICES:+ $VOICES_RELEASE,} $BOOT_RELEASE, then $RELEASE${DRAFT:+  (draft)}
+  releases   ${WITH_SIM:+$SIM_RELEASE, }${WITH_VOICES:+$VOICES_RELEASE, }$BOOT_RELEASE, then $RELEASE${DRAFT:+  (as -next drafts only)}${WITH_TOOLS:+, then Tools on GitHub Actions}
   commit     $COMMIT on $BRANCH
   repo       $SLUG
   targets    $TARGETS${WITH_SIM:+  (firmware and Windows simulator)}
-  themes     $EXTRA_THEMES
   build in   $SERVER:$REMOTE_ROOT/$RELEASE
 
 release notes
@@ -414,11 +512,6 @@ if [ -n "$WITH_SIM" ]; then
     cat "$SIM_NOTES"
     echo
 fi
-
-echo "themes release notes"
-echo "--------------------"
-cat "$THEMES_NOTES"
-echo
 
 if [ -n "$WITH_VOICES" ]; then
     echo "voices release notes"
@@ -436,7 +529,7 @@ if [ -n "$DRY_RUN" ]; then
     echo "(--dry-run: will build and verify, then stop before publishing)"
 elif [ -z "$ASSUME_YES" ]; then
     printf 'Build this and replace the %s releases? [y/N] ' \
-        "$THEMES_RELEASE,${WITH_SIM:+ $SIM_RELEASE,}${WITH_VOICES:+ $VOICES_RELEASE,} $BOOT_RELEASE, $RELEASE"
+        "${WITH_SIM:+$SIM_RELEASE, }${WITH_VOICES:+$VOICES_RELEASE, }$BOOT_RELEASE, $RELEASE"
     read -r reply
     case "$reply" in
         y|Y|yes|YES) ;;
@@ -470,10 +563,9 @@ for target in $SIM_TARGETS; do
     ssh "$SERVER" "cd '$REMOTE_DIR' && PATH=\$HOME/bin:\$PATH ./build-sim.sh $target win"
 done
 
-# The desktop tool links against the Windows simulator, which is built after
-# the firmware -- so bundle-tools.sh inside build-hw.sh had no simulator to
-# build it from and shipped nothing. Added here instead, into zips that
-# already exist, which is what every bundle script does anyway.
+# The desktop tools link against the Windows simulator, which is built after
+# the firmware, so they are added here, into zips that already exist, as every
+# bundle script does.
 #
 # Under --no-sim there is no simulator and so no tool, and the check below
 # stops asking for one rather than failing a release that was never going to
@@ -504,33 +596,41 @@ ssh "$SERVER" "cd '$REMOTE_DIR' && ./build-bootloader.sh"
 # A themeless zip installs happily and leaves the player looking broken, so each
 # entry below is a file only a bundle script writes -- one that silently did
 # nothing is caught. settings-help.txt matters most: without it every Explain
-# menu entry shows nothing and nothing else looks wrong. Scrim is named by its
-# .cfg, its .sbs and a bitmap, because a half-copied theme still passes a
-# .cfg-only check. A font licence is named too: those texts are how the OFL
-# notice reaches the player, and bundle-theme.sh only picks them up because it
-# copies the whole theme directory.
+# menu entry shows nothing and nothing else looks wrong. The themes are named
+# by theme_want(), and each zip is checked for the other screen's themes too,
+# which would install fine and be wrong. A font licence is named as well:
+# those texts are how the OFL notice reaches the player, and bundle-theme.sh
+# only picks them up because it copies the whole theme directory.
 
 say "Checking the zips"
 for target in $TARGETS; do
     zip=$REMOTE_DIR/build-hw-$target/rockbox.zip
+    case "$target" in
+        ipod4g) wrong='\.rockbox/themes/(scrim|iclassic_square|scrim220|iclassic220)\.cfg' ;;
+        ipodcolor) wrong='\.rockbox/themes/(scrim|iclassic_square|scrim160|iclassic160)\.cfg' ;;
+        *)      wrong='\.rockbox/themes/(scrim160|iclassic160|scrim220|iclassic220)\.cfg' ;;
+    esac
+    # The H2's Bluetooth file comes from the owner's flash, by this tool
+    btfile=
+    [ "$target" != erosqnative ] || [ -z "$TOOL_WANT" ] ||
+        btfile=.rockbox/tools/h2_btfile.exe
     ssh "$SERVER" "
         set -e
         [ -f '$zip' ] || { echo 'missing: $zip' >&2; exit 1; }
         [ -s '$REMOTE_DIR/build-hw-$target/rockbox.map' ] ||
             { echo 'missing: $target rockbox.map' >&2; exit 1; }
-        for want in .rockbox/themes/scrim.cfg \
-                    .rockbox/wps/scrim.sbs .rockbox/wps/scrim/volband.bmp \
+        if unzip -Z1 '$zip' | grep -qE '$wrong'; then
+            echo '$target zip carries a theme made for another screen' >&2; exit 1
+        fi
+        for want in $(theme_want "$target") \
                     .rockbox/docs/settings-help.txt \
                     .rockbox/trim.config \
                     .rockbox/speech/cmudict.bin \
-                    .rockbox/games/font.bin \
-                    .rockbox/games/spike.pbg \
-                    .rockbox/games/musicquiz.pbg \
-                    .rockbox/games/brickmania.pbg \
+                    $(games_want "$target") \
                     .rockbox/langs/english.vstrings \
                     .rockbox/fonts/LICENSE-Noto.txt \
-                    $TOOL_WANT \
-                    .rockbox/rockbox.ipod; do
+                    $TOOL_WANT $btfile \
+                    $(firmware_file "$target"); do
             unzip -l '$zip' | grep -q \"\$want\" ||
                 { echo \"$target zip is missing \$want\" >&2; exit 1; }
         done
@@ -562,68 +662,11 @@ for target in $TARGETS; do
         if unzip -Z1 '$asset' | grep -qiE '\.(exe|dll)\$|^\.rockbox/tools/'; then
             echo '$asset still carries the desktop tools' >&2; exit 1
         fi
-        unzip -l '$asset' | grep -q .rockbox/rockbox.ipod ||
-            { echo '$asset is missing .rockbox/rockbox.ipod' >&2; exit 1; }
+        unzip -l '$asset' | grep -q $(firmware_file "$target") ||
+            { echo '$asset is missing $(firmware_file "$target")' >&2; exit 1; }
         printf '  %-10s ok  (%s)\n' '$target' \"\$(du -h '$asset' | cut -f1)\"
     "
 done
-
-# Packed from the extracted archive, like everything else here -- not zipped
-# from the dev tree, whose checkout is CRLF and would ship skins the player
-# reads with a stray carriage return on every line.
-#
-# Each theme's README goes in as .rockbox/docs, because the fonts it names
-# are licensed under the OFL and the notice has to travel with them. They no
-# longer travel in the firmware zip: that one carries Scrim's fonts only.
-say "Packing the themes"
-for theme in $EXTRA_THEMES; do
-    asset=$(theme_asset_name "$theme")
-    ssh "$SERVER" "
-        set -e
-        cd '$REMOTE_DIR'
-        [ -d 'themes/$theme/.rockbox' ] ||
-            { echo 'themes/$theme/.rockbox is missing' >&2; exit 1; }
-        out=\$(pwd)/'$asset'
-        stage=\$(mktemp -d)
-        trap 'rm -rf \"\$stage\"' EXIT
-        cp -R 'themes/$theme/.rockbox' \"\$stage/\"
-        mkdir -p \"\$stage/.rockbox/docs\"
-        cp 'themes/$theme/README.md' \"\$stage/.rockbox/docs/$theme.md\"
-        rm -f \"\$out\"
-        (cd \"\$stage\" && zip -qr \"\$out\" .rockbox)
-        for want in .rockbox/themes/$theme.cfg .rockbox/wps/$theme.sbs \
-                    .rockbox/wps/$theme.wps .rockbox/docs/$theme.md; do
-            unzip -l \"\$out\" | grep -q \"\$want\" ||
-                { echo \"$theme zip is missing \$want\" >&2; exit 1; }
-        done
-        unzip -l \"\$out\" | grep -q '\.rockbox/fonts/.*\.fnt' ||
-            { echo '$theme zip carries no fonts' >&2; exit 1; }
-        unzip -l \"\$out\" | grep -q '\.rockbox/fonts/LICENSE-' ||
-            { echo '$theme zip carries fonts with no licence' >&2; exit 1; }
-        printf '  %-14s ok  (%s)\n' '$theme' \"\$(du -h \"\$out\" | cut -f1)\"
-    "
-done
-
-# Unpacked from the single zips just made rather than staged again, so it
-# cannot differ from them. Fonts several themes share are the same file, and
-# land once.
-ssh "$SERVER" "
-    set -e
-    cd '$REMOTE_DIR'
-    out=\$(pwd)/'$ALL_THEMES_ASSET'
-    stage=\$(mktemp -d)
-    trap 'rm -rf \"\$stage\"' EXIT
-    for zip in $(for t in $EXTRA_THEMES; do printf '%s ' "$(theme_asset_name "$t")"; done); do
-        unzip -qo \"\$zip\" -d \"\$stage\"
-    done
-    rm -f \"\$out\"
-    (cd \"\$stage\" && zip -qr \"\$out\" .rockbox)
-    for theme in $EXTRA_THEMES; do
-        unzip -l \"\$out\" | grep -q \".rockbox/themes/\$theme.cfg\" ||
-            { echo \"$ALL_THEMES_ASSET is missing \$theme\" >&2; exit 1; }
-    done
-    printf '  %-14s ok  (%s)\n' 'all themes' \"\$(du -h \"\$out\" | cut -f1)\"
-"
 
 # The simulator ships as one file holding both halves: the exe, and the
 # simdisk/ beside it that build-sim.sh has already unpacked this build into.
@@ -636,7 +679,7 @@ for target in $SIM_TARGETS; do
         set -e
         cd '$REMOTE_DIR/build-sim-$target-win32'
         [ -f rockboxui.exe ] || { echo 'missing: $target rockboxui.exe' >&2; exit 1; }
-        [ -f simdisk/.rockbox/themes/scrim.cfg ] ||
+        [ -f simdisk/.rockbox/themes/$(sim_theme "$target").cfg ] ||
             { echo '$target simulator has no theme in simdisk' >&2; exit 1; }
         rm -f '../$asset'
         zip -qr '../$asset' rockboxui.exe simdisk
@@ -646,11 +689,9 @@ done
 
 say "Fetching copies to dist/"
 mkdir -p dist
-scp "$SERVER:$REMOTE_DIR/build-hw-ipod6g/rockbox.zip" \
-    "dist/$(asset_name ipod6g)"
-scp "$SERVER:$REMOTE_DIR/build-hw-ipodvideo/rockbox.zip" \
-    "dist/$(asset_name ipodvideo)"
 for target in $TARGETS; do
+    scp "$SERVER:$REMOTE_DIR/build-hw-$target/rockbox.zip" \
+        "dist/$(asset_name "$target")"
     scp "$SERVER:$REMOTE_DIR/build-hw-$target/rockbox.map" \
         "dist/$(map_name "$target")"
     asset=$(notools_asset_name "$target")
@@ -660,11 +701,6 @@ for target in $SIM_TARGETS; do
     asset=$(sim_asset_name "$target")
     scp "$SERVER:$REMOTE_DIR/$asset" "dist/$asset"
 done
-for theme in $EXTRA_THEMES; do
-    asset=$(theme_asset_name "$theme")
-    scp "$SERVER:$REMOTE_DIR/$asset" "dist/$asset"
-done
-scp "$SERVER:$REMOTE_DIR/$ALL_THEMES_ASSET" "dist/$ALL_THEMES_ASSET"
 scp "$SERVER:$REMOTE_DIR/$BOOT_ASSET" "dist/$BOOT_ASSET"
 
 if [ -n "$DRY_RUN" ]; then
@@ -680,16 +716,22 @@ fi
 # ---------------------------------------------------------------- publish ---
 # Everything below this line is visible outside, and is deliberately last.
 #
-# The order is themes, then simulator, then bootloader, then firmware. Only
-# the firmware is marked Latest, the release the repository's front page
-# offers; the others pass --latest=false, because GitHub otherwise moves the
-# badge to each release as it is created. A visitor must land on the build,
-# not on a theme, the simulator or the bootloader.
+# Each release is first uploaded as a draft named <release>-next while the old
+# one still stands, all four before any is replaced. A draft has no tag until
+# it is published, so a failed upload leaves every release and tag as it was
+# -- and the `latest` tag keeps the next run's notes to what is new. Then each
+# swap deletes the old release and its tag, and renames and publishes the
+# draft. A failure inside a swap leaves that build as its draft; publish it by
+# hand with
+#   gh release edit <release>-next --repo <slug> --tag <release> --draft=false
+# adding --latest for `latest` and --latest=false for the others. --draft
+# stops after the uploads.
 #
-# A failure in the last step leaves fresh Themes, Simulator and Bootloader
-# releases beside a stale `latest`. Everything is built and verified before
-# any of this runs, so what remains is a network or gh failure; re-running
-# the script republishes all four.
+# The swaps go simulator, voices, bootloader, then firmware. Only the
+# firmware is marked Latest, the release the repository's front page offers;
+# the others pass --latest=false, because GitHub otherwise moves the badge to
+# each release as it is published. A visitor must land on the build, not on
+# the simulator or the bootloader.
 
 SHA=$(git rev-parse HEAD)
 
@@ -699,151 +741,103 @@ SHA=$(git rev-parse HEAD)
 # wrong repo. (CLAUDE.md's "no --repo" note describes running gh on the local
 # machine, where origin *is* the fork. It does not apply on the server.)
 #
-# Each release deletes its old self and its tag before the new one takes the
-# tag. `gh release create` reuses an existing tag rather than moving it, so a
-# leftover tag would publish these zips against an older commit. The second
+# A swap deletes the old release and its tag before the draft takes the tag.
+# Publishing a draft under an existing tag reuses it rather than moving it, so
+# a leftover tag would publish these zips against an older commit. The second
 # delete covers a tag left behind by a run that died between the two; it goes
-# through gh rather than
-# `git push --delete` because this script may itself be running on the server,
-# where the fork is an https remote with no credentials -- a push there fails
-# silently and leaves the stale tag for `gh release create` to reuse.
+# through gh rather than `git push --delete` because this script may itself be
+# running on the server, where the fork is an https remote with no
+# credentials -- a push there fails silently and leaves the stale tag to be
+# reused.
 #
 # --target names the commit each new tag is created at, on GitHub. Nothing tags
 # locally: a rolling tag left in the dev checkout only goes stale.
 
-say "Replacing the $THEMES_RELEASE release"
-ssh "$SERVER" "gh release delete '$THEMES_RELEASE' --repo '$SLUG' --yes \
-    --cleanup-tag || true"
-ssh "$SERVER" "gh api --method DELETE --silent \
-    'repos/$SLUG/git/refs/tags/$THEMES_RELEASE' 2>/dev/null || true"
-
-scp -q "$THEMES_NOTES" "$SERVER:$REMOTE_DIR/themes-notes.md"
-# The zips were named in the packing step, so there is nothing to rename here
-# -- unlike the firmware, whose two builds both make rockbox.zip.
-ssh "$SERVER" "cd '$REMOTE_DIR' && \
-    gh release create '$THEMES_RELEASE' \
-    --repo '$SLUG' \
-    --target '$SHA' \
-    --title 'Extra themes' \
-    --notes-file themes-notes.md \
-    --latest=false \
-    $DRAFT \
-    $ALL_THEMES_ASSET \
-    $(for t in $EXTRA_THEMES; do printf '%s ' "$(theme_asset_name "$t")"; done)"
-
-say "Published $COMMIT as $THEMES_RELEASE"
-echo "  https://github.com/$SLUG/releases/tag/$THEMES_RELEASE"
-
-if [ -n "$SIM_TARGETS" ]; then
-    say "Replacing the $SIM_RELEASE release"
-    ssh "$SERVER" "gh release delete '$SIM_RELEASE' --repo '$SLUG' --yes \
-        --cleanup-tag || true"
-    ssh "$SERVER" "gh api --method DELETE --silent \
-        'repos/$SLUG/git/refs/tags/$SIM_RELEASE' 2>/dev/null || true"
-
-    scp -q "$SIM_NOTES" "$SERVER:$REMOTE_DIR/simulator-notes.md"
+# stage_release NAME TITLE NOTES ASSET...: NAME-next, as a draft, from files
+# already in $REMOTE_DIR
+stage_release() {
+    name=$1 title=$2 notes=$3
+    shift 3
+    say "Uploading $name as the draft $name-next"
+    ssh "$SERVER" "gh release delete '$name-next' --repo '$SLUG' --yes || true"
+    scp -q "$notes" "$SERVER:$REMOTE_DIR/$name-notes.md"
     ssh "$SERVER" "cd '$REMOTE_DIR' && \
-        gh release create '$SIM_RELEASE' \
+        gh release create '$name-next' \
         --repo '$SLUG' \
         --target '$SHA' \
-        --title 'Windows simulator' \
-        --notes-file simulator-notes.md \
-        --latest=false \
-        $DRAFT \
-        $(sim_asset_name ipod6g) $(sim_asset_name ipodvideo)"
+        --title '$title' \
+        --notes-file '$name-notes.md' \
+        --draft \
+        $*"
+}
 
-    say "Published $COMMIT as $SIM_RELEASE"
-    echo "  https://github.com/$SLUG/releases/tag/$SIM_RELEASE"
-fi
-
-if [ -n "$VOICE_TARGETS" ]; then
-    say "Replacing the $VOICES_RELEASE release"
-    ssh "$SERVER" "gh release delete '$VOICES_RELEASE' --repo '$SLUG' --yes \
+# swap_release NAME LATEST: NAME replaced by its draft; LATEST is --latest or
+# --latest=false
+swap_release() {
+    name=$1 latest=$2
+    say "Replacing the $name release"
+    ssh "$SERVER" "gh release delete '$name' --repo '$SLUG' --yes \
         --cleanup-tag || true"
     ssh "$SERVER" "gh api --method DELETE --silent \
-        'repos/$SLUG/git/refs/tags/$VOICES_RELEASE' 2>/dev/null || true"
+        'repos/$SLUG/git/refs/tags/$name' 2>/dev/null || true"
+    ssh "$SERVER" "gh release edit '$name-next' --repo '$SLUG' \
+        --tag '$name' --draft=false $latest"
+    say "Published $COMMIT as $name"
+    echo "  https://github.com/$SLUG/releases/tag/$name"
+}
 
-    scp -q "$VOICES_NOTES" "$SERVER:$REMOTE_DIR/voices-notes.md"
-    ssh "$SERVER" "cd '$REMOTE_DIR' && \
-        gh release create '$VOICES_RELEASE' \
-        --repo '$SLUG' \
-        --target '$SHA' \
-        --title 'Voices' \
-        --notes-file voices-notes.md \
-        --latest=false \
-        $DRAFT \
-        $(voices_asset_name ipod6g) $(voices_asset_name ipodvideo)"
+[ -z "$SIM_TARGETS" ] ||
+    stage_release "$SIM_RELEASE" 'Windows simulator' "$SIM_NOTES" \
+        "$(assets sim_asset_name)"
 
-    say "Published $COMMIT as $VOICES_RELEASE"
-    echo "  https://github.com/$SLUG/releases/tag/$VOICES_RELEASE"
-fi
+[ -z "$VOICE_TARGETS" ] ||
+    stage_release "$VOICES_RELEASE" 'Voices' "$VOICES_NOTES" \
+        "$(assets voices_asset_name)"
 
-say "Replacing the $BOOT_RELEASE release"
-ssh "$SERVER" "gh release delete '$BOOT_RELEASE' --repo '$SLUG' --yes \
-    --cleanup-tag || true"
-ssh "$SERVER" "gh api --method DELETE --silent \
-    'repos/$SLUG/git/refs/tags/$BOOT_RELEASE' 2>/dev/null || true"
+stage_release "$BOOT_RELEASE" 'Bootloader installer' "$BOOT_NOTES" \
+    "$BOOT_ASSET"
 
-scp -q "$BOOT_NOTES" "$SERVER:$REMOTE_DIR/bootloader-notes.md"
-ssh "$SERVER" "cd '$REMOTE_DIR' && \
-    gh release create '$BOOT_RELEASE' \
-    --repo '$SLUG' \
-    --target '$SHA' \
-    --title 'Bootloader installer' \
-    --notes-file bootloader-notes.md \
-    --latest=false \
-    $DRAFT \
-    $BOOT_ASSET"
-
-say "Published $COMMIT as $BOOT_RELEASE"
-echo "  https://github.com/$SLUG/releases/tag/$BOOT_RELEASE"
-
-# The firmware is uploaded as a draft under $STAGING_TAG while the old release
-# still stands, so a failed upload leaves the old `latest` and its tag -- and
-# the tag keeps the next run's notes to what is new. A draft has no tag until
-# it is published, so the swap deletes the old release and tag, then renames
-# and publishes the draft. A failure inside the swap leaves the build as the
-# draft; publish it by hand with
-#   gh release edit latest-next --repo <slug> --tag latest --draft=false --latest
-STAGING_TAG=$RELEASE-next
-PUBLISH='--draft=false --latest'
-[ -z "$DRAFT" ] || PUBLISH=
-
-say "Uploading the $RELEASE release as a draft"
-ssh "$SERVER" "gh release delete '$STAGING_TAG' --repo '$SLUG' --yes || true"
-
-scp -q "$NOTES" "$SERVER:$REMOTE_DIR/release-notes.md"
-# Both targets produce a file called rockbox.zip, so they must be renamed
+# Every target produces a file called rockbox.zip, so they must be renamed
 # BEFORE upload. gh's `file#text` syntax does not do this -- it sets a display
 # label and leaves the asset name as the filename, so uploading that way sends
-# two assets both named rockbox.zip and the second one collides.
-ssh "$SERVER" "cd '$REMOTE_DIR' && \
-    cp build-hw-ipod6g/rockbox.zip $(asset_name ipod6g) && \
-    cp build-hw-ipodvideo/rockbox.zip $(asset_name ipodvideo) && \
-    cp build-hw-ipod6g/rockbox.map $(map_name ipod6g) && \
-    cp build-hw-ipodvideo/rockbox.map $(map_name ipodvideo) && \
-    gh release create '$STAGING_TAG' \
-    --repo '$SLUG' \
-    --target '$SHA' \
-    --title 'Latest build' \
-    --notes-file release-notes.md \
-    --draft \
-    $(asset_name ipod6g) $(asset_name ipodvideo) \
-    $(notools_asset_name ipod6g) $(notools_asset_name ipodvideo) \
-    $(map_name ipod6g) $(map_name ipodvideo)"
+# assets all named rockbox.zip and the second one collides.
+for target in $TARGETS; do
+    ssh "$SERVER" "cd '$REMOTE_DIR' && \
+        cp build-hw-$target/rockbox.zip $(asset_name "$target") && \
+        cp build-hw-$target/rockbox.map $(map_name "$target")"
+done
+stage_release "$RELEASE" 'Latest build' "$NOTES" \
+    "$(assets asset_name)" "$(assets notools_asset_name)" \
+    "$(assets map_name)"
 
-say "Replacing the $RELEASE release"
-ssh "$SERVER" "gh release delete '$RELEASE' --repo '$SLUG' --yes --cleanup-tag \
-    || true"
-ssh "$SERVER" "gh api --method DELETE --silent \
-    'repos/$SLUG/git/refs/tags/$RELEASE' 2>/dev/null || true"
-ssh "$SERVER" "gh release edit '$STAGING_TAG' --repo '$SLUG' \
-    --tag '$RELEASE' $PUBLISH"
+if [ -n "$DRAFT" ]; then
+    say "Uploaded $COMMIT as drafts; nothing published"
+    echo "  each is <release>-next; publish one with"
+    echo "  gh release edit <release>-next --repo $SLUG --tag <release> --draft=false"
+    echo "  local copies in dist/"
+    exit 0
+fi
 
-say "Published $COMMIT as $RELEASE"
-echo "  https://github.com/$SLUG/releases/tag/$RELEASE"
+[ -z "$SIM_TARGETS" ] || swap_release "$SIM_RELEASE" --latest=false
+[ -z "$VOICE_TARGETS" ] || swap_release "$VOICES_RELEASE" --latest=false
+swap_release "$BOOT_RELEASE" --latest=false
+swap_release "$RELEASE" --latest
 
 echo "  local copies in dist/"
+
+# The fetch tools are Python built by PyInstaller, which makes executables
+# only for the system it runs on, so a workflow builds them on Windows and
+# macOS runners and replaces the Tools release itself. Started on the tag
+# just published, so the tools are built from the same commit. Not waited
+# for: it takes several minutes, and a failure there leaves the firmware
+# release as it is.
+if [ -n "$WITH_TOOLS" ]; then
+    if ssh "$SERVER" "gh workflow run fetch-tools.yml --repo '$SLUG' --ref '$RELEASE' -f publish=true"; then
+        echo "  Tools: building on GitHub Actions -- https://github.com/$SLUG/actions/workflows/fetch-tools.yml"
+    else
+        echo "  Tools: could not start the workflow; run it from the Actions tab" >&2
+    fi
+fi
 
 # The Arcade's side, from the same commit: published after the firmware,
 # so @latest never builds for a firmware not yet out

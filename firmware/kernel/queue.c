@@ -191,6 +191,46 @@ static inline void queue_wake_waiter(struct event_queue *q)
         queue_wake_waiter_inner(thread);
 }
 
+/* Room for one more in q, full, with its lock held and IRQs off: its oldest
+ * event that no thread waits on a reply for is dropped, and the others keep
+ * their order. Only if every event waits for a reply does the oldest go,
+ * its sender given the default reply. */
+static void NO_INLINE queue_make_room(struct event_queue *q)
+{
+    unsigned int rd = q->read;
+
+#ifdef HAVE_EXTENDED_MESSAGING_AND_NAME
+    struct queue_sender_list *send = q->send;
+
+    if(send)
+    {
+        unsigned int i = rd, wr = q->write;
+
+        while(i != wr && send->senders[i & QUEUE_LENGTH_MASK])
+            i++;
+
+        if(i == wr)
+            i = rd;
+
+        queue_release_sender(&send->senders[i & QUEUE_LENGTH_MASK], 0);
+
+        /* Slide the older ones forward into the gap, senders with them */
+        for(; i != rd; i--)
+        {
+            unsigned int dst = i & QUEUE_LENGTH_MASK;
+            unsigned int src = (i - 1) & QUEUE_LENGTH_MASK;
+
+            q->events[dst] = q->events[src];
+            send->senders[dst] = send->senders[src];
+        }
+
+        send->senders[rd & QUEUE_LENGTH_MASK] = NULL;
+    }
+#endif /* HAVE_EXTENDED_MESSAGING_AND_NAME */
+
+    q->read = rd + 1;
+}
+
 /* Queue must not be available for use during this call */
 void queue_init(struct event_queue *q, bool register_queue)
 {
@@ -225,8 +265,10 @@ void queue_init(struct event_queue *q, bool register_queue)
         {
             /* Add it to the all_queues array */
             *p = q;
-            corelock_unlock(&all_queues.cl);
         }
+        /* or it was there already, and stays: the lock let go either way,
+           else the next queue_init(), queue_delete() or broadcast spins */
+        corelock_unlock(&all_queues.cl);
     }
 
     restore_irq(oldlevel);
@@ -414,15 +456,18 @@ void queue_post(struct event_queue *q, long id, intptr_t data)
     oldlevel = disable_irq_save();
     corelock_lock(&q->cl);
 
-    wr = q->write++ & QUEUE_LENGTH_MASK;
+    if(UNLIKELY(q->write - q->read >= QUEUE_LENGTH))
+    {
+        KERNEL_ASSERT(false, "queue_post ovf q=%p", q);
+        queue_make_room(q);
+    }
 
-    KERNEL_ASSERT((q->write - q->read) <= QUEUE_LENGTH,
-                  "queue_post ovf q=%p", q);
+    wr = q->write++ & QUEUE_LENGTH_MASK;
 
     q->events[wr].id   = id;
     q->events[wr].data = data;
 
-    /* overflow protect - unblock any thread waiting at this index */
+    /* The slot is free: a sender left there (none should be) is released */
     queue_do_unblock_sender(q->send, wr);
 
     /* Wakeup a waiting thread if any */
@@ -430,6 +475,76 @@ void queue_post(struct event_queue *q, long id, intptr_t data)
 
     corelock_unlock(&q->cl);
     restore_irq(oldlevel);
+}
+
+/* As queue_post(), from an interrupt too, but only if every event q holds has
+   the id 'behind' and there is room: then the new one goes at the tail, behind
+   them, and true is returned. Otherwise nothing is posted. Looked at and
+   posted under the queue's lock, so nothing is read or posted in between. */
+bool queue_post_behind(struct event_queue *q, long behind, long id,
+                       intptr_t data)
+{
+    int oldlevel = disable_irq_save();
+    corelock_lock(&q->cl);
+
+    unsigned int rd = q->read, wr = q->write;
+    bool post = wr - rd < QUEUE_LENGTH;
+
+    for(; post && rd != wr; rd++)
+        post = q->events[rd & QUEUE_LENGTH_MASK].id == behind;
+
+    if(post)
+    {
+        wr = q->write++ & QUEUE_LENGTH_MASK;
+
+        q->events[wr].id   = id;
+        q->events[wr].data = data;
+
+        queue_do_unblock_sender(q->send, wr);
+        queue_wake_waiter(q);
+    }
+
+    corelock_unlock(&q->cl);
+    restore_irq(oldlevel);
+
+    return post;
+}
+
+/* As queue_post(), from an interrupt too, unless the newest unread event in q
+   has the same id: then nothing is posted and false is returned. For an event
+   its reader handles the same way whatever its data, so one just behind
+   another adds nothing. Looked at and posted under the queue's lock; full, it
+   drops the oldest as queue_post() does. */
+bool queue_post_unless_last(struct event_queue *q, long id, intptr_t data)
+{
+    int oldlevel = disable_irq_save();
+    corelock_lock(&q->cl);
+
+    unsigned int wr = q->write;
+    bool post = wr == q->read
+                || q->events[(wr - 1) & QUEUE_LENGTH_MASK].id != id;
+
+    if(post)
+    {
+        if(UNLIKELY(wr - q->read >= QUEUE_LENGTH))
+        {
+            KERNEL_ASSERT(false, "queue_post_unless_last ovf q=%p", q);
+            queue_make_room(q);
+        }
+
+        wr = q->write++ & QUEUE_LENGTH_MASK;
+
+        q->events[wr].id   = id;
+        q->events[wr].data = data;
+
+        queue_do_unblock_sender(q->send, wr);
+        queue_wake_waiter(q);
+    }
+
+    corelock_unlock(&q->cl);
+    restore_irq(oldlevel);
+
+    return post;
 }
 
 #ifdef HAVE_EXTENDED_MESSAGING_AND_NAME
@@ -446,10 +561,13 @@ intptr_t queue_send(struct event_queue *q, long id, intptr_t data)
 
     corelock_lock(&q->cl);
 
-    wr = q->write++ & QUEUE_LENGTH_MASK;
+    if(UNLIKELY(q->write - q->read >= QUEUE_LENGTH))
+    {
+        KERNEL_ASSERT(false, "queue_send ovf q=%p", q);
+        queue_make_room(q);
+    }
 
-    KERNEL_ASSERT((q->write - q->read) <= QUEUE_LENGTH,
-                  "queue_send ovf q=%p", q);
+    wr = q->write++ & QUEUE_LENGTH_MASK;
 
     q->events[wr].id   = id;
     q->events[wr].data = data;
@@ -460,7 +578,8 @@ intptr_t queue_send(struct event_queue *q, long id, intptr_t data)
         struct thread_entry **spp = &send->senders[wr];
         struct thread_entry *current = __running_self_entry();
 
-        /* overflow protect - unblock any thread waiting at this index */
+        /* The slot is free: a sender left there (none should be) is
+           released */
         queue_release_sender(spp, 0);
 
         /* Wakeup a waiting thread if any */
@@ -615,6 +734,12 @@ bool queue_peek_ex(struct event_queue *q, struct queue_event *ev,
                 if(q->send)
                     q->send->senders[dst] = q->send->senders[src];
             }
+
+            /* Slot r is outside the queue now. Its sender, if any, moved
+               with its event or was taken above: a copy left there would be
+               released by the next event written to the slot. */
+            if(q->send)
+                q->send->senders[r & QUEUE_LENGTH_MASK] = NULL;
         }
 
         break;

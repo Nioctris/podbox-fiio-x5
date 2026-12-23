@@ -27,10 +27,19 @@
  *
  * Parts, in order:
  *   - packet buffers and the shared accessory/device state
- *   - receiving: framing bytes into packets and checking them
+ *   - the session reset when the accessory goes or loses power
+ *   - the 100 ms tick, which goes idle once nothing is left for it
+ *   - volume and mute
+ *   - the iAP thread, its buffers and the line's bit rate
  *   - sending: building, checksumming and transmitting a response
- *   - authentication and identification
+ *   - receiving: framing bytes into packets and checking them
+ *   - the playing track as the lingoes report it
+ *   - Restore on Exit: the shuffle and repeat an accessory set, put back
+ *     when it goes
+ *   - iap_periodic(): authentication's steps and timeouts, button
+ *     timeouts, and the notifications an accessory asked for
  *   - the dispatch that hands a packet to its lingo handler
+ *   - the debug screen
  ****************************************************************************/
 #include <stdio.h>
 #include <stdlib.h>
@@ -51,6 +60,7 @@
 #include "core_alloc.h"
 
 #include "playlist/playlist.h"
+#include "playlist/stations.h"
 #include "audio/playback.h"
 #include "audio.h"
 #include "settings.h"
@@ -107,6 +117,11 @@ static bool iap_shutdown = false;
 static struct timeout iap_task_tmo;
 static volatile bool iap_tick_stop;  /* asked of iap_task() */
 static volatile bool iap_tick_idle;  /* iap_task() posts no ticks */
+/* At most one tick and one packet event in iap_queue at a time: a full
+ * queue drops its oldest event, and a handler that keeps this thread busy
+ * would otherwise let them push out a SYS_USB_CONNECTED, whose answer the
+ * USB thread waits for without end */
+static volatile bool tick_queued, msg_queued;
 
 unsigned long iap_remotebtn = 0;
 /* Used to make sure a button press is delivered to the processing
@@ -118,6 +133,11 @@ int iap_repeatbtn = 0;
  * or -1, see iap_set_shuffle() and iap_set_repeat() */
 static int iap_saved_shuffle = -1;
 static int iap_saved_repeat = -1;
+/* The modes the accessory set last with Restore on Exit, read only while
+ * one is saved: a mode other than these was chosen on the player since,
+ * and stays */
+static int iap_acc_shuffle = -1;
+static int iap_acc_repeat = -1;
 /* Set when a session ends with saved modes to restore */
 static bool iap_restore_pending = false;
 /* Set once the modes are final for this power cycle */
@@ -430,9 +450,22 @@ void iap_power_reset(void)
     post_reset(false);
 }
 
-bool iap_reset_is_pending(void)
+/* iAP thread. The accessory's poll runs every 100 ms, as iap_periodic() runs
+ * it, since on a target that polls only the poll sees an accessory leave. */
+bool iap_reply_must_stop(void)
 {
-    return reset_pending;
+#ifdef HAVE_IAP_ACCESSORY_POLL
+    static long next_poll;
+
+    if (TIME_AFTER(current_tick, next_poll))
+    {
+        next_poll = current_tick + MS_TO_TICKS(100);
+        iap_accessory_poll();
+    }
+#endif
+    return reset_pending
+           || queue_peek_ex(&iap_queue, NULL, 0,
+                            QPEEK_FILTER1(SYS_USB_CONNECTED));
 }
 
 /* iAP thread. An accessory that identified itself was the output -- a dock's
@@ -521,6 +554,18 @@ void iap_reset_device(struct device_t* device)
     device->idps_deviceid = 0;
 }
 
+/* From interrupt handlers too */
+static void iap_post_once(volatile bool *queued, long id)
+{
+    int level = disable_irq_save();
+    if (!*queued)
+    {
+        *queued = true;
+        queue_post(&iap_queue, id, 0);
+    }
+    restore_irq(level);
+}
+
 static int iap_task(struct timeout *tmo)
 {
     (void) tmo;
@@ -532,7 +577,11 @@ static int iap_task(struct timeout *tmo)
         iap_tick_idle = true;
         return 60 * HZ;
     }
-    queue_post(&iap_queue, IAP_EV_TICK, 0);
+    /* A full queue drops its oldest event, which can be the tick */
+    if (tick_queued &&
+        !queue_peek_ex(&iap_queue, NULL, 0, QPEEK_FILTER1(IAP_EV_TICK)))
+        tick_queued = false;
+    iap_post_once(&tick_queued, IAP_EV_TICK);
     return MS_TO_TICKS(100);
 }
 
@@ -583,10 +632,11 @@ void iap_set_remote_volume(void)
     iap_send_tx();
 }
 
+/* A dock's 0-255 runs up to the limit, as the player's own bar does */
 unsigned char iap_volume_to_byte(int volume)
 {
     const int min = sound_min(SOUND_VOLUME);
-    const int max = sound_max(SOUND_VOLUME);
+    const int max = volume_ceiling();
 
     if (volume <= min)
         return 0;
@@ -598,7 +648,7 @@ unsigned char iap_volume_to_byte(int volume)
 int iap_byte_to_volume(unsigned char level)
 {
     const int min = sound_min(SOUND_VOLUME);
-    const int max = sound_max(SOUND_VOLUME);
+    const int max = volume_ceiling();
 
     return min + (level * (max - min) + 127) / 255;
 }
@@ -632,6 +682,7 @@ static void iap_thread(void)
              */
             case IAP_EV_TICK:
             {
+                tick_queued = false;
                 /* the queue drops its oldest event when full, which can be
                  * an IAP_EV_RESET posted while this thread was blocked */
                 if (reset_pending)
@@ -651,6 +702,9 @@ static void iap_thread(void)
             /* Handle a newly received message from the device */
             case IAP_EV_MSG_RCVD:
             {
+                /* a packet from now on posts again; one before is drained
+                 * by this */
+                msg_queued = false;
                 iap_handlepkt();
                 break;
             }
@@ -794,6 +848,14 @@ bool iap_accessory_present(void)
 {
     return last_frame_tick &&
            TIME_BEFORE(current_tick, last_frame_tick + 5*HZ);
+}
+
+/* A serial accessory is docked: a frame within the last minute, since a
+ * docked one can stay quiet for longer than iap_accessory_present() allows */
+bool iap_docked(void)
+{
+    return last_frame_tick &&
+           TIME_BEFORE(current_tick, last_frame_tick + 60 * HZ);
 }
 
 /* Off, the serial line is ignored and an attached accessory forgotten, with
@@ -1177,7 +1239,7 @@ bool iap_getc(IF_IAP_MP(int port,) const unsigned char x)
             rx_stats_keep(iap_rxnext - s->len, s->len);
             iap_rxlen -= (s->len + 2);
             iap_rxpayload = iap_rxnext;
-            queue_post(&iap_queue, IAP_EV_MSG_RCVD, 0);
+            iap_post_once(&msg_queued, IAP_EV_MSG_RCVD);
         } else {
             /* Invalid frame */
             rx_stats.bad_check++;
@@ -1284,8 +1346,8 @@ static void apply_shuffle(bool shuffle)
 
     global_settings.playlist_shuffle = shuffle;
     /* A loaded playlist is saved in its play order, so it is reordered
-     * even while stopped */
-    if (playlist_amount() > 0)
+     * even while stopped. A radio station keeps its own. */
+    if (playlist_amount() > 0 && stations_playing() < 0)
     {
         if (shuffle)
             playlist_randomise(NULL, current_tick, true);
@@ -1305,7 +1367,8 @@ static void apply_repeat(int mode)
 }
 
 /* iAP thread: put back the shuffle and repeat modes an accessory changed
- * with Restore on Exit, once it has gone */
+ * with Restore on Exit, once it has gone, each only while it is still the
+ * accessory's */
 static void iap_restore_modes(void)
 {
     if (!iap_restore_pending)
@@ -1314,9 +1377,11 @@ static void iap_restore_modes(void)
     iap_restore_pending = false;
     if (iap_saved_shuffle < 0 && iap_saved_repeat < 0)
         return;
-    if (iap_saved_shuffle >= 0)
+    /* a lent Queue is not reordered, as SetShuffle is refused */
+    if (iap_saved_shuffle >= 0 && !iap_library_queue_lent()
+        && global_settings.playlist_shuffle == iap_acc_shuffle)
         apply_shuffle(iap_saved_shuffle);
-    if (iap_saved_repeat >= 0)
+    if (iap_saved_repeat >= 0 && global_settings.repeat_mode == iap_acc_repeat)
         apply_repeat(iap_saved_repeat);
     iap_saved_shuffle = -1;
     iap_saved_repeat = -1;
@@ -1332,6 +1397,11 @@ static void iap_restore_modes(void)
 void iap_prepare_shutdown(bool save_playlist)
 {
     iap_modes_final = true;
+    /* a mode chosen on the player since the accessory's change stays */
+    if (global_settings.playlist_shuffle != iap_acc_shuffle)
+        iap_saved_shuffle = -1;
+    if (global_settings.repeat_mode != iap_acc_repeat)
+        iap_saved_repeat = -1;
     if (!save_playlist)
     {
         if (iap_saved_shuffle >= 0)
@@ -1363,8 +1433,14 @@ void iap_set_shuffle(bool shuffle, bool restore)
 
     if (restore)
     {
-        if (iap_saved_shuffle < 0)
+        /* the user's: one chosen on the player since the accessory's last
+         * such change is the one to put back */
+        if (iap_saved_shuffle < 0
+            || global_settings.playlist_shuffle != iap_acc_shuffle)
             iap_saved_shuffle = global_settings.playlist_shuffle;
+        /* before the apply, which may yield to a power-off's
+         * iap_prepare_shutdown() */
+        iap_acc_shuffle = shuffle;
         apply_shuffle(shuffle);
     }
     else
@@ -1389,8 +1465,9 @@ void iap_set_repeat(int mode, bool restore)
 
     if (restore)
     {
-        if (iap_saved_repeat < 0)
+        if (iap_saved_repeat < 0 || global_settings.repeat_mode != iap_acc_repeat)
             iap_saved_repeat = global_settings.repeat_mode;
+        iap_acc_repeat = mode;
         apply_repeat(mode);
     }
     else
@@ -1412,13 +1489,12 @@ void iap_periodic(void)
     static bool docked;
 
     iap_restore_modes();
-    bool present = last_frame_tick
-                   && TIME_BEFORE(current_tick, last_frame_tick + 60 * HZ);
+    bool present = iap_docked();
 
     /* A dock that browsed leaves its lists behind; undocking frees them
-     * unless a USB accessory holds them too. A
-     * minute's silence rather than iap_accessory_present()'s five seconds,
-     * so a quiet dock is not made to rebuffer playback each time it browses */
+     * unless a USB accessory holds them too. iap_docked()'s minute rather
+     * than iap_accessory_present()'s five seconds, so a quiet dock is not
+     * made to rebuffer playback each time it browses */
     if (present)
         iap_library_claim(IAP_LIBRARY_SERIAL);
     else if (docked)
@@ -2119,7 +2195,7 @@ void iap_handlepkt(void)
            delay the handling of the new packet */
         if(iap_repeatbtn)
         {
-            queue_post(&iap_queue, IAP_EV_MSG_RCVD, 0);
+            iap_post_once(&msg_queued, IAP_EV_MSG_RCVD);
             sleep(1);
             return;
         }
@@ -2233,7 +2309,7 @@ void iap_shuffle_state(const bool state)
     {
         global_settings.playlist_shuffle = 1;
         settings_save();
-        if (audio_status() & AUDIO_STATUS_PLAY)
+        if ((audio_status() & AUDIO_STATUS_PLAY) && stations_playing() < 0)
             playlist_randomise(NULL, current_tick, true);
     }
     /* Set shuffle to disabled */
@@ -2241,7 +2317,7 @@ void iap_shuffle_state(const bool state)
     {
         global_settings.playlist_shuffle = 0;
         settings_save();
-        if (audio_status() & AUDIO_STATUS_PLAY)
+        if ((audio_status() & AUDIO_STATUS_PLAY) && stations_playing() < 0)
             playlist_sort(NULL, true);
     }
 }

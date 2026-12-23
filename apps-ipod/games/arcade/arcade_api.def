@@ -70,6 +70,8 @@ API(img_load,  236, 1, 1, VAL,  0,     PIXELS, LISTEN, 1)
 API(img_drop,  237, 1, 1, VOID, 0,     FLAT,   LISTEN, 1)
 API(blit,      34, 3, 4, VOID, 0,     PIXELS, LISTEN, 1)
 API(blitpart,  35, 7, 8, VOID, 0,     PIXELS, LISTEN, 1)
+API_NS(blit)
+API(blit_or,  241, 3, 3, VOID, 0,     PIXELS, LISTEN, 3)
 
 /* The map */
 API(map,       36, 0, 9, VOID, 0,     PIXELS, LISTEN, 1)
@@ -375,6 +377,8 @@ API(color_tone,      216, 1, 1, VAL,  0, FLAT, LISTEN, 1)
 API(color_toned,     217, 2, 2, VAL,  0, FLAT, LISTEN, 1)
 API(color_turn,      218, 2, 2, VAL,  0, FLAT, LISTEN, 1)
 API(color_contrast,  219, 2, 2, VAL,  0, FLAT, LISTEN, 1)
+/* How many greys the screen shows: 0 for one in colour */
+API(color_greys,     240, 0, 0, VAL,  0, FLAT, LISTEN, 2)
 
 /* The owner's volume: read, and turned a step at a time */
 API(playback_volume,  220, 0, 0, VAL,  0, FLAT, LISTEN, 1)

@@ -62,6 +62,11 @@ const SHADE = 8;            // tones between one shade and the next
 // own colour, so the album's colour is in the ink and the accent.
 const GREY_SHADE = 12, CLEARER = 0.25;
 
+// A colour at another tone is greyer than the colour itself, and a dusty
+// pink or a grey teal reads as mud: each shade of the paper and the ink is
+// made SHADE_CLEAR more of its own colour.
+const SHADE_CLEAR = 0.5;
+
 // An accent reads as one when it is at least ACCENT_CHROMA colourful and
 // ACCENT_APART turns of hue from a paper or ink at least INK_CHROMA
 // colourful; else it is mud on mud, and one of ACCENTS takes its place,
@@ -72,8 +77,17 @@ var ACCENTS = [0xe8304a, 0xf5962a, 0xf8e43c, 0x3cd250, 0x2f9cf0, 0xf27ab4];
 
 // The accent is made VIVID more of its own colour than the album gives it, a
 // sleeve's colours being paler than a game's. A yellow one darkens toward
-// orange by WARM_TURN, as a darker yellow at its own hue is olive.
+// orange by WARM_TURN, as a darker yellow at its own hue is olive. One too
+// faint on a light paper is darkened, and a yellow or an orange darkened is
+// brown: one of those takes the farthest of ACCENTS that does not brown.
 const VIVID = 0.6, WARM_TURN = -0.06;
+
+// On a screen of greys, only the four it draws without dithering: a
+// dithered colour crawls as it moves, and the iPod 4G's slow panel smears
+// the crawl. PAPER to ACCENT3 in order, as greys 0 to 3 on a light paper;
+// a dark paper takes each from the other end.
+var GREYS = [0x000000, 0x555555, 0xaaaaaa, 0xffffff];
+var GREY_SHADES = [3, 2, 2, 0, 0, 1, 1, 1, 0, 2];
 
 var heard = new Int32Array(3);
 var oppA = 0, oppB = 0;     // opponent()'s answer
@@ -103,15 +117,25 @@ function apart(h, paper, ink) {
     return gap;
 }
 
+// Whether colour c turns brown made darker: a yellow or an orange
+function browns(c) {
+    opponent(c);
+    return oppB > 0 && oppA > -oppB && oppA < oppB * 2;
+}
+
 // The album's vivid colour when it stands apart from the paper and the
-// ink, else the one of ACCENTS that stands farthest
-function pickAccent(vivid, paper, ink) {
+// ink, else the one of ACCENTS that stands farthest; when it is to be
+// darkened, none that browns
+function pickAccent(vivid, paper, ink, dark) {
+    var dull = dark && browns(vivid);
     opponent(vivid);
-    if (oppA * oppA + oppB * oppB >= ACCENT_CHROMA * ACCENT_CHROMA &&
+    if (!dull && oppA * oppA + oppB * oppB >= ACCENT_CHROMA * ACCENT_CHROMA &&
         apart(atan2(oppA, oppB), paper, ink) >= ACCENT_APART)
         return vivid;
     var best = ACCENTS[0], bestGap = -1;
     for (var i = 0; i < ACCENTS.length; i++) {
+        if (dark && browns(ACCENTS[i]))
+            continue;
         opponent(ACCENTS[i]);
         var gap = apart(atan2(oppA, oppB), paper, ink);
         if (gap > bestGap) {
@@ -132,6 +156,11 @@ function clearer(c, k, more) {
     return color.toned(out, k);
 }
 
+// Colour c at tone k, SHADE_CLEAR more of its own colour
+function toneOf(c, k) {
+    return clearer(color.toned(c, k), k, SHADE_CLEAR);
+}
+
 // Whether colour c is a yellow: within an eighth of a turn of it
 function yellow(c) {
     opponent(c);
@@ -143,6 +172,11 @@ function colours() {
     playback.colors(heard);
     var paper = heard[0], ink = heard[1];
     var t = color.tone(paper), k = color.tone(ink);
+    if (color.greys()) {
+        for (var i = 0; i < GREY_SHADES.length; i++)
+            setpal(PAPER + i, GREYS[t >= 50 ? GREY_SHADES[i] : 3 - GREY_SHADES[i]]);
+        return;
+    }
     var away = t < k ? SHADE : -SHADE, step = away;
     opponent(paper);
     if (oppA * oppA + oppB * oppB < INK_CHROMA * INK_CHROMA) {
@@ -151,16 +185,20 @@ function colours() {
         ink = clearer(ink, k, CLEARER);
     }
     setpal(PAPER, paper);
-    setpal(PAPER2, color.toned(paper, t + step));
-    setpal(PAPER3, color.toned(paper, t + step * 2));
+    setpal(PAPER2, toneOf(paper, t + step));
+    setpal(PAPER3, toneOf(paper, t + step * 2));
     setpal(INK, ink);
-    setpal(INK2, color.toned(ink, k - away));
-    setpal(INK3, color.toned(ink, k - away * 2));
-    setpal(INK4, color.toned(ink, k - away * 3));
+    setpal(INK2, toneOf(ink, k - away));
+    setpal(INK3, toneOf(ink, k - away * 2));
+    setpal(INK4, toneOf(ink, k - away * 3));
     // the vivid colour, unless it would vanish against the paper
-    var accent = pickAccent(heard[2], paper, ink);
-    if (color.contrast(accent, paper) < 2.0)
-        accent = color.toned(accent, t < 50 ? 75 : 30);
+    var accent = pickAccent(heard[2], paper, ink, false);
+    if (color.contrast(accent, paper) < 2.0) {
+        if (t >= 50 && browns(accent))
+            accent = pickAccent(heard[2], paper, ink, true);
+        if (color.contrast(accent, paper) < 2.0)
+            accent = color.toned(accent, t < 50 ? 75 : 30);
+    }
     var a = color.tone(accent);
     accent = clearer(accent, a, VIVID);
     setpal(ACCENT, accent);

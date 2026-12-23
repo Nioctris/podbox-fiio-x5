@@ -39,6 +39,7 @@
 #include "lcd.h"
 #include "rtc.h"
 #include "hang_catch.h"
+#include "idle_sleep.h"
 #if CONFIG_TUNER
 #include "fmradio.h"
 #endif
@@ -144,9 +145,7 @@ static int battery_capacity = BATTERY_CAPACITY_DEFAULT;
 /* Power history: power_history[0] is the newest sample */
 unsigned short power_history[POWER_HISTORY_LEN] = {0};
 
-#if (CONFIG_CPU == JZ4732) || (CONFIG_CPU == JZ4760B) || \
-    (CONFIG_CPU == X1000) || (CONFIG_CPU == X1600) || \
-    (CONFIG_PLATFORM & PLATFORM_HOSTED)
+#if defined(CPU_MIPS) || (CONFIG_PLATFORM & PLATFORM_HOSTED)
 static long power_stack[DEFAULT_STACK_SIZE/sizeof(long)];
 #else
 static long power_stack[DEFAULT_STACK_SIZE/2/sizeof(long)];
@@ -271,7 +270,7 @@ int battery_current(void)
     /* While charging we must report the charging current. */
     if (charging_state()) {
         current = CURRENT_MAX_CHG - current;
-        current = MIN(current, 1);
+        current = MAX(current, 1); /* at least 1 mA: a divisor */
     }
 #endif
 
@@ -697,6 +696,9 @@ static inline bool detect_charger(unsigned int pwr)
             queue_broadcast(SYS_CHARGER_CONNECTED, 0);
             last_sent_battery_level = 0;
             charger_input_state = CHARGER;
+#ifdef HAVE_IDLE_SLEEP
+            reset_poweroff_timer(); /* a hand did it: wakes the sleep */
+#endif
             break;
 
         case CHARGER:
@@ -715,6 +717,9 @@ static inline bool detect_charger(unsigned int pwr)
             queue_broadcast(SYS_CHARGER_DISCONNECTED, 0);
             last_sent_battery_level = 100;
             charger_input_state = NO_CHARGER;
+#ifdef HAVE_IDLE_SLEEP
+            reset_poweroff_timer();
+#endif
             break;
 
         case CHARGER_PLUGGED:
@@ -780,7 +785,21 @@ static inline void power_thread_step(void)
             || charger_input_state == CHARGER
 #endif
     ) {
-        average_step(false);
+        /* With the panel off, on battery and well clear of empty, the PMU is
+         * read every fourth step (2 s) rather than every one. The status
+         * update still runs each step: the time estimate counts one per. */
+        static unsigned int idle_steps;
+        bool slow =
+#if defined(HAVE_LCD_ENABLE) || defined(HAVE_LCD_SLEEP)
+            !lcd_active() &&
+#endif
+#if CONFIG_CHARGING >= CHARGING_MONITOR
+            charger_input_state != CHARGER &&
+#endif
+            !usb_inserted() && percent_now >= 15;
+
+        if (!slow || (++idle_steps & 3) == 0)
+            average_step(false);
         battery_status_update();
     }
     else if (percent_now < 8) {
@@ -1031,11 +1050,11 @@ void init_battery_tables(void)
             if (bl_op == eCHARGE)
             {
 #if CONFIG_CHARGING
-                memcpy(device_battery_tables.charge, &tmparr, PWRELEMS);
+                memcpy(device_battery_tables.charge, tmparr, sizeof(tmparr));
 #endif
                 break;
             }
-            memcpy(device_battery_tables.discharge, &tmparr, PWRELEMS);
+            memcpy(device_battery_tables.discharge, tmparr, sizeof(tmparr));
             break;
         } /* switch */
     } /* for */
@@ -1126,6 +1145,10 @@ void set_poweroff_timeout(int timeout)
 
 void reset_poweroff_timer(void)
 {
+#ifdef HAVE_IDLE_SLEEP
+    if (idle_sleep_swallows_event())
+        return;
+#endif
     last_event_tick = current_tick;
     if (sleeptimer_active && sleeptimer_key_restarts)
         set_sleep_timer(sleeptimer_duration);
@@ -1184,6 +1207,9 @@ void cancel_shutdown(void)
 #endif
 
     shutdown_timeout = 0;
+#ifdef HAVE_IDLE_SLEEP
+    backlight_shutdown_cancelled();
+#endif
 }
 
 void set_sleeptimer_duration(int minutes)
@@ -1245,6 +1271,13 @@ static bool usb_holds_power(void)
 static void handle_sleep_timer(void)
 {
     if (TIME_AFTER(current_tick, sleeptimer_endtick)) {
+#ifdef HAVE_IDLE_SLEEP
+        /* the music paused and the player asleep, on a charger too */
+        if (idle_sleep_timer_end(shutdown_timeout != 0)) {
+            set_sleep_timer(0);
+            return;
+        }
+#endif
         if (usb_holds_power()
 #if CONFIG_CHARGING
             || charger_input_state != NO_CHARGER
@@ -1288,7 +1321,12 @@ void handle_auto_poweroff(void)
      */
     if (audio_stat == AUDIO_STATUS_PLAY
 #if CONFIG_CHARGING
-        || charger_input_state == CHARGER
+        || (charger_input_state == CHARGER
+#ifdef HAVE_IDLE_SLEEP
+            /* a sleep asked for on the charger lasts */
+            && !idle_sleep_asleep()
+#endif
+           )
 #endif
     ) {
         last_event_tick = current_tick;
@@ -1299,6 +1337,7 @@ void handle_auto_poweroff(void)
         sys_poweroff();
     }
 
+    bool idle = false;
     if (timeout &&
 #if CONFIG_TUNER
         !(get_radio_status() & FMRADIO_PLAYING) &&
@@ -1312,9 +1351,15 @@ void handle_auto_poweroff(void)
             && TIME_AFTER(tick, storage_last_disk_activity() + timeout)
 #endif
         ) {
-            sys_poweroff();
+            idle = true;
         }
     }
+#ifdef HAVE_IDLE_SLEEP
+    idle_sleep_step(idle, last_event_tick, shutdown_timeout != 0);
+#else
+    if (idle)
+        sys_poweroff();
+#endif
 
     if (sleeptimer_active)
         handle_sleep_timer();

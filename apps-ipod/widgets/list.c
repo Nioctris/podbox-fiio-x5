@@ -48,6 +48,7 @@
 #include "audio/sound_feedback.h"
 #include "system/shutdown.h"
 #include "system/volume.h"
+#include "audio.h"                /* audio_next, audio_prev */
 #include "speech/talk.h"
 #include "speech/speech.h"
 #include "draw/viewport.h"
@@ -59,6 +60,8 @@
 #include "skin/skin_albumart_color.h"
 #include "database/tagcache.h"
 #include "metadata/art_cache.h"
+#include "draw/transition.h"
+#include "choice_card.h"
 
 /* The minimum number of pending button events in queue before starting
  * to limit list drawing interval.
@@ -322,6 +325,8 @@ void gui_synclist_init(struct gui_synclist * gui_list,
     gui_list->callback_get_item_description = NULL;
     gui_list->count_down = false;
     gui_list->unnumbered = false;
+    gui_list->callback_get_item_disc = NULL;
+    gui_list->callback_get_item_length = NULL;
     gui_list->generation = ++last_generation;
 }
 
@@ -398,11 +403,21 @@ void gui_synclist_layout(struct gui_synclist *gui_list)
     }
 }
 
+/* Compared, never followed: the list it named may be gone */
+static const struct gui_synclist *last_drawn;
+
+bool gui_synclist_drawn_last(const struct gui_synclist *list)
+{
+    return list == last_drawn;
+}
+
 void gui_synclist_draw(struct gui_synclist *gui_list)
 {
+    last_drawn = gui_list;
     /* First, as it can move the UI viewport the layout is taken from */
     FOR_NB_SCREENS(i)
         skinlist_settle(i, gui_list);
+    sb_skin_release();
     gui_synclist_layout(gui_list);
     FOR_NB_SCREENS(i)
     {
@@ -792,6 +807,18 @@ void gui_synclist_set_unnumbered(struct gui_synclist * lists, bool unnumbered)
     lists->unnumbered = unnumbered;
 }
 
+void gui_synclist_set_disc_callback(struct gui_synclist * lists,
+                                    list_get_disc disc_callback)
+{
+    lists->callback_get_item_disc = disc_callback;
+}
+
+void gui_synclist_set_length_callback(struct gui_synclist * lists,
+                                      list_get_length length_callback)
+{
+    lists->callback_get_item_length = length_callback;
+}
+
 void gui_synclist_set_description_callback(struct gui_synclist * lists,
                                            list_get_name callback)
 {
@@ -969,6 +996,16 @@ bool gui_synclist_do_button(struct gui_synclist * lists, int *actionptr)
         case ACTION_LIST_VOLDOWN:
             adjust_volume(-1);
             return true;
+        case ACTION_LIST_SKIPPREV:
+        case ACTION_LIST_SKIPNEXT:
+            if (audio_status() & AUDIO_STATUS_PLAY)
+            {
+                if (action == ACTION_LIST_SKIPNEXT)
+                    audio_next();
+                else
+                    audio_prev();
+            }
+            return true;
 
         case ACTION_STD_PREVREPEAT:
             allow_wrap = false; /* Prevent list wraparound on repeating actions */
@@ -1071,7 +1108,12 @@ int list_do_action_timeout(struct gui_synclist *lists, int timeout)
 /* Returns the lowest of timeout or the delay until a postponed
    scheduled announcement is due (if any). */
 {
-    if (dynamic_colors_needs_repaint() || dynamic_colors_pending())
+    /* Both caps below only keep a visible screen moving, so they hold only
+     * while the panel is on. The press that wakes it ends the wait, and the
+     * next pass caps it again. */
+    bool visible = lcd_active();
+
+    if (visible && (dynamic_colors_needs_repaint() || dynamic_colors_pending()))
     {
         int recolour_timeout = HZ / 20;
         if (timeout > recolour_timeout)
@@ -1083,6 +1125,7 @@ int list_do_action_timeout(struct gui_synclist *lists, int timeout)
      * An idle list would otherwise block on input and freeze it, so mirror the
      * recolouring case above and cap the wait to the spinner's frame rate for
      * as long as any such work is busy. */
+    if (visible)
     {
         bool ui_busy = sb_show_working();
         ui_busy = ui_busy || (global_settings.show_background_tasks
@@ -1120,7 +1163,13 @@ bool list_do_action(int context, int timeout,
     skin_inhibit_flush(true);
     *action = get_action(context, timeout);
     skin_inhibit_flush(false);
-    return gui_synclist_do_button(lists, action);
+    bool ret = gui_synclist_do_button(lists, action);
+    /* The skin redrawn at the top of get_action() waits for the list's own
+     * flush, and an idle timeout draws no list: flush it here, or a header
+     * change with no key behind it (Hold, battery) never reaches the LCD. */
+    if (*action == ACTION_NONE)
+        skin_flush_dirty();
+    return ret;
 }
 
 /* Simple use list implementation */
@@ -1200,6 +1249,10 @@ bool simplelist_show_list(struct simplelist_info *info)
         line_count = simplelist_line_count;
     }
 
+    /* The picture is the opener's, so it is taken before anything redraws */
+    if (info->slides)
+        transition_begin(TRANSITION_FORWARD);
+
     FOR_NB_SCREENS(i)
     {
         sb_set_persistent_title(info->title, info->title_icon, i);
@@ -1249,7 +1302,10 @@ bool simplelist_show_list(struct simplelist_info *info)
         if (info->action_callback)
         {
             bool stdok = action==ACTION_STD_OK;
+            /* A choice it opens is a card over this list */
+            struct gui_synclist *over = choice_card_over(&lists);
             action = info->action_callback(action, &lists);
+            choice_card_over(over);
             if (stdok && action == ACTION_STD_CANCEL)
             {
                 /* callback asked us to exit */
@@ -1274,6 +1330,9 @@ bool simplelist_show_list(struct simplelist_info *info)
         else if (action == ACTION_STD_CANCEL)
         {
             info->selection = -1;
+            /* Before the theme undo below redraws the opener */
+            if (info->slides)
+                transition_begin(TRANSITION_BACK);
             break;
         }
         else if (action == ACTION_TREE_WPS && info->wps_on_play)
@@ -1330,6 +1389,7 @@ void simplelist_info_init(struct simplelist_info *info, char* title,
     info->scroll_all = false;
     info->hide_theme = false;
     info->speak_onshow = true;
+    info->slides = false;
     info->wps_on_play = false;
     info->timeout = HZ/10;
     info->selection = 0;

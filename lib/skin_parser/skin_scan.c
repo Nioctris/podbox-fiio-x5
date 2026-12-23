@@ -29,6 +29,10 @@
 #include "skin_parser.h"
 #include "tag_table.h"
 
+#if defined(ROCKBOX) && !defined(__PCTOOL__)
+#include "kernel.h"
+#endif
+
 /* Scanning Functions */
 
 /* Simple function to advance a char* past a comment */
@@ -80,6 +84,16 @@ void skip_tag(const char** document)
     bool qmark;
     const struct tag_info *tag;
 
+#if defined(ROCKBOX) && !defined(__PCTOOL__)
+    /* skipping recurses once per level of nesting: rather than overflow
+     * the stack, skip to the end so that the parser fails on the skin */
+    if (thread_stack_left() < SKIN_SKIP_STACK_RESERVE)
+    {
+        *document += strlen(*document);
+        return;
+    }
+#endif
+
     if(**document == TAGSYM)
         (*document)++;
     qmark = (**document == CONDITIONSYM);
@@ -124,7 +138,13 @@ char* scan_string(const char** document)
         }
 
         if(*cursor == TAGSYM)
+        {
             cursor++;
+            /* a '%' that ends the text escapes nothing: past it was past the
+               end */
+            if(*cursor == '\0')
+                break;
+        }
 
         if(*cursor == '\n')
         {
@@ -135,8 +155,11 @@ char* scan_string(const char** document)
         length++;
         cursor++;
     }
+    const char* end = cursor;
 
-    /* Copying the string */
+    /* Copying the string as it was counted: an escaped '#' is a character,
+       not a comment to the end of the line, which took the copy past what
+       was counted */
     cursor = *document;
     buffer = skin_alloc_string(length);
     if (!buffer)
@@ -144,9 +167,6 @@ char* scan_string(const char** document)
     buffer[length] = '\0';
     for(i = 0; i < length; i++)
     {
-        if(*cursor == TAGSYM)
-            cursor++;
-
         if(*cursor == COMMENTSYM)
         {
             skip_comment(&cursor);
@@ -154,11 +174,14 @@ char* scan_string(const char** document)
             continue;
         }
 
+        if(*cursor == TAGSYM)
+            cursor++;
+
         buffer[i] = *cursor;
         cursor++;
     }
 
-    *document = cursor;
+    *document = end;
     return buffer;
 }
 

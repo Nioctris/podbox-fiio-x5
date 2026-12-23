@@ -112,13 +112,20 @@ static void handle_remote_buttons(struct IAPContext* ctx, uint8_t bits[4], unsig
     if(released.shuffle_advance) {
         uint8_t current;
         if(iap_platform_get_shuffle_setting(ctx, &current)) {
-            iap_platform_set_shuffle_setting(ctx, (current + 1) % IAPIPodStateShuffleSettingState_Albums);
+            iap_platform_set_shuffle_setting(ctx, (current + 1) % IAPIPodStateShuffleSettingState_Albums, iap_false);
         }
     }
     if(released.repeat_advance) {
         uint8_t current;
         if(iap_platform_get_repeat_setting(ctx, &current)) {
-            iap_platform_set_repeat_setting(ctx, (current + 1) % IAPIPodStateRepeatSettingState_All);
+            /* Off, All, One, as the player's Settings order them */
+            uint8_t next = IAPIPodStateRepeatSettingState_Off;
+            if(current == IAPIPodStateRepeatSettingState_Off) {
+                next = IAPIPodStateRepeatSettingState_All;
+            } else if(current == IAPIPodStateRepeatSettingState_All) {
+                next = IAPIPodStateRepeatSettingState_One;
+            }
+            iap_platform_set_repeat_setting(ctx, next, iap_false);
         }
     }
 }
@@ -196,6 +203,12 @@ static uint32_t play_stage_change_notification_set_mask_to_type_mask(uint32_t ma
     if(mask & IAPStatusChangeNotificationBits_ChapterIndex) {
         ret |= 1 << IAPStatusChangeNotificationType_ChapterIndex;
     }
+    if(mask & IAPStatusChangeNotificationBits_TrackUniqueID) {
+        ret |= 1 << IAPStatusChangeNotificationType_TrackUniqueID;
+    }
+    if(mask & IAPStatusChangeNotificationBits_TrackCapsChanged) {
+        ret |= 1 << IAPStatusChangeNotificationType_TrackCapsChanged;
+    }
     if(mask & IAPStatusChangeNotificationBits_PlaybackEngineContentsChanged) {
         ret |= 1 << IAPStatusChangeNotificationType_PlaybackEngineContentsChanged;
     }
@@ -223,16 +236,18 @@ static IAPBool send_artwork_chunk(struct IAPContext* ctx) {
 
         payload->index = swap_16(ctx->artwork_chunk_index);
     }
-    struct IAPSpan artwork;
+    struct IAPSpan artwork = {0};
     size_t         copy_size = 0;
+    IAPBool        more      = iap_true; /* a single-report first chunk holds none of the image */
     if(!ctx->opts.artwork_single_report || ctx->artwork_chunk_index != 0) {
         check_ret(iap_platform_get_artwork_ptr(ctx, &ctx->artwork, &artwork), iap_false);
         check_ret(iap_span_read(&artwork, ctx->artwork_cursor) != NULL, iap_false); /* skip already read chunk */
         copy_size = min((ctx->opts.artwork_single_report ? 48 : request.size), artwork.size);
         memcpy(iap_span_alloc(&request, copy_size), iap_span_read(&artwork, copy_size), copy_size);
+        more = artwork.size > 0;
     }
     check_ret(_iap_send_packet(ctx, ctx->artwork_data_lingo, ctx->artwork_data_command, ctx->artwork_trans_id, request.ptr), iap_false);
-    if(artwork.size > 0) {
+    if(more) {
         /* more to send, ask to call again */
         ctx->artwork_cursor += copy_size;
         ctx->artwork_chunk_index += 1;
@@ -259,19 +274,26 @@ static IAPBool send_artwork_chunk_cb(struct IAPContext* ctx) {
     return iap_false;
 }
 
-/* The time is ignored, as a track has one image; a request for another
- * track's ends the transfer under way */
-static int32_t start_artwork_data(struct IAPContext* ctx, struct IAPSpan* request_span, IAPBool ext) {
-    read_request(IAPGetTrackArtworkDataPayload);
-    check_ret(swap_16(request->format_id) == IAP_ARTWORK_FORMAT_ID, -IAPAckStatus_EBadParameter);
-    /* The transfer this one ends sends no more chunks */
-    if(ctx->on_send_complete == send_artwork_chunk_cb) {
+static IAPBool send_db_record_cb(struct IAPContext* ctx);
+
+/* A cover and a list of records are sent through the one on_send_complete,
+ * so a request for either ends a transfer of both */
+static void end_artwork_and_records(struct IAPContext* ctx) {
+    if(ctx->on_send_complete == send_artwork_chunk_cb || ctx->on_send_complete == send_db_record_cb) {
         ctx->on_send_complete = NULL;
     }
     if(ctx->artwork.valid) {
         iap_platform_close_artwork(ctx, &ctx->artwork);
         ctx->artwork.valid = iap_false;
     }
+}
+
+/* The time is ignored, as a track has one image; a request for another
+ * track's ends the transfer under way */
+static int32_t start_artwork_data(struct IAPContext* ctx, struct IAPSpan* request_span, IAPBool ext) {
+    read_request(IAPGetTrackArtworkDataPayload);
+    check_ret(swap_16(request->format_id) == IAP_ARTWORK_FORMAT_ID, -IAPAckStatus_EBadParameter);
+    end_artwork_and_records(ctx);
 
     check_ret(iap_platform_open_artwork(ctx, swap_32(request->track_index), &ctx->artwork), -IAPAckStatus_EBadParameter);
     ctx->artwork.valid       = iap_true;
@@ -295,9 +317,9 @@ static int32_t put_artwork_times(struct IAPContext* ctx, struct IAPSpan* request
     if(request->artwork_index == 0 && request->artwork_count != 0 &&
        swap_16(request->format_id) == IAP_ARTWORK_FORMAT_ID &&
        iap_platform_track_has_art(ctx, swap_32(request->track_index))) {
-        uint32_t* time = iap_span_alloc(response_span, sizeof(*time));
-        check_ret(time != NULL, -IAPAckStatus_EOutOfResource);
-        *time = 0;
+        /* the response span is byte-aligned: a uint32_t store through it
+         * data-aborts on ARM */
+        check_ret(iap_span_write_32(response_span, 0), -IAPAckStatus_EOutOfResource);
     }
     return 0;
 }
@@ -663,7 +685,7 @@ static int32_t handle_command(struct IAPContext* ctx, uint8_t lingo, uint16_t co
             } break;
             case IAPIPodStateType_AudiobookSpeeed: {
                 alloc_response(IAPIPodStateAudiobookSpeeedPayload);
-                response->speed = IAPIPodStateAudiobookSpeeed_Normal;
+                response->speed = iap_platform_get_audiobook_speed(ctx);
                 return IAPDisplayRemoteCommandID_RetIPodStateInfo;
             } break;
             case IAPIPodStateType_TrackTimePositionSec: {
@@ -744,13 +766,13 @@ static int32_t handle_command(struct IAPContext* ctx, uint8_t lingo, uint16_t co
                 /* tracks for albums too: the player has no album shuffle */
                 read_request(IAPIPodStateShuffleSettingPayload);
                 check_ret(request->shuffle_state <= IAPIPodStateShuffleSettingState_Albums, -IAPAckStatus_EBadParameter);
-                check_ret(iap_platform_set_shuffle_setting(ctx, request->shuffle_state ? IAPIPodStateShuffleSettingState_Tracks : IAPIPodStateShuffleSettingState_Off), -IAPAckStatus_ECommandFailed);
+                check_ret(iap_platform_set_shuffle_setting(ctx, request->shuffle_state ? IAPIPodStateShuffleSettingState_Tracks : IAPIPodStateShuffleSettingState_Off, iap_false), -IAPAckStatus_ECommandFailed);
                 return ipod_ack(command, IAPAckStatus_Success, response_span, IAPDisplayRemoteCommandID_IPodAck);
             } break;
             case IAPIPodStateType_RepeatSetting: {
                 read_request(IAPIPodStateRepeatSettingPayload);
                 check_ret(request->repeat_state <= IAPIPodStateRepeatSettingState_All, -IAPAckStatus_EBadParameter);
-                check_ret(iap_platform_set_repeat_setting(ctx, request->repeat_state), -IAPAckStatus_ECommandFailed);
+                check_ret(iap_platform_set_repeat_setting(ctx, request->repeat_state, iap_false), -IAPAckStatus_ECommandFailed);
                 return ipod_ack(command, IAPAckStatus_Success, response_span, IAPDisplayRemoteCommandID_IPodAck);
             } break;
             case IAPIPodStateType_DateTimeSetting:
@@ -993,7 +1015,7 @@ static int32_t handle_command(struct IAPContext* ctx, uint8_t lingo, uint16_t co
         } break;
         case IAPExtendedInterfaceCommandID_GetAudiobookSpeed: {
             alloc_response(IAPRetAudiobookSpeedPayload);
-            response->speed = IAPIPodStateAudiobookSpeeed_Normal;
+            response->speed = iap_platform_get_audiobook_speed(ctx);
             return IAPExtendedInterfaceCommandID_RetAudiobookSpeed;
         } break;
         case IAPExtendedInterfaceCommandID_GetIndexedPlayingTrackInfo: {
@@ -1106,6 +1128,7 @@ static int32_t handle_command(struct IAPContext* ctx, uint8_t lingo, uint16_t co
                 response_span->ptr = NULL;
                 return 0;
             }
+            end_artwork_and_records(ctx);
             ctx->db_record_type     = request->type;
             ctx->db_record_index    = index;
             ctx->db_record_end      = index + count;
@@ -1246,10 +1269,13 @@ static int32_t handle_command(struct IAPContext* ctx, uint8_t lingo, uint16_t co
             return IAPExtendedInterfaceCommandID_ReturnShuffle;
         } break;
         case IAPExtendedInterfaceCommandID_SetShuffle: {
-            read_request(IAPSetShufflePayload);
+            /* restore_on_exit is optional, so the payload may be one byte */
+            uint8_t mode, restore_on_exit = 0;
+            check_ret(iap_span_read_8(request_span, &mode), -IAPAckStatus_EBadParameter);
+            iap_span_read_8(request_span, &restore_on_exit);
             /* off or tracks; the player has no album shuffle */
-            check_ret(request->mode <= IAPIPodStateShuffleSettingState_Tracks, -IAPAckStatus_EBadParameter);
-            check_ret(iap_platform_set_shuffle_setting(ctx, request->mode), -IAPAckStatus_ECommandFailed);
+            check_ret(mode <= IAPIPodStateShuffleSettingState_Tracks, -IAPAckStatus_EBadParameter);
+            check_ret(iap_platform_set_shuffle_setting(ctx, mode, restore_on_exit != 0), -IAPAckStatus_ECommandFailed);
             return ipod_ack_ext(command, IAPAckStatus_Success, response_span);
         } break;
         case IAPExtendedInterfaceCommandID_GetRepeat: {
@@ -1258,9 +1284,11 @@ static int32_t handle_command(struct IAPContext* ctx, uint8_t lingo, uint16_t co
             return IAPExtendedInterfaceCommandID_ReturnRepeat;
         } break;
         case IAPExtendedInterfaceCommandID_SetRepeat: {
-            read_request(IAPSetRepeatPayload);
-            check_ret(request->mode <= IAPIPodStateRepeatSettingState_All, -IAPAckStatus_EBadParameter);
-            check_ret(iap_platform_set_repeat_setting(ctx, request->mode), -IAPAckStatus_ECommandFailed);
+            uint8_t mode, restore_on_exit = 0;
+            check_ret(iap_span_read_8(request_span, &mode), -IAPAckStatus_EBadParameter);
+            iap_span_read_8(request_span, &restore_on_exit);
+            check_ret(mode <= IAPIPodStateRepeatSettingState_All, -IAPAckStatus_EBadParameter);
+            check_ret(iap_platform_set_repeat_setting(ctx, mode, restore_on_exit != 0), -IAPAckStatus_ECommandFailed);
             return ipod_ack_ext(command, IAPAckStatus_Success, response_span);
         } break;
         case IAPExtendedInterfaceCommandID_SetDisplayImage: {
@@ -1295,6 +1323,7 @@ static int32_t handle_command(struct IAPContext* ctx, uint8_t lingo, uint16_t co
             response_span->ptr = NULL;
             if(request->id == IAPDigitalAudioCommandID_TrackNewAudioAttributes) {
                 check_ret(ctx->waiting_for_audio_attrs_ack, 0, "unexpected ack");
+                check_ret(ctx->handling_trans_id == ctx->audio_attrs_trans_id, 0, "stale ack");
                 ctx->waiting_for_audio_attrs_ack = iap_false;
                 iap_platform_on_audio_attrs_ack(ctx, request->status == IAPAckStatus_Success);
             }
@@ -1338,10 +1367,12 @@ static int32_t handle_command(struct IAPContext* ctx, uint8_t lingo, uint16_t co
 
 static IAPBool send_sample_rate_caps_cb(struct IAPContext* ctx);
 static IAPBool send_acc_info_caps_cb(struct IAPContext* ctx);
+static IAPBool send_volume_cb(struct IAPContext* ctx);
 
 static IAPBool transition_idps_to_auth_cb(struct IAPContext* ctx) {
     print("starting accessory authentication");
-    ctx->phase = IAPPhase_Auth;
+    ctx->phase           = IAPPhase_Auth;
+    ctx->auth_challenged = iap_false;
     check_ret(_iap_send_packet(ctx, IAPLingoID_General, IAPGeneralCommandID_GetAccessoryAuthenticationInfo, _iap_next_trans_id(ctx), _iap_get_buffer_for_send_payload(ctx).ptr), iap_false);
     return iap_true;
 }
@@ -1353,11 +1384,12 @@ static int32_t handle_in_connected(struct IAPContext* ctx, uint8_t lingo, uint16
         case IAPGeneralCommandID_IdentifyDeviceLingoes: {
             read_request(IAPIdentifyDeviceLingoesPayload);
             ctx->lingoes        = swap_32(request->lingoes_bits);
+            ctx->idps_lingoes   = 0;
             ctx->acc_info_caps  = 0;
             ctx->acc_info_asked = 0;
             switch(swap_32(request->options) & IAPIdentifyDeviceLingoesOptions_AuthMask) {
             case IAPIdentifyDeviceLingoesOptions_NoAuth:
-                /* The rates are asked for once authenticated, so digital
+                /* The rates are asked for once authenticating, so digital
                  * audio without authentication would never hear one: one
                  * with a device ID is authenticated all the same, as
                  * ipod-gadget does. Any other is asked about itself at
@@ -1378,8 +1410,9 @@ static int32_t handle_in_connected(struct IAPContext* ctx, uint8_t lingo, uint16
             return ipod_ack(command, IAPAckStatus_Success, response_span, IAPGeneralCommandID_IPodAck);
         } break;
         case IAPGeneralCommandID_StartIDPS: {
-            ctx->lingoes = 0;
-            ctx->phase   = IAPPhase_IDPS;
+            ctx->lingoes      = 0;
+            ctx->idps_lingoes = 0;
+            ctx->phase        = IAPPhase_IDPS;
             return ipod_ack(command, IAPAckStatus_Success, response_span, IAPGeneralCommandID_IPodAck);
         } break;
         }
@@ -1393,7 +1426,7 @@ static int32_t handle_in_idps(struct IAPContext* ctx, uint8_t lingo, uint16_t co
     case IAPLingoID_General:
         switch(command) {
         case IAPGeneralCommandID_SetFIDTokenValues: {
-            const int ret = _iap_hanlde_set_fid_token_values(request_span, response_span);
+            const int ret = _iap_hanlde_set_fid_token_values(ctx, request_span, response_span);
             check_ret(ret == 0, ret);
             return IAPGeneralCommandID_AckFIDTokenValues;
         } break;
@@ -1435,6 +1468,13 @@ static IAPBool send_auth_challenge_sig_cb(struct IAPContext* ctx) {
         request->retry = 1;
     }
     check_ret(_iap_send_packet(ctx, IAPLingoID_General, IAPGeneralCommandID_GetAccessoryAuthenticationSignature, _iap_next_trans_id(ctx), request_span.ptr), iap_false);
+    ctx->auth_challenged = iap_true;
+    /* The accessory is served from here on, as an iPod does once the
+     * certificate is in: a car (Renault Megane III) signs only a minute
+     * later, and opens its audio stream only once the rates are asked */
+    ctx->on_send_complete = ctx->lingoes & IAPIdentifyDeviceLingoesLingoBits_DisplayRemote ? send_volume_cb
+                          : ctx->lingoes != 0                                            ? send_acc_info_caps_cb
+                                                                                         : send_sample_rate_caps_cb;
     return iap_true;
 }
 
@@ -1445,8 +1485,8 @@ static IAPBool send_sample_rate_caps_cb(struct IAPContext* ctx) {
 }
 
 /* A Display Remote that identified by IdentifyDeviceLingoes is told the
- * volume once authenticated, unasked, as RetIPodStateInfo: a speaker dock
- * that never subscribes plays nothing until told. Trap: a
+ * volume once its certificate is in, unasked, as RetIPodStateInfo: a speaker
+ * dock that never subscribes plays nothing until told. Trap: a
  * RemoteEventNotification it did not subscribe to makes the dock reset the
  * bus. */
 static IAPBool send_volume_cb(struct IAPContext* ctx) {
@@ -1465,7 +1505,7 @@ static IAPBool send_volume_cb(struct IAPContext* ctx) {
 
 /* An accessory that identified by IdentifyDeviceLingoes is asked what it
  * can say about itself, as the serial side asks one, then for its rates if
- * it is authenticated or takes digital audio; each RetAccessoryInfo then
+ * it authenticates or takes digital audio; each RetAccessoryInfo then
  * asks for the next item it offers. */
 static IAPBool send_acc_info_caps_cb(struct IAPContext* ctx) {
     struct IAPSpan               request = _iap_get_buffer_for_send_payload(ctx);
@@ -1474,7 +1514,7 @@ static IAPBool send_acc_info_caps_cb(struct IAPContext* ctx) {
     payload->type        = IAPAccInfoType_AccInfoCaps;
     ctx->acc_info_asked |= 1 << IAPAccInfoType_AccInfoCaps;
     check_ret(_iap_send_packet(ctx, IAPLingoID_General, IAPGeneralCommandID_GetAccessoryInfo, _iap_next_trans_id(ctx), request.ptr), iap_false);
-    if(ctx->phase == IAPPhase_Authed || (ctx->lingoes & IAPIdentifyDeviceLingoesLingoBits_DigitalAudio)) {
+    if(ctx->phase != IAPPhase_Connected || (ctx->lingoes & IAPIdentifyDeviceLingoesLingoBits_DigitalAudio)) {
         ctx->on_send_complete = send_sample_rate_caps_cb;
     }
     return iap_true;
@@ -1527,10 +1567,7 @@ static int32_t handle_in_auth(struct IAPContext* ctx, uint8_t lingo, uint16_t co
             alloc_response(IAPAckAccAuthSigPayload);
             response->status = IAPAckStatus_Success;
 
-            ctx->phase            = IAPPhase_Authed;
-            ctx->on_send_complete = ctx->lingoes & IAPIdentifyDeviceLingoesLingoBits_DisplayRemote ? send_volume_cb
-                                  : ctx->lingoes != 0                                            ? send_acc_info_caps_cb
-                                                                                                 : send_sample_rate_caps_cb;
+            ctx->phase = IAPPhase_Authed;
 
             return IAPGeneralCommandID_AckAccessoryAuthenticationStatus;
         } break;
@@ -1813,18 +1850,24 @@ static IAPBool push_active_event(struct IAPContext* ctx, struct IAPActiveEvent e
     return iap_false;
 }
 
+/* An ack is owed only for an announcement that went out, and only the latest
+ * one's transaction is taken: a late ack for an earlier rate must not pass
+ * for this one's */
 static IAPBool process_select_sampr(struct IAPContext* ctx, struct IAPActiveEvent* event) {
     if(ctx->waiting_for_audio_attrs_ack) {
         IAP_ERRORF("another sampr request pending");
     }
-    ctx->waiting_for_audio_attrs_ack = iap_true;
 
     struct IAPSpan                            request_span = _iap_get_buffer_for_send_payload(ctx);
     struct IAPTrackNewAudioAttributesPayload* request      = iap_span_alloc(&request_span, sizeof(*request));
-    request->sample_rate                                   = swap_32(event->sampr);
-    request->sound_check                                   = 0;
-    request->volume_adjustment                             = 0;
-    check_ret(_iap_send_packet(ctx, IAPLingoID_DigitalAudio, IAPDigitalAudioCommandID_TrackNewAudioAttributes, _iap_next_trans_id(ctx), request_span.ptr), iap_false);
+    check_ret(request != NULL, iap_false);
+    request->sample_rate       = swap_32(event->sampr);
+    request->sound_check       = 0;
+    request->volume_adjustment = 0;
+    const int32_t trans_id     = _iap_next_trans_id(ctx);
+    check_ret(_iap_send_packet(ctx, IAPLingoID_DigitalAudio, IAPDigitalAudioCommandID_TrackNewAudioAttributes, trans_id, request_span.ptr), iap_false);
+    ctx->audio_attrs_trans_id        = trans_id;
+    ctx->waiting_for_audio_attrs_ack = iap_true;
     return iap_true;
 }
 

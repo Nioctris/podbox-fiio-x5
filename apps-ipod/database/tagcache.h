@@ -310,6 +310,8 @@ struct tagcache_album {
     bool     track_repeats;      /* one of its tracks repeats a track number
                                     from 1 to 1024 of this row or an earlier
                                     row of the same album name */
+    uint16_t series_part;        /* the lowest of its tracks' series_part
+                                    (series_part.h), 0 for none */
 };
 
 static inline uint64_t tagcache_album_dir_key(const struct tagcache_album *r)
@@ -395,6 +397,9 @@ bool tagcache_tool_run(bool rebuild);
 /* tools/artcache_pb: the database read as it stands and loaded into RAM.
  * True when it is ready and loaded. */
 bool tagcache_tool_open(void);
+/* tools/database_pb --export: Export Modifications' changelog, written to the
+ * player's /.rockbox. True when written. */
+bool tagcache_tool_export(void);
 #endif
 bool tagcache_is_initialized(void);
 /* Boot has loaded the skins: the boot scan may build or update. */

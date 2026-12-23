@@ -72,7 +72,7 @@
     .endm
 #endif
 
-    .section .init.text,"ax",%progbits
+    .section .startup.text,"ax",%progbits
     .set    push
     .set    mips32
     .set    noreorder

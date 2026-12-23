@@ -13,6 +13,7 @@
 #include "database/tagcache.h"
 #include "browser.h"
 #include "widgets/list.h"               /* enum list_row_kind */
+#include "settings/menu_layout.h"
 
 #define TAGNAVI_VERSION    "#! rockbox/tagbrowser/2.0"
 #define TAGMENU_MAX_ITEMS  64
@@ -27,6 +28,8 @@ enum database_sort_albums {
     DB_SORT_ALBUMS_ARTIST_NAME,
     DB_SORT_ALBUMS_ARTIST_YEAR,
     DB_SORT_ALBUMS_ARTIST_YEAR_DESC,
+    /* A series' books by their part, then year; never a saved choice */
+    DB_SORT_ALBUMS_SERIES,
 };
 
 /* global_settings.database_sort_artists_by: how an artist list is ordered. */
@@ -40,6 +43,13 @@ enum database_sort_artists {
 enum podcast_sort_shows {
     PODCAST_SHOWS_NAME = 0,
     PODCAST_SHOWS_NEWEST,
+};
+
+/* global_settings.podcast_sort_episodes_by: how a show's own list orders its
+ * episodes. The episode state lists keep theirs. */
+enum podcast_sort_episodes {
+    PODCAST_EPISODES_NEWEST = 0,
+    PODCAST_EPISODES_OLDEST,
 };
 
 /* The parent an album list hangs under, which is what decides its order.
@@ -72,6 +82,13 @@ bool browser_db_ready(void);
 int browser_db_enter(struct browser_context* c, bool is_visible);
 void browser_db_exit(struct browser_context* c, bool is_visible);
 int browser_db_load(struct browser_context* c);
+/* The level on screen is being left for Now Playing: the next load of it
+ * reuses what is loaded, unless the level, the database or the settings
+ * have changed by then */
+void browser_db_keep_loaded(struct browser_context* c);
+/* The browser is being left: where the level on screen was, for Remember
+ * List Positions */
+void browser_db_store_position(struct browser_context *c);
 /* True when BACK should leave the browser rather than pop a level: the
  * current level is the one a main-menu shortcut entered at, and the menu it
  * would pop to is the one the shortcut existed to skip. */
@@ -153,9 +170,12 @@ struct browser_db_header {
     int kind;           /* as db_spoken counts: 0 album, 1 book, 2 show */
     char name[128];
     char artist[128];
+    char genre[64];     /* only when every track names the same one */
     int year;
     int tracks;
     int discs;          /* the highest disc number, 0 for none */
+    bool several_discs; /* the list's tracks are on more than one, which
+                           is when %LH(discs) and %Ls answer */
     long length_ms;
     unsigned int art_hash;
     int album_row;      /* tagcache_album_get()'s, which the art is keyed by */
@@ -165,6 +185,10 @@ struct browser_db_header {
  * read from disk to count its tracks. */
 bool browser_db_album_header(struct browser_context *c,
                              struct browser_db_header *h);
+/* A loaded track row's length in ms, 0 for none or any other row */
+long browser_db_row_length(struct browser_context *c, int row);
+/* The disc a loaded track row is on, 0 for none or any other row */
+int browser_db_row_disc(struct browser_context *c, int row);
 
 /* The selected row's name, as it reads on screen. */
 char *browser_db_current_entry_name(char *buf, size_t bufsize);
@@ -281,6 +305,8 @@ bool browser_db_episodes_have_notes(struct browser_context *c);
 /* Whether the list on screen is tracks newest first, numbered from the end,
  * or tracks whose order numbers nothing, not numbered at all */
 bool browser_db_counts_down(struct browser_context *c);
+/* Whether the list on screen is a show's episodes turned oldest first */
+bool browser_db_oldest_first(struct browser_context *c);
 bool browser_db_unnumbered(struct browser_context *c);
 /* What spoken word the list on screen is of, as tag_virt_spoken answers:
  * 1 books, 2 podcasts, 0 either or neither */
@@ -329,23 +355,24 @@ bool browser_db_enter_main_menu_row_on_next_load(int index);
 void browser_db_enter_menu_on_next_load(const char *menu_id);
 void browser_db_enter_menu_row_on_next_load(const char *menu_id,
                                             const char *label);
-/* The Music menu's rows, for the screen that turns them on and off
- * (screens/music_menu_config.c). Only rows the menu would actually draw are
- * enumerated, so one already hidden for another reason -- an empty submenu, or
- * Search while the database is not in RAM -- is not offered as a choice.
- *
- * 'index' is the row's position in tagnavi.config's root menu, which is what
- * global_settings.music_menu_hidden is keyed on. That mask only means anything
- * for the row set it was chosen against, so it is stored alongside
- * browser_db_root_row_signature() and discarded when the two disagree. */
-int browser_db_root_row_count(void);
-bool browser_db_get_root_row(int n, int *out_index,
-                             const unsigned char **out_name);
-int browser_db_root_row_signature(void);
-bool browser_db_root_row_is_hidden(int index);
-/* The selected Music menu row's position in tagnavi.config's root menu, or
- * -1 when the browser is not on the Music menu itself */
-int browser_db_selected_root_row(void);
+/* A main menu slot's name in config.cfg: "t:" and the row's key for one of
+ * Music's own rows, "c:" for one of the custom menu's. False past the last
+ * slot, or before the menus are parsed. And the slot a name is, or -1. */
+bool browser_db_main_menu_slot_key(int index, char *key, size_t size);
+int browser_db_main_menu_slot_of_key(const char *key);
+
+/* Music, Audiobooks and Podcasts are layouts (settings/menu_layout.c): the
+ * layout of the menu list c shows, or NULL for any other list, and the row of
+ * it at list position 'pos', or -1 */
+const struct menu_layout *browser_db_menu_layout(
+                                            const struct browser_context *c);
+int browser_db_layout_row_at(const struct browser_context *c, int pos);
+/* Edit Menus > Music (0), Audiobooks (1) or Podcasts (2), as a pointer */
+int browser_db_layout_editor(void *which);
+/* config.cfg's "music menu layout", "audiobooks layout", "podcasts layout" */
+LAYOUT_CFG_DECLARE(music_layout);
+LAYOUT_CFG_DECLARE(audiobooks_layout);
+LAYOUT_CFG_DECLARE(podcasts_layout);
 
 int browser_db_get_filename(struct browser_context* c, char *buf, int buflen);
 int browser_db_get_custom_action(struct browser_context* c);

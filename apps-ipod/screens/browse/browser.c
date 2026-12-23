@@ -90,7 +90,6 @@
 #include "widgets/list_select.h"
 #include "widgets/splash.h"
 #include "files/file_ops.h"   /* the ticked rows' Delete */
-#include "screens/music_menu_config.h"
 #include "screens/playback/quick_screen.h"
 #include "screens/shortcuts.h"
 #include "system/appevents.h"
@@ -108,6 +107,34 @@ static char lastdir[MAX_PATH];
 static int lasttable, lastextra;
 
 static bool reload_dir = false;
+
+/* The Playlists catalogue's row at list position 'pos', or -1 for a playlist
+ * file or any other list */
+static int catalog_row_at(int pos)
+{
+    struct entry *e;
+
+    if (pos < 0 || pos >= tc.special_entry_count)
+        return -1;
+    e = browser_get_entry_at(&tc, pos);
+    return e ? browser_disk_catalog_row(&tc, e->attr) : -1;
+}
+
+/* The row being carried: the catalogue's, or Music's, Audiobooks' or
+ * Podcasts' (browser_db.c) */
+static int carried_row_at(int pos)
+{
+    if (layout_carried() == browser_disk_catalog_layout())
+        return catalog_row_at(pos);
+    return browser_db_layout_row_at(&tc, pos);
+}
+
+/* Both lists' rows come from their layouts, so a reload redraws them in its
+ * order */
+static void carried_rebuild(void)
+{
+    reload_dir = true;
+}
 
 static bool start_wps = false;
 static int curr_context = false;/* id3db or tree*/
@@ -220,17 +247,20 @@ static enum themable_icons browser_get_fileicon(int selected_item, void * data)
          * the catalogue searches playlists, everything else searches files.
          *
          * Only themes that draw their own icon column override this -- Scrim
-         * and Themify_2 test for the row by name in their .sbs and use a
-         * search glyph. The rest fall through to here. */
+         * tests for the row by name in its .sbs and uses a search glyph. The
+         * rest fall through to here. */
         if (masked == FILE_ATTR_SEARCH)
             return (*local_tc->dirfilter == SHOW_M3U) ? Icon_Playlist
                                                       : Icon_Folder;
 
-        /* The Moods and Journeys rows are not file types either. They open a
-         * list, so they take the icon the catalogue's other list-opening row
-         * takes -- which is also what the themes that draw a chevron key it
-         * on. Scrim and Scrim_p override the glyph by name. */
-        if (masked == FILE_ATTR_MOODS || masked == FILE_ATTR_JOURNEYS)
+        /* The Moods, Journeys, Decades, Genres and On Repeat rows are not
+         * file types either. All but On Repeat open a list, and On Repeat
+         * plays at once, as a saved playlist does; all take the playlist
+         * icon, which the themes that draw a chevron key it on. Scrim and
+         * Scrim_p override the glyph by name. */
+        if (masked == FILE_ATTR_MOODS || masked == FILE_ATTR_JOURNEYS
+            || masked == FILE_ATTR_ON_REPEAT || masked == FILE_ATTR_DECADES
+            || masked == FILE_ATTR_GENRES || masked == FILE_ATTR_RADIO)
             return Icon_Playlist;
 
         return filetype_get_icon(entry->attr);
@@ -274,6 +304,18 @@ static int browser_get_range(int selected_item, void * data)
     if (*local_tc->dirfilter == SHOW_ID3DB)
         return browser_db_get_entry_range(&tc, selected_item);
     return -1;
+}
+
+/* Set only on a database list of several discs */
+static int browser_get_disc(int selected_item, void * data)
+{
+    return browser_db_row_disc((struct browser_context *)data, selected_item);
+}
+
+static long browser_get_length(int selected_item, void * data)
+{
+    return browser_db_row_length((struct browser_context *)data,
+                                 selected_item);
 }
 
 static const char *browser_get_description(int selected_item, void *data,
@@ -383,6 +425,26 @@ static void browser_aa_reset(void)
     for (int i = 0; i < TREE_AA_SLOTS; i++)
         browser_aa_slot[i].item = -1;
     browser_aa_victim = 0;
+    for (int i = 0; i < TREE_AA_NO_HASH; i++)
+        browser_aa_no_hash[i] = -1;
+    browser_aa_no_hash_next = 0;
+}
+
+/* After the list reloads. Its rows' slots are keyed by position, which has
+ * moved; the album header's is keyed by album-table row, which holds until
+ * the database changes, and is kept so the cover is not read again. */
+static void browser_aa_reset_rows(void)
+{
+    static int32_t seen_commit = -1;
+    static uint32_t seen_generation;
+    bool db_same = tagcache_commit_id() == seen_commit
+                   && tagcache_generation() == seen_generation;
+
+    seen_commit = tagcache_commit_id();
+    seen_generation = tagcache_generation();
+    for (int i = 0; i < TREE_AA_SLOTS; i++)
+        if (!db_same || browser_aa_slot[i].item >= 0)
+            browser_aa_slot[i].item = -1;
     for (int i = 0; i < TREE_AA_NO_HASH; i++)
         browser_aa_no_hash[i] = -1;
     browser_aa_no_hash_next = 0;
@@ -599,6 +661,19 @@ static unsigned int browser_row_art_hash(int selected_item, void *data)
     return hash;
 }
 
+unsigned int browser_artist_art_hash(unsigned int own, unsigned int cover)
+{
+    char aat[MAX_PATH];
+    bool is_fallback;
+
+    if (own && cover && global_settings.db_artist_cover
+        && art_cache_lookup_hash(own, browser_aa_size_idx, aat, sizeof(aat),
+                                 &is_fallback)
+        && is_fallback)
+        return cover;
+    return own;
+}
+
 static const struct bitmap *browser_get_albumart(int selected_item, void * data,
                                               struct dim *size,
                                               const struct img_filter *filter,
@@ -793,12 +868,31 @@ static int browser_get_file_position(char * filename)
  * Cleared when the outermost browse returns, or it would still be true over the
  * settings list and the chrome would dress that as an art list. A nested browse
  * returning must not clear it: the browse underneath is still on screen and
- * will not necessarily redraw. */
+ * will not necessarily redraw. It answers only while the activity that set it
+ * is on top: a context menu over an art list has no art, and a skin choosing
+ * by %Ld would lay it out as the art list's screen. */
 static bool db_showing_art;
+static enum current_activity db_art_activity;
+
+/* Each change below settles the bar, a whole render of it. update_dir()
+ * changes several at once, so it holds them and settles once, before the
+ * list is laid out. */
+static bool settle_held, settle_owed;
+
+static void browser_settle(void)
+{
+    if (settle_held)
+    {
+        settle_owed = true;
+        return;
+    }
+    FOR_NB_SCREENS(i)
+        sb_skin_settle(i);
+}
 
 bool browser_showing_art(void)
 {
-    return db_showing_art;
+    return db_showing_art && get_current_activity() == db_art_activity;
 }
 
 /* A skin can pick its UI viewport by %?Ld, and the status bar only renders
@@ -807,11 +901,12 @@ bool browser_showing_art(void)
  * that follows takes the viewport it chose. */
 void browser_set_showing_art(bool on)
 {
+    if (on)
+        db_art_activity = get_current_activity();
     if (on != db_showing_art)
     {
         db_showing_art = on;
-        FOR_NB_SCREENS(i)
-            sb_skin_settle(i);
+        browser_settle();
     }
 }
 
@@ -829,8 +924,7 @@ static void browser_set_showing_episodes(bool on)
     if (on != db_showing_episodes)
     {
         db_showing_episodes = on;
-        FOR_NB_SCREENS(i)
-            sb_skin_settle(i);
+        browser_settle();
     }
 }
 
@@ -844,8 +938,7 @@ static void browser_set_header(bool on)
     if (on != db_showing_header)
     {
         db_showing_header = on;
-        FOR_NB_SCREENS(i)
-            sb_skin_settle(i);
+        browser_settle();
     }
 }
 
@@ -863,6 +956,8 @@ const char *browser_header_text(int field, char *buf, size_t size)
             return db_header.name[0] ? db_header.name : NULL;
         case BROWSER_HEADER_ARTIST:
             return db_header.artist[0] ? db_header.artist : NULL;
+        case BROWSER_HEADER_GENRE:
+            return db_header.genre[0] ? db_header.genre : NULL;
         case BROWSER_HEADER_YEAR:
             if (db_header.year <= 0)
                 return NULL;
@@ -877,7 +972,7 @@ const char *browser_header_text(int field, char *buf, size_t size)
             format_time(buf, size, db_header.length_ms);
             return buf;
         case BROWSER_HEADER_DISCS:
-            if (db_header.discs <= 1)
+            if (!db_header.several_discs)
                 return NULL;
             snprintf(buf, size, "%d", db_header.discs);
             return buf;
@@ -952,7 +1047,7 @@ static int update_dir(void)
     /* the list's contents moved under us, so cached thumbnails (keyed by item
      * index) no longer describe the rows they sit in */
     if (changed)
-        browser_aa_reset();
+        browser_aa_reset_rows();
     /* if selected item is undefined */
     if (tc.selected_item == -1)
     {
@@ -973,6 +1068,7 @@ static int update_dir(void)
         }
     }
 
+    settle_held = true;
     browser_set_header(id3db && browser_db_album_header(&tc, &db_header));
 
     if (id3db)
@@ -1053,8 +1149,7 @@ static int update_dir(void)
         if (strncmp(t, last_title, sizeof(last_title) - 1))
         {
             strlcpy(last_title, t, sizeof(last_title));
-            FOR_NB_SCREENS(i)
-                sb_skin_settle(i);
+            browser_settle();
         }
     }
 
@@ -1066,6 +1161,10 @@ static int update_dir(void)
     gui_synclist_set_range_callback(list, browser_get_range);
     gui_synclist_set_count_down(list, id3db && browser_db_counts_down(&tc));
     gui_synclist_set_unnumbered(list, id3db && browser_db_unnumbered(&tc));
+    gui_synclist_set_disc_callback(list, db_showing_header
+                                         && db_header.several_discs
+                                         ? browser_get_disc : NULL);
+    gui_synclist_set_length_callback(list, id3db ? browser_get_length : NULL);
     gui_synclist_set_description_callback(list, browser_get_description);
     /* Art (cover callback + tall uniform rows) on album lists (album art) and
      * artist lists (artist art), each behind its own toggle -- so ordinary lists
@@ -1133,6 +1232,13 @@ static int update_dir(void)
         int top_item = (*tc.dirfilter == SHOW_ID3DB)
                            ? browser_db_take_pending_top_item()
                            : browser_disk_take_pending_top_item();
+
+        settle_held = false;
+        if (settle_owed)
+        {
+            settle_owed = false;
+            browser_settle();
+        }
         /* Laid out first in the viewport the skin has just chosen (an
          * album's header shortens the list), or the draw would lay it out
          * again and put the row above the cursor back. */
@@ -1323,6 +1429,12 @@ void set_current_file(const char *path)
 
 static int exit_to_new_screen(int screen)
 {
+    if (*tc.dirfilter == SHOW_ID3DB)
+    {
+        browser_db_store_position(&tc);
+        if (screen == GO_TO_WPS)
+            browser_db_keep_loaded(&tc);
+    }
     gui_synclist_scroll_stop(&browser_lists);
     list_select_end();
     return screen;
@@ -1336,24 +1448,20 @@ bool browser_left_by_menu(void)
     return left_by_menu;
 }
 
-/* A Music menu row's long press. Hide is all it has: the row is not music. */
+/* A Music, Audiobooks or Podcasts menu row's long press: moved or hidden, as
+ * a menu row is. The row is not music, so there is nothing else to offer. */
 static int music_row_menu(void)
 {
-    int index = browser_db_selected_root_row();
+    const struct menu_layout *l = browser_db_menu_layout(&tc);
+    int row = browser_db_layout_row_at(&tc, tc.selected_item);
     int ret;
-    MENUITEM_STRINGLIST(menu, ID2P(LANG_MUSIC_BROWSER), NULL, ID2P(LANG_HIDE));
 
-    if (index < 0)
+    if (!l || row < 0)
         return 0;
 
-    push_current_activity(ACTIVITY_CONTEXTMENU);
-    ret = do_menu(&menu, NULL, NULL, false);
-    if (get_current_activity() == ACTIVITY_CONTEXTMENU)
-        pop_current_activity();
+    ret = layout_hold(l, row, tc.selected_item, &browser_lists, -1);
 
-    if (ret == 0)
-        music_menu_hide_row(index);
-    return ret;
+    return ret == LAYOUT_HOLD_USB ? MENU_ATTACHED_USB : 0;
 }
 
 /** Selecting **/
@@ -1491,7 +1599,8 @@ static bool write_one(const char *path, int attr, void *data)
 
     if (!playable(attr))
         return true;
-    ok = catalog_insert_into(w->playlist, w->new_playlist, path, attr) >= 0;
+    ok = catalog_insert_quietly(w->playlist, w->new_playlist, path,
+                                attr) >= 0;
 
     w->new_playlist = false;    /* the first truncates; the rest append */
     return ok;
@@ -1500,9 +1609,13 @@ static bool write_one(const char *path, int attr, void *data)
 static int select_write(const char *playlist, bool new_playlist)
 {
     struct write_state w = { playlist, new_playlist };
+    int ret;
 
     select_acted = true;
-    return list_select_saved_each(write_one, &w) > 0 ? 0 : -1;
+    catalog_seen_count_from_zero();
+    ret = list_select_saved_each(write_one, &w) > 0 ? 0 : -1;
+    catalog_seen_report();
+    return ret;
 }
 
 static bool name_one(const char *path, int attr, void *data)
@@ -1665,6 +1778,19 @@ static int dirbrowse(void)
         oldbutton = button;
         gui_synclist_do_button(&browser_lists, &button);
         tc.selected_item = gui_synclist_get_sel_pos(&browser_lists);
+
+        /* A Playlists or Music menu row being moved: each step reloads the
+         * list, whose rows come in the layout's order */
+        if (layout_carried()
+            && (layout_carried() == browser_disk_catalog_layout()
+                || layout_carried() == browser_db_menu_layout(&tc)))
+        {
+            button = layout_carry_action(button, &browser_lists,
+                                         carried_row_at, carried_rebuild);
+            if (button == ACTION_REDRAW)
+                button = ACTION_NONE;
+            tc.selected_item = gui_synclist_get_sel_pos(&browser_lists);
+        }
 
         if (list_select_active() && select_unsafe())
             list_select_end();
@@ -1857,7 +1983,26 @@ static int dirbrowse(void)
                     && file_attr_is_row(
                         get_valid_entry(__func__, &tc, tc.selected_item)->attr
                         & FILE_ATTR_MASK))
+                {
+                    /* What it offers instead, in Playlists, is to be moved
+                     * or hidden, as a menu row is */
+                    int row = catalog_row_at(tc.selected_item);
+
+                    if (row >= 0 && !hotkey)
+                    {
+                        switch (layout_hold(browser_disk_catalog_layout(), row,
+                                            tc.selected_item, &browser_lists,
+                                            -1))
+                        {
+                            case LAYOUT_HOLD_HIDDEN:
+                                reload_dir = true;
+                                break;
+                            case LAYOUT_HOLD_USB:
+                                return exit_to_new_screen(GO_TO_ROOT);
+                        }
+                    }
                     break;
+                }
 
                 /* A podcast list's rows above its own -- Search, the
                  * episode states, Play Unplayed -- are actions, with nothing
@@ -1982,9 +2127,9 @@ static int dirbrowse(void)
             }
 
 #ifdef HAVE_HOTSWAP
+            /* A card went in or out. A folder that is gone fails to reload,
+             * and the reload below falls back to the root. */
             case SYS_FS_CHANGED:
-                /* A drive came or went. If the list was from there, that is
-                 * seen when it cannot be loaded. */
                 if (!id3db)
                     reload_dir = true;
                 break;
@@ -2375,6 +2520,21 @@ void browser_flush(void)
  * last time we looked. Survives any number of mid-connect blips and collapses
  * them into one scan. */
 static bool rescan_pending = false;
+
+#ifdef HAVE_HOTSWAP_STORAGE_AS_MAIN
+/* The card may have been changed in another device, so the directory cache
+ * is rebuilt and the library updated. */
+void browser_card_returned(void)
+{
+    if (dircache_suspended_for_usb)
+    {
+        dircache_resume();
+        dircache_suspended_for_usb = false;
+    }
+    tagcache_reinstate_ramcache();
+    tagcache_update();
+}
+#endif
 
 void browser_restore(void)
 {

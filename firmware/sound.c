@@ -24,6 +24,7 @@
 #include "config.h"
 #include "system.h"
 #include "sound.h"
+#include "kernel.h"
 
 #ifndef BOOTLOADER
 #include "settings.h" /* sound_current */
@@ -217,6 +218,7 @@ static int sound_value_to_cb(int setting, int value)
 static struct
 {
     int volume;                       /* tenth dB */
+    int dsp_gain;                     /* tenth dB */
     int balance;                      /* percent  */
 #if defined(AUDIOHW_HAVE_BASS)
     int bass;                         /* tenth dB */
@@ -234,12 +236,32 @@ static struct
 #define TONE_PRESCALER
 #endif
 
-static void set_prescaled_volume(void)
+static int (*dsp_gain_fn)(int volume);
+
+/* fn(volume) is the cut in tenths of a dB that a DSP stage makes at that
+ * volume, which the analog volume makes up; asked at every volume change */
+void sound_set_dsp_gain_fn(int (*fn)(int volume))
+{
+    dsp_gain_fn = fn;
+}
+
+/* The volume with the DSP's own cut made up. A muted volume stays muted. */
+static int with_dsp_gain(int volume)
+{
+    const int minvol = sound_value_to_cb(SOUND_VOLUME, sound_min(SOUND_VOLUME));
+    const int maxvol = sound_value_to_cb(SOUND_VOLUME, sound_max(SOUND_VOLUME));
+
+    if (volume <= minvol)
+        return volume;
+    return MIN(volume + sound_prescaler.dsp_gain, maxvol);
+}
+
+static void write_prescaled_volume(void)
 {
 #if defined(TONE_PRESCALER) || !defined(AUDIOHW_HAVE_MONO_VOLUME)
     const int minvol = sound_value_to_cb(SOUND_VOLUME, sound_min(SOUND_VOLUME));
 #endif
-    int volume = sound_prescaler.volume;
+    int volume = with_dsp_gain(sound_prescaler.volume);
 
 #if defined(TONE_PRESCALER)
     int prescale = 0;
@@ -304,6 +326,28 @@ static void set_prescaled_volume(void)
 #endif /* AUDIOHW_HAVE_LINEOUT */
 }
 
+/* The UI, an accessory's thread and the USB thread all set the volume, and a
+ * write can wait on the codec's bus while another runs. One write at a time,
+ * each from sound_prescaler as it is once the lock is held, so the last one
+ * written is the newest. Taken before the bus's own lock, whose holders never
+ * set the volume. Threads switch only where they wait, so the first caller
+ * sets it up without a race. */
+static void set_prescaled_volume(void)
+{
+    static struct mutex volume_mtx;
+    static bool volume_mtx_ready;
+
+    if (!volume_mtx_ready)
+    {
+        mutex_init(&volume_mtx);
+        volume_mtx_ready = true;
+    }
+
+    mutex_lock(&volume_mtx);
+    write_prescaled_volume();
+    mutex_unlock(&volume_mtx);
+}
+
 void sound_set_volume(int value)
 {
     if (!audio_is_initialized)
@@ -324,6 +368,8 @@ void sound_set_volume(int value)
 #endif
 
     sound_prescaler.volume = sound_value_to_cb(SOUND_VOLUME, value);
+    if (dsp_gain_fn)
+        sound_prescaler.dsp_gain = dsp_gain_fn(value);
     set_prescaled_volume();
 }
 

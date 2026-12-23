@@ -38,6 +38,10 @@
 #include "files/filetypes.h"
 #include "database/sound_index.h"
 #include "playlist/mood_screen.h"
+#include "playlist/decade_genre.h"
+#include "playlist/stations.h"
+#include "screens/playback/radio_tuner.h"
+#include "playlist/on_repeat.h"
 #include "speech/talk.h"
 #include "playlist/playlist.h"
 #include "lang.h"
@@ -52,6 +56,7 @@
 #include "skin/skin_engine.h"
 #include "skin/statusbar_skinned.h"
 #include "strnatcmp.h"
+#include "system/collate.h"
 #include "widgets/keyboard.h"
 
 #include "mv.h"
@@ -60,6 +65,7 @@
 #include "draw/viewport.h"
 #include "pathfuncs.h"
 #include "root_menu.h"
+#include "settings/menu_layout.h"
 
 /* The top row a freshly loaded directory wants shown, or -1 for no preference.
  * A list re-chooses its top row when the selection moves, not on a plain draw,
@@ -80,10 +86,15 @@ static int strnatcmp_n(const char *a, const char *b, size_t n)
     (void)n;
      return strnatcmp(a, b);
 }
-static int strnatcasecmp_n(const char *a, const char *b, size_t n)
+static int collate_natcmp_n(const char *a, const char *b, size_t n)
 {
     (void)n;
-     return strnatcasecmp(a, b);
+    return collate_natcmp(a, b);
+}
+static int collate_cmp_n(const char *a, const char *b, size_t n)
+{
+    (void)n;
+    return collate_cmp(a, b);
 }
 
 int browser_disk_build_playlist(struct browser_context* c, int start_index)
@@ -300,6 +311,52 @@ static int compare(const void* p1, const void* p2)
     return 0; /* never reached */
 }
 
+/* The Playlists catalogue's head rows as a layout (settings/menu_layout.c):
+ * which are shown, and in what order. Search stays. Files' root has the
+ * Search row alone, and the same code draws it. */
+static const struct layout_row playlists_rows[] = {
+    { LAYOUT_KEY("search"),   LANG_DB_SEARCH, LAYOUT_KEEP },
+    { LAYOUT_KEY("onrepeat"), LANG_ON_REPEAT, 0 },
+    { LAYOUT_KEY("radio"),    LANG_RADIO,     0 },
+    { LAYOUT_KEY("moods"),    LANG_MOODS,     0 },
+    { LAYOUT_KEY("journeys"), LANG_JOURNEYS,  0 },
+    { LAYOUT_KEY("decades"),  LANG_DECADES,   0 },
+    { LAYOUT_KEY("genres"),   LANG_GENRES,    0 },
+};
+static const int playlists_attrs[] = {
+    FILE_ATTR_SEARCH, FILE_ATTR_ON_REPEAT, FILE_ATTR_RADIO, FILE_ATTR_MOODS,
+    FILE_ATTR_JOURNEYS, FILE_ATTR_DECADES, FILE_ATTR_GENRES,
+};
+_Static_assert(ARRAYLEN(playlists_attrs) == ARRAYLEN(playlists_rows),
+               "a row type for each catalogue row");
+
+static const struct menu_layout playlists_layout = {
+    playlists_rows, ARRAYLEN(playlists_rows), true,
+    &global_settings.playlists_layout, NULL, 0,
+};
+
+LAYOUT_CFG_HANDLERS(playlists_layout, playlists_layout)
+
+int playlists_layout_editor(void)
+{
+    return layout_editor(&playlists_layout, str(LANG_PLAYLISTS), NULL, NULL);
+}
+
+const struct menu_layout *browser_disk_catalog_layout(void)
+{
+    return &playlists_layout;
+}
+
+int browser_disk_catalog_row(const struct browser_context *c, int attr)
+{
+    if (*c->dirfilter != SHOW_M3U || c->dirlevel != 0)
+        return -1;
+    for (int k = 0; k < (int)ARRAYLEN(playlists_attrs); k++)
+        if (playlists_attrs[k] == (attr & FILE_ATTR_MASK))
+            return k;
+    return -1;
+}
+
 /* load and sort directory into the tree's cache. returns NULL on failure. */
 int browser_disk_load(struct browser_context* c, const char* tempdir)
 {
@@ -314,6 +371,21 @@ int browser_disk_load(struct browser_context* c, const char* tempdir)
 
     if (!c->is_browsing)
         c->browse = NULL;
+
+    /* Asked before the directory is opened and the cache locked: answering
+     * may mean reading the playback log */
+    bool search_rows = !tempdir && c->dirlevel == 0 && c->browse
+                       && (c->browse->flags & BROWSE_SEARCH_ROW);
+    bool on_repeat = false, decades = false, genres = false, radio = false;
+    if (search_rows && *c->dirfilter == SHOW_M3U)
+    {
+        if (!on_repeat_known())
+            splash(0, ID2P(LANG_WAIT));
+        on_repeat = on_repeat_offered(true);
+        decades = decade_genre_offered(DECADE_GENRE_DECADES);
+        genres = decade_genre_offered(DECADE_GENRE_GENRES);
+        radio = stations_offered();
+    }
 
     if (tempdir)
         dir = opendir(tempdir);
@@ -339,41 +411,42 @@ int browser_disk_load(struct browser_context* c, const char* tempdir)
      * it has no directory entry behind it, and every filter in that loop is
      * about what a real one contains. */
     c->special_entry_count = 0;
-    if (!tempdir && c->dirlevel == 0 && c->browse
-        && (c->browse->flags & BROWSE_SEARCH_ROW))
+    if (search_rows)
     {
-        struct { int attr; int lang; } rows[3];
-        int nrows = 0, n;
+        /* Moods and Journeys, because what they build is a playlist and this
+         * is where the playlists are. Only with an engine switched on and an
+         * index to read: without both they would open on an apology. */
+        bool engine = *c->dirfilter == SHOW_M3U
+                      && global_settings.playlist_engine
+                      && sound_index_exists();
+        /* Which rows can be offered, by playlists_rows[]. On Repeat reads the
+         * playback log, and Decades and Genres the database's tags, so those
+         * are offered without the engine -- each only when it has something
+         * that can fill a playlist. Radio plays the generated playlists as
+         * stations. */
+        const bool have[ARRAYLEN(playlists_rows)] = {
+            true, on_repeat, radio, engine, engine, decades, genres,
+        };
 
-        rows[nrows].attr = FILE_ATTR_SEARCH;
-        rows[nrows++].lang = LANG_DB_SEARCH;
-
-        /* The playlist catalogue gets two more, because what they build is a
-         * playlist and this is where the playlists are. Only with an engine
-         * switched on and an index to read: without both they would open on
-         * an apology. */
-        if (*c->dirfilter == SHOW_M3U && global_settings.playlist_engine
-            && sound_index_exists())
+        for (int pos = 0; pos < playlists_layout.count; pos++)
         {
-            rows[nrows].attr = FILE_ATTR_MOODS;
-            rows[nrows++].lang = LANG_MOODS;
-            rows[nrows].attr = FILE_ATTR_JOURNEYS;
-            rows[nrows++].lang = LANG_JOURNEYS;
-        }
+            int k = layout_row_at(&playlists_layout, pos);
+            struct entry* dptr;
+            const char *label;
+            int len;
 
-        for (n = 0; n < nrows; n++)
-        {
-            struct entry* dptr = browser_get_entry_at(c, files_in_dir);
-            const char *label = str(rows[n].lang);
-            int len = strlen(label);
-
+            if (!have[k] || layout_hidden(&playlists_layout, k))
+                continue;
+            dptr = browser_get_entry_at(c, files_in_dir);
+            label = str(playlists_rows[k].lang_id);
+            len = strlen(label);
             if (!dptr
                 || name_buffer_used + len + 1 > c->cache.name_buffer_size)
             {
                 break;
             }
 
-            dptr->attr = rows[n].attr;
+            dptr->attr = playlists_attrs[k];
             dptr->time_write = 0;
             dptr->name = (char *)core_get_data(c->cache.name_buffer_handle)
                          + name_buffer_used;
@@ -414,6 +487,10 @@ int browser_disk_load(struct browser_context* c, const char* tempdir)
             (info.attribute & ATTR_HIDDEN))) {
             continue;
         }
+        /* macOS's AppleDouble files, even with all shown: a folder inserted
+         * as a playlist is read with SHOW_ALL */
+        if (entry->d_name[0] == '.' && entry->d_name[1] == '_')
+            continue;
 
         if (*c->dirfilter == SHOW_PLUGINS && (dptr->attr & ATTR_DIRECTORY) &&
             (dptr->attr &
@@ -487,9 +564,9 @@ int browser_disk_load(struct browser_context* c, const char* tempdir)
     else
     {
         if (global_settings.interpret_numbers == SORT_INTERPRET_AS_NUMBER)
-            cmp_data._compar = strnatcasecmp_n;
+            cmp_data._compar = collate_natcmp_n;
         else
-            cmp_data._compar = strncasecmp;
+            cmp_data._compar = collate_cmp_n;
     }
 
     /* The Search row sorts nowhere: it is not a filename and it has to stay at
@@ -640,7 +717,6 @@ int browser_disk_enter(struct browser_context* c)
         c->selected_item=0;
     }
     else {
-        int seed = current_tick;
         bool play = false;
         int start_index=0;
 
@@ -666,6 +742,19 @@ int browser_disk_enter(struct browser_context* c)
             case FILE_ATTR_JOURNEYS:
                 return mood_screen_pick((file_attr & FILE_ATTR_MASK)
                                         == FILE_ATTR_JOURNEYS);
+
+            case FILE_ATTR_ON_REPEAT:
+                return on_repeat_play();
+
+            case FILE_ATTR_RADIO:
+                return radio_tuner();
+
+            case FILE_ATTR_DECADES:
+            case FILE_ATTR_GENRES:
+                return decade_genre_pick((file_attr & FILE_ATTR_MASK)
+                                         == FILE_ATTR_DECADES
+                                         ? DECADE_GENRE_DECADES
+                                         : DECADE_GENRE_GENRES);
 
             case FILE_ATTR_M3U:
                 play = browser_disk_play_playlist(c->currdir, file->name);
@@ -707,7 +796,7 @@ int browser_disk_enter(struct browser_context* c)
                         start_index = browser_disk_build_playlist(c, c->selected_item);
                         if (global_settings.playlist_shuffle)
                         {
-                            start_index = playlist_shuffle(seed, start_index);
+                            start_index = playlist_shuffle(0, start_index);
                             /* when shuffling dir.: play all files
                                even if the file selected by user is
                                not the first one */
@@ -763,7 +852,8 @@ int browser_disk_enter(struct browser_context* c)
 
                 /* firmware file */
             case FILE_ATTR_MOD:
-                ui_set_working(true);
+                /* No ui_set_working(): its status bar redraw clears the list
+                 * the restart card is drawn over */
                 audio_hard_stop();
                 rolo_load(buf);
                 break;

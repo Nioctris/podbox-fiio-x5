@@ -76,6 +76,7 @@
 #include "lang.h"
 #include "speech/language.h"
 #include "powermgmt.h"
+#include "idle_sleep.h"
 #include "button.h"
 #include "widgets/keyboard.h"
 #include "version.h"
@@ -109,6 +110,10 @@ static long lasttime = 0;
 #define SYSTEM_STATUS_UPDATE_TICKS (HZ * 60 * 5) /* flush every 5 minutes */
 
 #include "dsp_proc_settings.h"
+#include "room.h"
+#include "vinyl.h"
+#include "valve.h"
+#include "vspeakers.h"
 #include "audio/playback.h"
 #include "screens/browse/browser.h"    /* browser_albumart_invalidate */
 #include "screens/covers/album_covers.h" /* the year sort carry-over */
@@ -117,6 +122,12 @@ static long lasttime = 0;
 #include "system/debug_log.h"
 #include "pcm_sampr.h"
 #include "screens/settings/eq_settings.h"  /* eq_apply */
+#include "screens/settings/eq_correction.h" /* eq_correction_forget */
+#include "screens/settings/hearing_correction.h" /* hearing_apply */
+#include "system/output_sound.h"
+#ifdef HAVE_LCD_COLOUR_MODE
+#include "system/screen_colour.h"
+#endif
 
 #ifdef LOGF_ENABLE
 static char *debug_get_flags(uint32_t flags);
@@ -145,8 +156,14 @@ static void rename_temp_file(const char *tempfile,
     */
     if (file_exists(tempfile))
     {
+        /* each name is removed before another file takes it: renamed over,
+           a name is held twice until the file it replaces is gone, and a
+           power cut between leaves two entries on one file */
         if (oldfile != NULL && file_exists(file))
+        {
+            remove(oldfile);
             rename(file, oldfile);
+        }
         rename(tempfile, file);
     }
 }
@@ -372,6 +389,23 @@ bool copy_filename_setting(char *buf, size_t buflen, const char *input,
     return true;
 }
 
+/* The colour settings that take a palette word as well as rrggbb: the
+ * dialog's, which dialog.c resolves against the album at each draw. Others
+ * stay plain -- the theme's own pair is what the album's colours map from. */
+static bool rgb_takes_words(const void *p)
+{
+    return p == &global_settings.dialog_box_fg
+        || p == &global_settings.dialog_box_bg
+        || p == &global_settings.dialog_box_border
+        || p == &global_settings.dialog_btn_fg
+        || p == &global_settings.dialog_btn_bg
+        || p == &global_settings.dialog_btn_border
+        || p == &global_settings.dialog_btn_fg_sel
+        || p == &global_settings.dialog_btn_bg_sel
+        || p == &global_settings.dialog_btn_border_sel
+        || p == &global_settings.dialog_box_shadow_color;
+}
+
 bool string_to_cfg(const char *name, char* value, bool *theme_changed)
 {
     const struct settings_list *setting = find_setting_by_cfgname(name);
@@ -393,7 +427,10 @@ bool string_to_cfg(const char *name, char* value, bool *theme_changed)
     case F_T_UINT:
         if (flags & F_RGB)
         {
-            hex_to_rgb(value, (int*)setting->setting);
+            if (!rgb_takes_words(setting->setting)
+                || !color_setting_word(value, setting->setting,
+                                       (int*)setting->setting))
+                hex_to_rgb(value, (int*)setting->setting);
             logf("Val: %s\r\n", value);
         }
         else
@@ -522,7 +559,7 @@ static bool config_is_theme(int fd, char *line, int line_size)
 /** Theme-local appearance overrides **/
 
 /* Every setting a theme load resets before reading the theme, and so also
- * every setting the overlay is allowed to carry.
+ * every setting the overlay may carry and Save Theme Settings writes.
  *
  * The union of the two flags, not either alone. F_THEMESETTING is the honest
  * description of "describes the look" and is what the wider reset is for -- a
@@ -648,6 +685,8 @@ static void set_theme_file(const char *file)
 static void read_config_lines(int fd, char *line, int line_size,
                               bool *theme_changed, bool mark)
 {
+    bool named_strength = false;
+
     while (read_line(fd, line, line_size) > 0)
     {
         char *name, *value;
@@ -657,11 +696,23 @@ static void read_config_lines(int fd, char *line, int line_size,
 
         /* name was not a valid setting; the old "openplugin" config line is
          * ignored now that the plugin system is gone */
+        if (!strcasecmp(name, "compressor"))
+        {
+            int strength;
+            named_strength = cfg_string_to_int(find_setting_by_cfgname(name),
+                                               &strength, value);
+        }
         string_to_cfg(name, value, theme_changed);
 
         if (mark)
             mark_tweak(find_setting_by_cfgname(name));
     }
+
+    /* A file that names the compressor's strength as Off or a preset gets
+     * it, whether or not it lists the six; the player writes them to agree */
+    if (named_strength &&
+        global_settings.compressor_strength != COMPRESSOR_CUSTOM)
+        compressor_strength_take(global_settings.compressor_strength);
 }
 
 /* The overlay, read after the theme's own .cfg and before anything is applied.
@@ -874,6 +925,8 @@ void cfg_to_string(const struct settings_list *setting, char* buf, int buf_len)
             if (setting->flags & F_RGB)
             {
                 int colour = *(int*)setting->setting;
+                if (color_word_format(colour, buf, buf_len))
+                    break;
                 snprintf(buf,buf_len,"%02x%02x%02x",
                             (int)RGB_UNPACK_RED(colour),
                             (int)RGB_UNPACK_GREEN(colour),
@@ -1000,8 +1053,22 @@ static bool settings_write_config(const char* filename, int options)
     for(i=0; i<nb_settings; i++)
     {
         const struct settings_list *setting = &settings[i];
+        struct settings_list held;
         if (!setting->cfg_name || (setting->flags & F_DEPRECATED))
             continue;
+
+        /* config.cfg keeps the headphones' sound while an output plays a
+         * set of its own */
+        if (options == SETTINGS_SAVE_CHANGED || options == SETTINGS_SAVE_ALL)
+        {
+            const void *hp = output_sound_headphones_value(setting->setting);
+            if (hp)
+            {
+                held = *setting;
+                held.setting = (void *)hp;
+                setting = &held;
+            }
+        }
 
         switch (options)
         {
@@ -1014,7 +1081,9 @@ static bool settings_write_config(const char* filename, int options)
                     continue;
                 break;
             case SETTINGS_SAVE_THEME:
-                if (!(setting->flags & F_THEMESETTING))
+                /* Everything loading the file resets, or it reads back
+                 * as the default */
+                if (!(setting->flags & F_THEME_RESET_MASK))
                     continue;
                 break;
             case SETTINGS_SAVE_EQPRESET:
@@ -1028,6 +1097,19 @@ static bool settings_write_config(const char* filename, int options)
             case SETTINGS_SAVE_THEME_OVERLAY:
                 /* Only what the user changed by hand under this theme. */
                 if (!is_tweaked(setting))
+                    continue;
+                break;
+            case SETTINGS_SAVE_SOUND_PROFILE:
+                /* Crossfade and the playback frequency are left out:
+                 * changing either remakes the audio buffer */
+                if (!(setting->flags & (F_SOUNDSETTING|F_EQSETTING))
+                    || (setting->flags & F_RESUMESETTING)
+                    || setting->setting == &global_settings.crossfade
+                    || setting->setting == &global_settings.play_frequency)
+                    continue;
+                break;
+            case SETTINGS_SAVE_LISTENING:
+                if (!output_sound_is_listening(setting->setting))
                     continue;
                 break;
             case SETTINGS_SAVE_ALL:
@@ -1049,10 +1131,15 @@ static bool settings_write_config(const char* filename, int options)
     if (close(fd) < 0)
         ok = false;
 
-    if (!ok || rename(part, filename) < 0)
-    {
+    /* removed first, as in rename_temp_file(); once it is gone, a failed
+     * rename keeps the part file, the only copy left */
+    if (!ok)
         remove(part);
-        ok = false;
+    else
+    {
+        remove(filename);
+        if (rename(part, filename) < 0)
+            ok = false;
     }
     mutex_unlock(&settings_line_mtx);
     return ok;
@@ -1137,8 +1224,19 @@ int settings_save(void)
     logf("%s", __func__);
     /* remove any oustanding status_cb we will call it in the config_block_cb */
     unregister_storage_idle_func(flush_global_status_callback, false);
-    register_storage_idle_func(flush_config_block_callback);
+    /* soon, as a reset loses what is not written */
+    register_storage_idle_func_soon(flush_config_block_callback);
     return 0;
+}
+
+bool settings_write_sound_profile(const char *path)
+{
+    return settings_write_config(path, SETTINGS_SAVE_SOUND_PROFILE);
+}
+
+bool settings_write_listening(const char *path)
+{
+    return settings_write_config(path, SETTINGS_SAVE_LISTENING);
 }
 
 bool settings_save_config(int options)
@@ -1150,11 +1248,15 @@ bool settings_save_config(int options)
 bool settings_save_config_as(int options, char *filename, size_t len)
 {
     const char *folder, *namebase;
+    /* The names offered are cased as the wheel keyboard types, so a letter
+     * retyped in one matches the rest: capitals alone unless Capitalise
+     * Words is on. EQ is the same either way. */
+    bool words = global_settings.capitalise_words;
     switch (options)
     {
         case SETTINGS_SAVE_THEME:
             folder = THEME_DIR;
-            namebase = "theme";
+            namebase = words ? "Theme" : "THEME";
             break;
         case SETTINGS_SAVE_EQPRESET:
             folder = EQS_DIR;
@@ -1162,33 +1264,30 @@ bool settings_save_config_as(int options, char *filename, size_t len)
             break;
         case SETTINGS_SAVE_SOUND:
             folder = ROCKBOX_DIR;
-            namebase = "sound";
+            namebase = words ? "Sound" : "SOUND";
             break;
         default:
             folder = ROCKBOX_DIR;
-            namebase = "config";
+            namebase = words ? "Config" : "CONFIG";
             break;
     }
     const char *made = create_numbered_filename(filename, folder, namebase,
                                                 ".cfg", 2 IF_CNFN_NUM_(, NULL));
 
-    /* An EQ preset is named, not placed: the keyboard shows the name alone
-     * and the file always goes in EQS_DIR. */
-    if (options == SETTINGS_SAVE_EQPRESET)
-    {
-        char name[MAX_FILENAME];
+    /* A file is named, not placed: the keyboard shows the name alone and the
+     * file always goes in its folder. */
+    char name[MAX_FILENAME];
 
-        strmemccpy(name, made ? strrchr(made, '/') + 1 : namebase,
-                   sizeof name);
-        if (made)
-            name[strlen(name) - 4] = '\0';      /* ".cfg" */
-        if (kbd_input(name, sizeof name, NULL) || !name[0])
-            return false;
-        snprintf(filename, len, "%s/%s.cfg", folder, name);
-    }
-    /* allow user to modify filename */
-    else if (kbd_input(filename, len, NULL))
+    strmemccpy(name, made ? strrchr(made, '/') + 1 : namebase, sizeof name);
+    if (made)
+        name[strlen(name) - 4] = '\0';      /* ".cfg" */
+    if (dialog_input(str(options == SETTINGS_SAVE_EQPRESET ? LANG_EQUALIZER_SAVE
+                         : options == SETTINGS_SAVE_THEME ? LANG_SAVE_THEME
+                         : options == SETTINGS_SAVE_SOUND ? LANG_SAVE_SOUND
+                         : LANG_SAVE_SETTINGS), name, sizeof name)
+        || !name[0])
         return false;
+    snprintf(filename, len, "%s/%s.cfg", folder, name);
 
     if (settings_write_config(filename, options))
     {
@@ -1243,7 +1342,7 @@ void sound_settings_apply(void)
     sound_set(SOUND_TREBLE_CUTOFF, global_settings.treble_cutoff);
 #endif
 #ifdef AUDIOHW_HAVE_FILTER_ROLL_OFF
-    sound_set_filter_roll_off(global_settings.roll_off);
+    sound_set(SOUND_FILTER_ROLL_OFF, global_settings.roll_off);
 #endif
 }
 
@@ -1263,6 +1362,39 @@ static int ui_heading_font_id = -1;
 int font_get_ui_heading(void)
 {
     return ui_heading_font_id;
+}
+
+/* The theme's small font ('font small'); -1 when it names none */
+static int ui_small_font_id = -1;
+
+int font_get_ui_small(void)
+{
+    if (ui_small_font_id >= 0)
+        return ui_small_font_id;
+    return screens[SCREEN_MAIN].getuifont();
+}
+
+/* One of the theme's extra fonts into *id, unloaded when `file` names none;
+ * a font that fails to load leaves *id negative */
+static void reload_ui_font(int *id, const unsigned char *file)
+{
+    char buf[MAX_PATH];
+
+    if (file[0] && file[0] != '-')
+    {
+        snprintf(buf, sizeof buf, FONT_DIR "/%s.fnt", file);
+        if (*id < 0 || !font_filename_matches_loaded_id(*id, buf))
+        {
+            if (*id >= 0)
+                font_unload(*id);
+            *id = font_load(buf);
+        }
+    }
+    else if (*id >= 0)
+    {
+        font_unload(*id);
+        *id = -1;
+    }
 }
 
 static int clamp_int(int v, int lo, int hi)
@@ -1292,6 +1424,8 @@ static void settings_apply_dialog_style(void)
 
     s.box_border_width     = clamp_int(global_settings.dialog_box_border_width,
                                        0, 16);
+    s.box_radius           = clamp_int(global_settings.dialog_box_radius,
+                                       0, 16);
     s.box_margin           = clamp_int(global_settings.dialog_box_margin,
                                        0, LCD_WIDTH / 4);
     s.button_border_width  = clamp_int(global_settings.dialog_btn_border_width,
@@ -1301,7 +1435,7 @@ static void settings_apply_dialog_style(void)
     /* Shadow with the metrics, not with the palette below: it applies whatever
      * dialog_colors says, so a theme need not turn the other nine on to set
      * it. */
-    s.box_shadow_offset    = clamp_int(global_settings.dialog_box_shadow,
+    s.box_shadow_size      = clamp_int(global_settings.dialog_box_shadow,
                                        0, 32);
     s.box_shadow_color     = global_settings.dialog_box_shadow_color;
 
@@ -1319,24 +1453,19 @@ static void settings_apply_dialog_style(void)
     }
     else if (global_settings.dialog_colors == DIALOG_COLORS_AUTO)
     {
-        /* The album's own two colours, and one strong shape: the selected
-         * button, filled with the text colour. The box is a slightly lifted
-         * surface, and every outline a muted tint of the text, so nothing
-         * else competes with the selection. The lift is bounded in dialog.c
-         * so the text on it stays legible. A shadow colour left at its
-         * default black becomes the background's own shade, soft on a light
-         * album; a theme that names one keeps it. */
+        /* The built-in screens' palette, and one strong shape: the selected
+         * button, in the accent. The box is a card a little off the ground
+         * with a hairline edge, and an unselected button a well with no
+         * outline, so nothing else competes with the selection. */
         s.box_fg                       = DIALOG_COLOR_FG;
         s.box_bg                       = DIALOG_COLOR_SURFACE;
         s.box_border_color             = DIALOG_COLOR_TINT;
         s.button_fg                    = DIALOG_COLOR_FG;
-        s.button_bg                    = DIALOG_COLOR_SURFACE;
-        s.button_border_color          = DIALOG_COLOR_TINT;
+        s.button_bg                    = DIALOG_COLOR_WELL;
+        s.button_border_color          = DIALOG_COLOR_WELL;
         s.button_fg_selected           = DIALOG_COLOR_ON_ACCENT;
         s.button_bg_selected           = DIALOG_COLOR_ACCENT;
         s.button_border_color_selected = DIALOG_COLOR_ACCENT;
-        if (s.box_shadow_color == LCD_BLACK)
-            s.box_shadow_color         = DIALOG_COLOR_SHADE;
     }
 
     dialog_set_default_style(&s);
@@ -1373,6 +1502,59 @@ void tv_standard_set(int standard)
 #endif
 #endif /* HAVE_COMPOSITE_VIDEO_OUT */
 
+void settings_apply_dsp(void)
+{
+    replaygain_update();
+    dsp_dither_enable(global_settings.dithering_enabled);
+    settings_apply_listening();
+}
+
+void settings_apply_listening(void)
+{
+    dsp_vinyl_set_noise(global_settings.vinyl_noise);
+    dsp_vinyl_set_wow(global_settings.vinyl_wow);
+    dsp_vinyl_enable(global_settings.vinyl);
+    dsp_set_crossfeed_angle(global_settings.crossfeed_angle);
+    dsp_set_crossfeed_type(global_settings.crossfeed);
+    dsp_set_crossfeed_direct_gain(global_settings.crossfeed_direct_gain);
+    dsp_set_crossfeed_cross_params(global_settings.crossfeed_cross_gain,
+                                   global_settings.crossfeed_hf_attenuation,
+                                   global_settings.crossfeed_hf_cutoff);
+    dsp_room_set_level(global_settings.room_level);
+    dsp_room_set_reflections(global_settings.room_reflections);
+    dsp_room_set_tail(global_settings.room_tail);
+    dsp_room_set_preset(global_settings.room);
+
+    /* Configure software equalizer, hardware eq is handled in audio_init() */
+    dsp_set_eq_light_rounding(global_settings.eq_light_rounding);
+    eq_apply();
+
+    dsp_surround_set_balance(global_settings.surround_balance);
+    dsp_surround_set_cutoff(global_settings.surround_fx1, global_settings.surround_fx2);
+    dsp_surround_mix(global_settings.surround_mix);
+    dsp_surround_side_only(global_settings.surround_method2);
+    dsp_surround_enable(global_settings.surround_enabled);
+    dsp_afr_enable(global_settings.afr_enabled);
+    dsp_pbe_precut(global_settings.pbe_precut);
+    dsp_pbe_enable(global_settings.pbe);
+    compressor_strength_sync();
+    dsp_set_compressor(&global_settings.compressor_settings);
+    dsp_valve_set_sag(global_settings.valve_sag);
+    dsp_valve_set_preset(global_settings.valve_amp);
+    valve_set_drive(global_settings.valve_drive);
+    loudness_set_reference(global_settings.loudness_reference);
+    loudness_enable(global_settings.loudness);
+    hearing_apply();
+}
+
+#ifdef USB_ENABLE_IAP
+/* Identify As's choice, numbered from the first identity it offers */
+void iap_identity_set(int choice)
+{
+    usb_set_identity(choice + USB_IDENTITY_FIRST);
+}
+#endif
+
 void settings_apply(bool read_disk)
 {
     logf("%s", __func__);
@@ -1387,6 +1569,12 @@ void settings_apply(bool read_disk)
 
     lcd_scroll_speed(global_settings.scroll_speed);
     backlight_set_brightness(global_settings.brightness);
+#ifdef HAVE_LCD_CONTRAST
+    lcd_set_contrast(global_settings.contrast);
+#endif
+#ifdef HAVE_LCD_COLOUR_MODE
+    screen_colour_apply();
+#endif
     backlight_set_timeout(global_settings.backlight_timeout);
     backlight_set_timeout_plugged(global_settings.backlight_timeout_plugged);
 #if defined(HAVE_BACKLIGHT_FADING_INT_SETTING)
@@ -1403,10 +1591,35 @@ void settings_apply(bool read_disk)
 #ifdef HAVE_MIKEY_REMOTE
     mikey_set_track_skip(global_settings.remote_track_skip);
 #endif
+#ifdef HAVE_ACCESSORY_SUPPLY
+    accessory_supply_set(global_settings.accessory_supply);
+#endif
+#ifdef HAVE_LINEOUT_POWEROFF
+    lineout_set(global_settings.lineout_active);
+#endif
+#ifdef HAVE_CODEC_SUPPLY_LEVEL
+    /* The supply's step reaches the headphones: as its callback, not while
+     * a track is playing or paused */
+    if (!(audio_status() & AUDIO_STATUS_PLAY))
+        codec_supply_set(global_settings.codec_supply_full);
+#endif
+    /* Setting the rate restarts the serial line's rate detection, so it is
+     * set only when it changes, not on every theme load with a dock talking */
+#ifdef IPOD_ACCESSORY_PROTOCOL
+    static int applied_bitrate = -1;
+    if (global_settings.serial_bitrate != applied_bitrate)
+    {
+        applied_bitrate = global_settings.serial_bitrate;
+        iap_bitrate_set(applied_bitrate);
+    }
+#endif
 
 #if BATTERY_CAPACITY_INC > 0
     /* only call if it's really exchangable */
     set_battery_capacity(global_settings.battery_capacity);
+#endif
+#ifdef HAVE_IDLE_SLEEP
+    idle_sleep_set_poweroff(global_settings.sleep_poweroff);
 #endif
 
     lcd_update(); /* refresh after flipping the screen */
@@ -1443,42 +1656,10 @@ void settings_apply(bool read_disk)
         /* Optional shared bold UI font (font_get_ui_bold()). Loaded here right
          * after the UI font so it and its consumers (album covers, USB screen)
          * share a single font-buffer slot rather than each loading their own. */
-        if (global_settings.bold_font_file[0]
-            && global_settings.bold_font_file[0] != '-')
-        {
-            snprintf(buf, sizeof buf, FONT_DIR "/%s.fnt",
-                     global_settings.bold_font_file);
-            if (ui_bold_font_id < 0
-                || !font_filename_matches_loaded_id(ui_bold_font_id, buf))
-            {
-                if (ui_bold_font_id >= 0)
-                    font_unload(ui_bold_font_id);
-                ui_bold_font_id = font_load(buf); /* <0 -> falls back to UI font */
-            }
-        }
-        else if (ui_bold_font_id >= 0)
-        {
-            font_unload(ui_bold_font_id);
-            ui_bold_font_id = -1;
-        }
-        if (global_settings.heading_font_file[0]
-            && global_settings.heading_font_file[0] != '-')
-        {
-            snprintf(buf, sizeof buf, FONT_DIR "/%s.fnt",
-                     global_settings.heading_font_file);
-            if (ui_heading_font_id < 0
-                || !font_filename_matches_loaded_id(ui_heading_font_id, buf))
-            {
-                if (ui_heading_font_id >= 0)
-                    font_unload(ui_heading_font_id);
-                ui_heading_font_id = font_load(buf);
-            }
-        }
-        else if (ui_heading_font_id >= 0)
-        {
-            font_unload(ui_heading_font_id);
-            ui_heading_font_id = -1;
-        }
+        reload_ui_font(&ui_bold_font_id, global_settings.bold_font_file);
+        reload_ui_font(&ui_heading_font_id,
+                       global_settings.heading_font_file);
+        reload_ui_font(&ui_small_font_id, global_settings.small_font_file);
         /* Loadable keyboard layouts are gone (click-wheel editor); the
          * kbd_file setting is inert. */
         /* With no .lng, or one that fails to load, the strings are reset to
@@ -1515,6 +1696,7 @@ void settings_apply(bool read_disk)
         CHART(">read_color_theme_file");
         read_color_theme_file();
         CHART("<read_color_theme_file");
+        eq_correction_forget();     /* a file may have changed over USB */
     }
     screens[SCREEN_MAIN].set_foreground(global_settings.fg_color);
     screens[SCREEN_MAIN].set_background(global_settings.bg_color);
@@ -1528,26 +1710,7 @@ void settings_apply(bool read_disk)
     /* before crossfade */
     audio_set_playback_frequency(global_settings.play_frequency);
     audio_set_crossfade(global_settings.crossfade);
-    replaygain_update();
-    dsp_set_crossfeed_type(global_settings.crossfeed);
-    dsp_set_crossfeed_direct_gain(global_settings.crossfeed_direct_gain);
-    dsp_set_crossfeed_cross_params(global_settings.crossfeed_cross_gain,
-                                   global_settings.crossfeed_hf_attenuation,
-                                   global_settings.crossfeed_hf_cutoff);
-
-    /* Configure software equalizer, hardware eq is handled in audio_init() */
-    eq_apply();
-
-    dsp_dither_enable(global_settings.dithering_enabled);
-    dsp_surround_set_balance(global_settings.surround_balance);
-    dsp_surround_set_cutoff(global_settings.surround_fx1, global_settings.surround_fx2);
-    dsp_surround_mix(global_settings.surround_mix);
-    dsp_surround_enable(global_settings.surround_enabled);
-    dsp_afr_enable(global_settings.afr_enabled);
-    dsp_pbe_precut(global_settings.pbe_precut);
-    dsp_pbe_enable(global_settings.pbe);
-    dsp_set_compressor(&global_settings.compressor_settings);
-
+    settings_apply_dsp();
 
     set_backlight_filter_keypress(global_settings.bl_filter_first_keypress);
     set_selective_backlight_actions(global_settings.bl_selective_actions,
@@ -1555,7 +1718,9 @@ void settings_apply(bool read_disk)
                                     global_settings.bl_filter_first_keypress);
     backlight_set_on_button_hold(global_settings.backlight_on_button_hold);
 
+#ifdef HAVE_LCD_SLEEP_SETTING
     lcd_set_sleep_after_backlight_off(global_settings.lcd_sleep_after_backlight_off);
+#endif
 
 
 
@@ -1574,11 +1739,13 @@ void settings_apply(bool read_disk)
      * setting is changed -- while on, HID takes the endpoint a 5G's sound
      * card needs in mass-storage mode. */
     usb_set_hid(global_settings.usb_hid);
+#ifdef IPOD_ACCESSORY_PROTOCOL
     iap_enable(global_settings.iap_enabled);
+#endif
 #ifdef USB_ENABLE_IAP
     usb_set_iap(global_settings.iap_enabled);
     usb_set_iap2_mode(global_settings.iap2_mode);
-    usb_set_identity(global_settings.iap_identity);
+    iap_identity_set(global_settings.iap_identity);
 #endif
 #ifdef HAVE_COMPOSITE_VIDEO_OUT
     settings_apply_tv_out();

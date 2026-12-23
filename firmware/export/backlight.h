@@ -33,6 +33,15 @@ bool is_backlight_on(bool ignore_always_off);
 void backlight_on_ignore(bool value, int timeout);
 void backlight_on(void);
 void backlight_off(void);
+#ifdef HAVE_IDLE_SLEEP
+/* A refused power-off (cancel_shutdown()): the light SYS_POWEROFF locked goes
+   by its timeout again */
+void backlight_shutdown_cancelled(void);
+#endif
+#ifdef HAVE_IDLE_SLEEP_LCD
+/* The sleep has ended: the panel out of standby, lit or not */
+void backlight_sleep_woke(void);
+#endif
 void backlight_set_timeout(int value);
 
 #ifdef HAVE_BACKLIGHT

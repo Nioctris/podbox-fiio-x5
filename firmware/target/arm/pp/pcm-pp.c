@@ -27,6 +27,7 @@
 #include "pcm_sampr.h"
 #include "pcm-internal.h"
 #include "pcm_sink.h"
+#include "lcd.h"               /* lcd_active */
 
 /** DMA **/
 
@@ -141,9 +142,16 @@ static inline unsigned long dma_tx_buf_prepare(const void *addr)
 
 static inline void dma_tx_start(bool begin)
 {
+    /* The chunks are a timer for the peak meters, which nothing shows with
+     * the panel off: then a mixer frame (1 KB) goes in one transfer, one FIQ
+     * where there were two. */
+#if defined(HAVE_LCD_ENABLE) || defined(HAVE_LCD_SLEEP)
+    size_t size = lcd_active() ? max_dma_chunk_size : 8192;
+#else
     size_t size = max_dma_chunk_size;
+#endif
 
-    /* Not at least max_dma_chunk_size left or there would be less
+    /* Not at least a chunk left or there would be less
      * than a FIFO's worth of data after this transfer? */
     if (size + 16*4 > dma_play_data.size)
         size = dma_play_data.size;
@@ -427,7 +435,8 @@ void fiq_playback(void)
 #endif /* CPU_PP502x */
 
 static void sink_set_freq(uint16_t freq) {
-    max_dma_chunk_size = hw_freq_sampr[freq] >> 6;
+    /* Whole 32-bit DMA words: 688 bytes at 44.1 kHz, not 689 */
+    max_dma_chunk_size = (hw_freq_sampr[freq] >> 6) & ~3;
     audiohw_set_frequency(freq);
 }
 
@@ -468,7 +477,15 @@ static void sink_stop_pcm(void)
     dma_tx_stop();
 
     /* Wait for FIFO to empty */
+#ifdef HAVE_DAC_STANDBY
+    /* Not for ever, also in the FIQ: the codec in standby, by a start that
+       missed dac_wake(), clocks nothing out. It empties in well under a
+       millisecond while the codec clocks it. */
+    const unsigned long start = USEC_TIMER;
+    while (!IIS_TX_IS_EMPTY && USEC_TIMER - start < 20000);
+#else
     while (!IIS_TX_IS_EMPTY);
+#endif
 
     dma_play_data.state = 0;
 }

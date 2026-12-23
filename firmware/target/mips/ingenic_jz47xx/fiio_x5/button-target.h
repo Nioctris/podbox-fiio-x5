@@ -26,7 +26,6 @@
 #define BUTTON_LEFT   BUTTON_PREV
 #define BUTTON_RIGHT  BUTTON_NEXT
 
-bool button_hold(void);
 
 #define BUTTON_MAIN (BUTTON_POWER | BUTTON_SELECT | BUTTON_SHORTCUT | \
                      BUTTON_BACK | BUTTON_PREV | BUTTON_NEXT | \

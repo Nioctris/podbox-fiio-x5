@@ -47,6 +47,7 @@
 #include "save_screen.h"
 #include <stdlib.h>   /* qsort */
 #include "dir.h"      /* ATTR_DIRECTORY, the ticked tracks' menu */
+#include "file.h"     /* file_exists(), for Remove Missing Tracks */
 #include "screens/settings/exported_settings.h"
 #include "widgets/yesno.h"
 #include "audio/playback.h"
@@ -109,6 +110,7 @@ struct playlist_buffer
 /* Global playlist viewer settings */
 struct playlist_viewer {
     const char *title;          /* Playlist Viewer list title                */
+    char title_buf[MAX_PATH];   /* A playlist file's name, without extension */
     struct playlist_info* playlist; /* Playlist being viewed                 */
     int num_tracks;             /* Number of tracks in playlist              */
     int *initial_selection;     /* The initially selected track              */
@@ -410,15 +412,9 @@ static bool playlist_viewer_init(struct playlist_viewer * viewer,
     size_t buffer_size, index_buffer_size = 0;
     bool is_playing = audio_status() & AUDIO_STATUS_PLAY; /* playing or paused */
 
-    /* FIXME: On devices with a plugin buffer smaller than 512 KiB, the index buffer
-              is shared with the current playlist when playback is stopped, to enable
-              displaying larger playlists. This is generally unsafe, since it is possible
-              to start playback of a new playlist while another list is still open in the
-              viewer. Devices affected by this, as of the time of writing, appear to be:
-              - 80 KiB plugin buffer: Sansa c200v2
-              - 64 KiB plugin buffer: Sansa m200v4, Sansa Clip
-    */
-    bool require_index_buffer = filename && (is_playing || PLUGIN_BUFFER_SIZE >= 0x80000);
+    /* A playlist file gets an index buffer of its own: sharing the current
+     * playlist's would let playback started from elsewhere overwrite it */
+    bool require_index_buffer = filename != NULL;
 
     if (!filename && !is_playing)
     {
@@ -454,7 +450,7 @@ static bool playlist_viewer_init(struct playlist_viewer * viewer,
     {
         /* Viewing playlist on disk */
         const char *dir, *file;
-        char *temp_ptr;
+        char *temp_ptr, *ext;
 
         /* Separate directory from filename */
         temp_ptr = strrchr(filename+1,'/');
@@ -469,7 +465,12 @@ static bool playlist_viewer_init(struct playlist_viewer * viewer,
             dir = "/";
             file = filename+1;
         }
-        viewer->title = file;
+        /* Named as Now Playing names it: no ".m3u8" */
+        strlcpy(viewer->title_buf, file, sizeof(viewer->title_buf));
+        ext = strrchr(viewer->title_buf, '.');
+        if (ext && ext != viewer->title_buf)
+            *ext = '\0';
+        viewer->title = viewer->title_buf;
 
         if (require_index_buffer)
         {
@@ -750,7 +751,7 @@ static int menu_shuffle(void)
     if (!yesno_pop_confirm(ID2P(LANG_SHUFFLE)))
         return ONPLAY_OK;
     playlist_sort(viewer.playlist, !viewer.playlist);
-    playlist_randomise(viewer.playlist, current_tick, !viewer.playlist);
+    playlist_randomise(viewer.playlist, 0, !viewer.playlist);
     viewer.selected_track = 0;
     menu_result = PV_CONTEXT_MODIFIED;
     return ONPLAY_OK;
@@ -918,6 +919,51 @@ static int select_remove(void)
     return ONPLAY_OK;
 }
 
+/* Every track whose file is gone, from the highest index down so each still
+ * names its track, in batches the size of the ticked tracks' array. The scan
+ * yields, and another thread can change the playlist meanwhile (the audio
+ * thread drops a played queued track): a batch whose playlist changed is
+ * thrown away and the scan starts again from the top. */
+static int menu_remove_missing(void)
+{
+    static struct playlist_track_info info;
+    const struct playlist_info *pl = viewer.playlist ? viewer.playlist
+                                                     : playlist_get_current();
+    int index = playlist_amount_ex(viewer.playlist) - 1;
+    int removed = 0;
+
+    menu_abort_move();
+    splash(0, ID2P(LANG_WAIT));
+    while (index >= 0)
+    {
+        unsigned int changes = pl->changes;
+        int n = 0;
+
+        for (; index >= 0 && n < SELECT_TRACKS_MAX; index--)
+        {
+            if (playlist_get_track_info(viewer.playlist, index, &info) == 0
+                && !file_exists(info.filename))
+                select_index[n++] = index;
+            yield();
+        }
+        if (pl->changes != changes)
+        {
+            index = playlist_amount_ex(viewer.playlist) - 1;
+            continue;
+        }
+        if (n > 0)
+        {
+            n = playlist_delete_tracks(viewer.playlist, select_index, n);
+            if (n > 0)
+                removed += n;
+        }
+    }
+    splashf(HZ * 2, (const char *)str(LANG_MISSING_TRACKS_REMOVED_N), removed);
+    if (removed > 0)
+        menu_result = PV_CONTEXT_MODIFIED;
+    return ONPLAY_OK;
+}
+
 static int select_dest[SELECT_TRACKS_MAX];
 
 /* The cursor's track stays where it is, ticked or not, and the other ticked
@@ -1019,8 +1065,8 @@ struct write_state {
 static bool write_one(const char *path, int attr, void *data)
 {
     struct write_state *w = data;
-    bool ok = catalog_insert_into(w->playlist, w->new_playlist, path,
-                                  attr) >= 0;
+    bool ok = catalog_insert_quietly(w->playlist, w->new_playlist, path,
+                                     attr) >= 0;
 
     w->new_playlist = false;    /* the first truncates; the rest append */
     return ok;
@@ -1029,9 +1075,13 @@ static bool write_one(const char *path, int attr, void *data)
 static int select_write(const char *playlist, bool new_playlist)
 {
     struct write_state w = { playlist, new_playlist };
+    int ret;
 
     select_acted = true;
-    return list_select_saved_each(write_one, &w) > 0 ? 0 : -1;
+    catalog_seen_count_from_zero();
+    ret = list_select_saved_each(write_one, &w) > 0 ? 0 : -1;
+    catalog_seen_report();
+    return ret;
 }
 
 static enum pv_context_result select_menu(void)
@@ -1071,6 +1121,7 @@ static enum pv_context_result context_menu(int index)
         { LANG_TRACK_INFO,              menu_info,     false },
         { LANG_SELECT_MANY,             menu_select,   false },
         { LANG_SHUFFLE,                 menu_shuffle,  true },
+        { LANG_REMOVE_MISSING_TRACKS,   menu_remove_missing, true },
         { LANG_SAVE,                    menu_save,     true },
         { LANG_PLAYLISTVIEWER_SETTINGS, menu_settings, true },
         { LANG_SOUND_REORDER,           menu_reorder,  true },
@@ -1250,11 +1301,35 @@ static void update_gui(struct gui_synclist * playlist_lists, bool init)
     gui_synclist_speak_item(playlist_lists);
 }
 
+/* A saved playlist keeps each change as it is made, written back under its
+ * own name, so leaving asks nothing. An emptied one is left for leaving to
+ * offer to delete, and one that could not be written is read back from its
+ * file. One whose file holds what a save drops -- tracks past Max Files in
+ * Playlist, or '#' lines such as #EXTINF -- stays marked, for leaving to ask
+ * about. Static:
+ * playlist_save() takes the name it writes to while the playlist's own copy
+ * of it may change under it. */
+static void write_back(void)
+{
+    static char path[MAX_PATH];
+
+    if (!viewer.playlist || playlist_amount_ex(viewer.playlist) <= 0
+        || viewer.playlist->load_cut_short
+        || viewer.playlist->load_had_comments)
+        return;
+    strlcpy(path, viewer.playlist->filename, sizeof(path));
+    if (playlist_save(viewer.playlist, path) == 0)
+        playlist_set_modified(viewer.playlist, false);
+}
+
 static bool update_viewer(struct gui_synclist *playlist_lists, enum pv_context_result res)
 {
     bool exit = false;
     if (res == PV_CONTEXT_MODIFIED)
+    {
         playlist_set_modified(viewer.playlist, true);
+        write_back();
+    }
 
     if (res == PV_CONTEXT_MODIFIED || res == PV_CONTEXT_PL_UPDATE)
     {
@@ -1434,6 +1509,7 @@ enum playlist_viewer_result playlist_viewer_ex(const char* filename,
                     }
 
                     playlist_set_modified(viewer.playlist, true);
+                    write_back();
 
                     update_playlist(true);
                     viewer.moving_track = -1;
@@ -1460,7 +1536,7 @@ enum playlist_viewer_result playlist_viewer_ex(const char* filename,
                     if (!ret_val)
                     {
                         if (global_settings.playlist_shuffle)
-                            start_index = playlist_shuffle(current_tick, start_index);
+                            start_index = playlist_shuffle(0, start_index);
                         playlist_start(start_index, 0, 0);
 
                         if (viewer.initial_selection)
@@ -1621,7 +1697,8 @@ bool search_playlist(void)
      * This path opens no playlist file, so that is all it has left to do. */
     if (!playlist_viewer_init(&viewer, NULL, false, NULL))
         return ret;
-    if (kbd_input(search_str, sizeof(search_str), NULL) < 0)
+    if (dialog_input(str(LANG_SEARCH_IN_PLAYLIST), search_str,
+                     sizeof(search_str)) < 0)
         goto exit;
     lcd_clear_display();
     playlist_count = playlist_amount_ex(viewer.playlist);

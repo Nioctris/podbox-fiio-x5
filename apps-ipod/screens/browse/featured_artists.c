@@ -10,8 +10,9 @@
  * The tracks do need the database: the table records a master-index id per
  * credit and nothing else, because a title and an album artist are strings
  * the table would otherwise have to hold a second copy of. So a track list
- * retrieves its rows when it opens, into borrowed memory, and gives it back
- * before anything else can want it.
+ * retrieves its rows when it opens, into the app buffer, and gives it back
+ * whenever the list goes down, since a context menu can reach screens that
+ * claim it.
  *
  * Parts, in order:
  *   - the guest list, in name order
@@ -31,15 +32,19 @@
 #include "cpu.h"                     /* cpu_boost */
 #include "file.h"                    /* MAX_PATH */
 #include "lang.h"
-#include "strnatcmp.h"
+#include "system/collate.h"
 #include "widgets/list.h"
 #include "widgets/splash.h"
 #include "input/action.h"
+#include "settings/settings.h"
 #include "system/activity.h"
 #include "system/app_buffer.h"       /* where the track rows are read into */
 #include "system/app_util.h"         /* warn_on_pl_erase */
 #include "database/tagcache.h"
 #include "database/db_featured.h"
+#include "database/db_names.h"
+#include "metadata/art_name.h"         /* a guest's picture, by name */
+#include "screens/browse/browser.h"    /* art rows, as the browser's */
 #include "screens/browse/browser_db.h"
 #include "playlist/playlist.h"
 #include "screens/context_menu.h"
@@ -67,8 +72,11 @@ static int order_ct;
 
 static int compare_guests(const void *a, const void *b)
 {
-    return strnatcasecmp(db_featured_name(*(const uint16_t *)a),
-                         db_featured_name(*(const uint16_t *)b));
+    const char *na = db_featured_name(*(const uint16_t *)a);
+    const char *nb = db_featured_name(*(const uint16_t *)b);
+
+    return global_settings.interpret_numbers ? collate_natcmp(na, nb)
+                                             : collate_cmp(na, nb);
 }
 
 static void sort_guests(void)
@@ -90,6 +98,23 @@ static const char *guest_get_name(int n, void *data, char *buffer,
     snprintf(buffer, buffer_len, "%s (%d)", db_featured_name(g),
              db_featured_track_count(g));
     return buffer;
+}
+
+/* A guest's picture is keyed by their name, as any artist's is */
+static unsigned int guest_art_hash(int n, void *data)
+{
+    (void)data;
+    return n >= 0 && n < order_ct ? art_name_hash(db_featured_name(order[n]))
+                                  : 0;
+}
+
+static const struct bitmap *guest_get_albumart(int n, void *data,
+                                               struct dim *size,
+                                               const struct img_filter *filter,
+                                               uint32_t filter_hash)
+{
+    return browser_art_row(n, data, guest_art_hash, size, filter,
+                           filter_hash);
 }
 
 static enum list_row_kind guest_get_kind(int n, void *data)
@@ -139,6 +164,7 @@ static int read_track_rows(char *arena, size_t arena_sz)
     struct tagcache_search tcs;
     char title[TAGCACHE_BUFSZ];
     char artist[TAGCACHE_BUFSZ];
+    static char joint[TAGCACHE_BUFSZ];  /* off the stack */
     size_t used = 0;
     int ct = 0;
 
@@ -158,7 +184,8 @@ static int read_track_rows(char *arena, size_t arena_sz)
             artist[0] = '\0';
 
         if (artist[0])
-            len = snprintf(arena + used, avail, "%s - %s", title, artist);
+            len = snprintf(arena + used, avail, "%s - %s", title,
+                           db_names_display(artist, joint, sizeof(joint)));
         else
             len = snprintf(arena + used, avail, "%s", title);
 
@@ -196,9 +223,8 @@ static const char *track_get_name(int n, void *data, char *buffer,
  * appearances play on through one another rather than stopping after one.
  *
  * The paths are not in the table: the filename is the one tag the ramcache
- * does not hold as a string, so each is retrieved here. Nothing borrows the
- * app buffer for this, which is why the rows have to have been given back
- * before it runs -- playlist_insert_context_add() takes it itself. */
+ * does not hold as a string, so each is retrieved here, needing no buffer
+ * beyond the one path. */
 static int play_from(int start)
 {
     struct tagcache_search tcs;
@@ -289,30 +315,47 @@ static bool insert_tracks(int position, bool queue, bool create_new)
     return added > 0;
 }
 
-/* Every track in track_id[], written to a playlist file */
+/* Every track in track_id[], written to a playlist file. A failed write
+ * removes a new playlist and cuts an existing one back to where this began. */
 static int write_tracks(const char *playlist, bool new_playlist)
 {
     struct tagcache_search tcs;
     char path[MAX_PATH];
     int fd, written = 0;
+    off_t start = 0;
+    bool failed = false;
 
     if (!tagcache_search(&tcs, tag_filename))
         return -1;
     fd = new_playlist ? open_utf8(playlist, O_CREAT | O_WRONLY | O_TRUNC)
                       : open(playlist, O_CREAT | O_WRONLY | O_APPEND, 0666);
-    if (fd >= 0)
+    if (fd < 0)
     {
-        for (int i = 0; i < track_ct; i++)
-        {
-            if (tagcache_retrieve(&tcs, track_id[i], tag_filename,
-                                  path, sizeof(path))
-                && fdprintf(fd, "%s\n", path) > 0)
-                written++;
-        }
-        close(fd);
+        tagcache_search_finish(&tcs);
+        return -1;
     }
+    if (!new_playlist)
+        start = lseek(fd, 0, SEEK_END);
+    for (int i = 0; i < track_ct; i++)
+    {
+        if (!tagcache_retrieve(&tcs, track_id[i], tag_filename,
+                               path, sizeof(path)))
+            continue;
+        if (fdprintf(fd, "%s\n", path) != (int)strlen(path) + 1)
+        {
+            failed = true;
+            break;
+        }
+        written++;
+    }
+    if (failed && !new_playlist)
+        ftruncate(fd, start);
+    if (close(fd) < 0)
+        failed = true;
+    if (failed && new_playlist)
+        remove(playlist);
     tagcache_search_finish(&tcs);
-    return written > 0 ? 0 : -1;
+    return written > 0 && !failed ? 0 : -1;
 }
 
 /* Where a context menu sent us, as the screen code the shelf leaves for, or
@@ -432,8 +475,8 @@ static int run_track_list(const char *title)
         else if (info.selection == -2)
             ret = GO_TO_WPS;
 
-        /* Given back before anything is played: the insert context wants
-         * it. */
+        /* Given back before the track's menu opens: what it reaches may
+         * claim the app buffer itself. */
         app_release_buffer("featured tracks");
         track_rows = NULL;
 
@@ -472,6 +515,22 @@ void featured_artists_arm(const char *artist)
     strmemccpy(armed_artist, artist, sizeof(armed_artist));
 }
 
+static bool armed_instead;
+
+void featured_artists_arm_instead(const char *artist)
+{
+    featured_artists_arm(artist);
+    armed_instead = true;
+}
+
+bool featured_artists_take_instead(void)
+{
+    bool was = armed_instead;
+
+    armed_instead = false;
+    return was;
+}
+
 int featured_artists_run(void)
 {
     int ret;
@@ -508,7 +567,20 @@ int featured_artists_show(void)
         info.action_callback = context_action_cb;
         info.selection = selection;
         info.wps_on_play = true;
-        if (simplelist_show_list(&info))
+        /* The thumbnails are cached by row, and these rows are not the
+         * browser's */
+        browser_albumart_invalidate();
+        browser_set_showing_art(global_settings.db_featuredart);
+        if (global_settings.db_featuredart)
+        {
+            info.get_albumart = guest_get_albumart;
+            info.row_height = global_settings.db_art_row_height;
+        }
+        bool to_root = simplelist_show_list(&info);
+
+        browser_set_showing_art(false);
+        browser_albumart_invalidate();
+        if (to_root)
         {
             ret = GO_TO_ROOT;
             break;

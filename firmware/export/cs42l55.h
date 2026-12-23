@@ -46,6 +46,20 @@ void audiohw_idle_powerdown(void);
 void audiohw_idle_powerup(void);
 void audiohw_unmute(void);
 
+/* cs42l55-classh.c: the headphone amplifier on its full rail rather than
+ * the adaptive one. The second is postinit's, and marks the codec
+ * powered. */
+void cs42l55_set_hp_supply_full(bool full);
+int cs42l55_hp_supply(void);
+
+/* cs42l55-standby.c: out of the sleep's PDN_CODEC, from the unmute, with
+ * the I2S running */
+#ifdef HAVE_DAC_STANDBY
+void cs42l55_standby_wake(void);
+#else
+#define cs42l55_standby_wake()
+#endif
+
 /* Register addresses and bits */
 
 #define HIDDENCTL               0x00

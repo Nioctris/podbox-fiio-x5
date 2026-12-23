@@ -130,7 +130,7 @@ MENUITEM_FUNCTION(sel_backlight_mask, 0, ID2P(LANG_SETTINGS),
 MAKE_MENU(sel_backlight, ID2P(LANG_BACKLIGHT_EXEMPTIONS),
           NULL, Icon_NOICON, &bl_selective_actions, &sel_backlight_mask);
 
-#ifndef FIIO_X5   /* always sleeps soon after the backlight */
+#ifdef HAVE_LCD_SLEEP_SETTING
 MENUITEM_SETTING(lcd_sleep_after_backlight_off,
                  &global_settings.lcd_sleep_after_backlight_off, NULL);
 #endif
@@ -147,7 +147,7 @@ MAKE_MENU(backlight_menu, ID2P(LANG_BACKLIGHT), NULL, Icon_NOICON,
 #if defined(HAVE_BACKLIGHT_FADING_INT_SETTING)
           &backlight_fade_in, &backlight_fade_out,
 #endif
-#ifndef FIIO_X5
+#ifdef HAVE_LCD_SLEEP_SETTING
           &lcd_sleep_after_backlight_off,
 #endif
           &bl_filter_first_keypress,
@@ -160,18 +160,30 @@ MENUITEM_SETTING_EXPORTED(brightness_item, &global_settings.brightness, NULL);
 
 
 /** Scroll menu **/
+/* How text scrolls, shown only while it does: off, it is cut to fit */
+static int scrolling_row(int action, const struct menu_item_ex *this_item,
+                         struct gui_synclist *this_list)
+{
+    (void)this_item;
+    (void)this_list;
+    return action == ACTION_REQUEST_MENUITEM &&
+           !global_settings.scrolling_enabled ? ACTION_EXIT_MENUITEM : action;
+}
+
 MENUITEM_SETTING(scrolling_enabled, &global_settings.scrolling_enabled, NULL);
 MENUITEM_SETTING_W_TEXT(scroll_speed, &global_settings.scroll_speed,
-                         ID2P(LANG_SCROLL), NULL);
-MENUITEM_SETTING(scroll_box_speed, &global_settings.scroll_box_speed, NULL);
-MENUITEM_SETTING(scroll_delay, &global_settings.scroll_delay, NULL);
+                         ID2P(LANG_SCROLL), scrolling_row);
+MENUITEM_SETTING(scroll_box_speed, &global_settings.scroll_box_speed,
+                 scrolling_row);
+MENUITEM_SETTING(scroll_delay, &global_settings.scroll_delay, scrolling_row);
 MENUITEM_SETTING_W_TEXT(scroll_step, &global_settings.scroll_step,
-                        ID2P(LANG_SCROLL_STEP_EXAMPLE), NULL);
-MENUITEM_SETTING(bidir_limit, &global_settings.bidir_limit, NULL);
+                        ID2P(LANG_SCROLL_STEP_EXAMPLE), scrolling_row);
+MENUITEM_SETTING(bidir_limit, &global_settings.bidir_limit, scrolling_row);
 
 /* list acceleration */
 MENUITEM_SETTING(offset_out_of_view, &global_settings.offset_out_of_view, NULL);
-MENUITEM_SETTING(disable_mainmenu_scrolling, &global_settings.disable_mainmenu_scrolling, NULL);
+MENUITEM_SETTING(disable_mainmenu_scrolling,
+                 &global_settings.disable_mainmenu_scrolling, scrolling_row);
 MENUITEM_SETTING(screen_scroll_step, &global_settings.screen_scroll_step, NULL);
 MENUITEM_SETTING(scroll_paginated, &global_settings.scroll_paginated, NULL);
 MENUITEM_SETTING(list_wraparound, &global_settings.list_wraparound, NULL);

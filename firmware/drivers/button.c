@@ -32,6 +32,7 @@
 #include "serial.h"
 #include "power.h"
 #include "powermgmt.h"
+#include "idle_sleep.h"
 #if defined(HAVE_SDL)
 #include <SDL.h>
 #if (SDL_MAJOR_VERSION > 1)
@@ -64,6 +65,11 @@ static bool (*remote_keypress_filter_fn)(int, int);
 
 #ifdef HAVE_SW_POWEROFF
 static bool enable_sw_poweroff = true;
+#ifdef HAVE_IDLE_SLEEP
+/* Play held this long past the sleep it asked for (about 3 s, POWEROFF_COUNT)
+   powers off: about 6 s from the press */
+#define POWEROFF_HELD_TICKS (3*HZ)
+#endif
 #endif
 
 /* how long until repeat kicks in, in centiseconds */
@@ -108,6 +114,9 @@ static int hp_detect_callback(struct timeout *tmo)
     /* Try to post only transistions */
     const long id = tmo->data ? SYS_PHONE_PLUGGED : SYS_PHONE_UNPLUGGED;
     button_queue_post_remove_head(id, 0);
+#ifdef HAVE_IDLE_SLEEP
+    reset_poweroff_timer(); /* a hand did it: wakes the sleep */
+#endif
 
 #if defined(IPOD_ACCESSORY_PROTOCOL) && (defined(IPOD_COLOR) || defined(IPOD_4G) || defined(IPOD_MINI) || defined(IPOD_MINI2G))
     if (id == SYS_PHONE_UNPLUGGED)
@@ -163,7 +172,8 @@ static void check_audio_peripheral_state(void)
 /* disabled function is shared between Main & Remote LCDs */
 static bool filter_first_keypress_disabled(int button, int data)
 {
-    button_queue_try_post(button, data);
+    /* a new press: behind any wake-ups, else dropped as a busy screen's */
+    button_queue_post_press(button, data);
     return false;
 }
 
@@ -214,6 +224,11 @@ static void button_tick(void)
     static int repeat_speed = REPEAT_INTERVAL_START;
 #ifdef HAVE_SW_POWEROFF
     static int repeat_count = 0;
+#ifdef HAVE_IDLE_SLEEP
+    static bool held_to_sleep = false;  /* this press asked for the sleep */
+    static bool held_to_off = false;    /* and then for the power-off */
+    static long held_to_sleep_tick;
+#endif
 #endif
     static bool repeat = false;
     static bool post = false;
@@ -235,6 +250,14 @@ static void button_tick(void)
     btn = button_read(&data);
 
     check_audio_peripheral_state();
+
+#if defined(HAVE_SW_POWEROFF) && defined(HAVE_IDLE_SLEEP)
+    if (!(btn & POWEROFF_BUTTON))
+    {
+        held_to_sleep = held_to_off = false;
+        idle_sleep_press_over();
+    }
+#endif
 
     /* Find out if a key has been released */
     diff = btn ^ lastbtn;
@@ -340,11 +363,47 @@ static void button_tick(void)
 
 #ifdef HAVE_SW_POWEROFF
                         repeat_count++;
+#ifdef HAVE_IDLE_SLEEP
+                        /* Held about 3 s, Play sleeps; the rest of the press,
+                           its release too, goes nowhere. Held as long again,
+                           the sleep powers off the orderly way, on a power
+                           input only with HAVE_POWEROFF_WHILE_CHARGING
+                           (idle_sleep.c). No power_off() as a
+                           last resort: a Play held in a pocket would cut the
+                           power with nothing saved. */
+                        if (enable_sw_poweroff &&
+                            !(btn & BUTTON_MULTIMEDIA) &&
+                            (btn & POWEROFF_BUTTON) &&
+                            repeat_count > POWEROFF_COUNT &&
+                            !idle_sleep_press_kept())
+                        {
+                            if (!held_to_sleep)
+                            {
+                                held_to_sleep = true;
+                                held_to_sleep_tick = current_tick;
+#ifdef HAVE_BACKLIGHT
+                                skip_release = true;
+#endif
+                                sys_sleep();
+                            }
+                            else if (!held_to_off &&
+                                     TIME_AFTER(current_tick,
+                                                held_to_sleep_tick
+                                                + POWEROFF_HELD_TICKS))
+                            {
+                                held_to_off = true;
+                                sys_sleep_poweroff();
+                            }
+                        }
+#else
                         /* Send a SYS_POWEROFF event if we have a device
                            which doesn't shut down easily with the OFF
-                           key */
+                           key. A multimedia code reuses the main buttons'
+                           bits (the 6G's VOLUME_UP carries PLAY's), so it
+                           never counts as the power-off button. */
 
                         if (enable_sw_poweroff &&
+                            !(btn & BUTTON_MULTIMEDIA) &&
                             (btn & POWEROFF_BUTTON
 #ifdef RC_POWEROFF_BUTTON
                                     || btn == RC_POWEROFF_BUTTON
@@ -378,6 +437,7 @@ static void button_tick(void)
                             }
 #endif
                         }
+#endif /* HAVE_IDLE_SLEEP */
 #endif
                     }
                 }
@@ -410,6 +470,10 @@ static void button_tick(void)
                     }
                 }
             }
+#if defined(HAVE_SW_POWEROFF) && defined(HAVE_IDLE_SLEEP)
+            if (held_to_sleep)
+                post = false;
+#endif
             if ( post )
             {
                 if (repeat)
@@ -456,7 +520,7 @@ static void button_tick(void)
                         buttonlight_on();
                     }
 #else /* no backlight, nothing to skip */
-                    button_queue_try_post(btn, data);
+                    button_queue_post_press(btn, data);
 #endif
                     post = false;
                 }

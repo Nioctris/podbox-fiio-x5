@@ -51,6 +51,7 @@
 #define PRIORITY_REALTIME_3      3
 #define PRIORITY_REALTIME_4      4
 #define PRIORITY_REALTIME        4   /* Lowest realtime range */
+#define PRIORITY_BLUETOOTH       14  /* Bluetooth threads */
 #define PRIORITY_BUFFERING       15  /* Codec buffering thread */
 #define PRIORITY_USER_INTERFACE  16  /* For most UI thrads */
 #define PRIORITY_RECORDING       16  /* Recording thread */
@@ -75,7 +76,14 @@
 #define TARGET_EXTRA_THREADS 0
 #endif
 
-#define MAXTHREADS (BASETHREADS+TARGET_EXTRA_THREADS)
+#ifdef HAVE_BLUETOOTH
+/* bt_mgr, bt_codec, bt_hci, bt_alarm, and Bluedroid's BTC, BTU and HCI host */
+#define BT_EXTRA_THREADS 7
+#else
+#define BT_EXTRA_THREADS 0
+#endif
+
+#define MAXTHREADS (BASETHREADS+TARGET_EXTRA_THREADS+BT_EXTRA_THREADS)
 
 BITARRAY_TYPE_DECLARE(threadbit_t, threadbit, MAXTHREADS)
 BITARRAY_TYPE_DECLARE(priobit_t, priobit, NUM_PRIORITIES)
@@ -170,6 +178,10 @@ unsigned int switch_core(unsigned int new_core);
 
 /* Return the id of the calling thread. */
 unsigned int thread_self(void);
+
+/* Return the bytes of stack left to the calling thread ((size_t)-1 if not
+   known, as on hosted builds); stacks grow down on all native targets. */
+size_t thread_stack_left(void);
 
 /* Debugging info - only! */
 #if NUM_CORES > 1

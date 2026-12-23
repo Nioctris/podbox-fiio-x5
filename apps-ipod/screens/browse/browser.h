@@ -124,6 +124,10 @@ struct browser_context* browser_get_context(void);
 bool browser_left_by_menu(void);
 void browser_flush(void);
 void browser_restore(void);
+#ifdef HAVE_HOTSWAP_STORAGE_AS_MAIN
+/* The card the player runs from is back after browser_flush() */
+void browser_card_returned(void);
+#endif
 
 /* Throw away the cached row thumbnails, for a caller that has changed what a
  * row's art should look like: they are treated as they are read, so the ones
@@ -159,6 +163,9 @@ const struct bitmap *browser_art_row(int selected_item, void *data,
                                      struct dim *size,
                                      const struct img_filter *filter,
                                      uint32_t filter_hash);
+/* An artist row's art key, as the browser's artist lists choose it: their
+ * own picture's 'own', or with Artist Cover on and no picture, 'cover' */
+unsigned int browser_artist_art_hash(unsigned int own, unsigned int cover);
 /* %LH(art): the header's cover at the size given, from the same cache */
 const struct bitmap *browser_header_art(struct dim *size);
 

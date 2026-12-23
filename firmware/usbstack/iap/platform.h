@@ -37,7 +37,23 @@ struct Platform {
     bool                             control_pending;
 
     int aa_slot;
+
+    /* the playing track as last told to the accessory */
+    uint64_t track_key;
+    uint32_t track_caps;
+
+    /* the owner's settings, put back when the accessory detaches, for a
+     * change it asked to have restored on exit (-1: nothing to restore) */
+    int8_t saved_repeat_mode;
+    int8_t saved_shuffle;
+    /* the modes the accessory set last for its session, read only while one
+     * is saved: a mode other than these was chosen on the player since */
+    int8_t acc_repeat_mode;
+    int8_t acc_shuffle;
 };
+
+/* At disconnect: the settings the accessory changed for its session only */
+void iap_platform_restore_on_exit(struct Platform* plt);
 
 void iap_platform_seek_tick(struct IAPContext* ctx);
 void iap_platform_seek_stop(struct IAPContext* ctx);
@@ -61,3 +77,8 @@ void    _iap_convert_datetime(struct tm* rb_time, struct IAPDateTime* time);
 bool    iap_platform_control_waits(struct IAPContext* ctx);
 /* Each tick: the playing chapter, for the accessory to hear of a change */
 void    iap_platform_chapter_tick(struct IAPContext* ctx);
+/* Each tick: the playing track's unique ID and caps, likewise */
+void    iap_platform_track_tick(struct IAPContext* ctx);
+/* The playing track's unique ID, if it has changed: also called on a track
+ * change, ahead of the new index */
+void    iap_platform_track_id(struct IAPContext* ctx);

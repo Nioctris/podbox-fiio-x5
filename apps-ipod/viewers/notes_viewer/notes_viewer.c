@@ -25,8 +25,8 @@
  *     off the progress line.
  *   - Everything lives in the app buffer, never core_alloc(): the screen is
  *     used while music plays, and taking memory from the audio buffer stops
- *     the track. Two banners are kept, so going back to the page before
- *     does not make its banner again.
+ *     the track. One banner is kept, the one on screen, so opening its page
+ *     again does not make it again; going back to another page does.
  *
  * Links are drawn in the accent colour, and one is current, drawn inverted:
  * the one nearest the reading line, a third of the way down, or at the top
@@ -73,6 +73,7 @@
 #include "draw/screen_access.h"
 #include "draw/viewport.h"
 #include "draw/color.h"
+#include "draw/grey_art.h"              /* grey_exact */
 #include "skin/skin_albumart_color.h"   /* dynamic_colors_resolve */
 #include "widgets/splash.h"
 #include "widgets/menu.h"
@@ -127,7 +128,8 @@
 #define NV_HEAD     1       /* part of a heading */
 #define NV_PULL     2       /* part of a pull line: the rule beside it */
 #define NV_DIM      4       /* starts inside dim text */
-#define NV_MINOR    8       /* part of a `##` heading or deeper: underlined */
+#define NV_MINOR    8       /* part of a `##` heading or deeper: underlined,
+                               or bold under Subheadings */
 
 struct nv_line
 {
@@ -145,6 +147,8 @@ struct nv_link
 {
     uint32_t off, end;
     int line, last;
+    bool head;                  /* a heading naming one of the album's
+                                   tracks, which plays it: no name marks */
     struct notes_target t;
 };
 
@@ -160,7 +164,9 @@ struct nv_hist
  * again once the library or the pages are renumbered */
 enum { NV_BY_TARGET, NV_BY_ALBUM, NV_BY_NAME, NV_BY_LINK };
 
-/* A request's focus: the track an album request's path names */
+/* A request's focus: the track an album request's path names; or, 0 and
+ * up, the database entry of a track whose section a page of its album's
+ * holds, the page the request names */
 #define NV_FOCUS_TRACK (-2)
 
 struct nv_req
@@ -169,7 +175,7 @@ struct nv_req
     struct notes_target t;
     const struct notes_album *album;    /* its names and a track's path */
     const char *name;
-    int focus;                  /* -1, or NV_FOCUS_TRACK */
+    int focus;                  /* -1, NV_FOCUS_TRACK, or an entry */
 };
 
 static struct
@@ -475,6 +481,17 @@ static void nv_colours(void)
     }
     nv.rule = color_blend(nv.fg, nv.bg, 218);
     nv.track = color_blend(nv.fg, nv.bg, 210);
+#ifdef HAVE_LCD_SHADOW_GREY
+    /* Flat greys, each one off the page's, or text is dithered into dots */
+    nv.bg = grey_exact(nv.bg);
+    nv.fg = grey_exact_apart(nv.fg, nv.bg);
+    nv.accent = grey_exact_apart(nv.accent, nv.bg);
+    nv.dim = grey_exact_apart(nv.dim, nv.bg);
+    nv.head = grey_exact_apart(nv.head, nv.bg);
+    nv.quote = grey_exact_apart(nv.quote, nv.bg);
+    nv.rule = grey_exact_apart(nv.rule, nv.bg);
+    nv.track = grey_exact_apart(nv.track, nv.bg);
+#endif
     nv.vp.fg_pattern = nv.tvp.fg_pattern = nv.fg;
     nv.vp.bg_pattern = nv.tvp.bg_pattern = nv.bg;
 }
@@ -702,6 +719,22 @@ static bool nv_banner_album(const char *artist, const char *album,
     return true;
 }
 
+/* The .jpg beside the page `page`, of its name, when it is exactly the
+ * banner's size: drawn as it is */
+static bool nv_banner_exact(int page)
+{
+    const struct notes_page *pg = notes_page_get(page);
+    char path[MAX_PATH];
+    char *dot;
+
+    if (!pg || !notes_page_path(pg, path, sizeof(path))
+        || !(dot = strrchr(path, '.'))
+        || (size_t)(dot - path) + sizeof(".jpg") > sizeof(path))
+        return false;
+    strcpy(dot, ".jpg");
+    return art_banner_draw(path, nv.banner, nv.work, nv.work_size);
+}
+
 /* The page's banner, kept when it is the page on screen already. The work
  * area is a picture after this. */
 static void nv_banner(void)
@@ -736,12 +769,30 @@ static void nv_banner(void)
                                     sizeof(artist))
             && tagcache_seek_string(tag_album, row.album_seek, album,
                                     sizeof(album)))
-            nv.has_banner = nv_banner_album(strcmp(artist, UNTAGGED)
-                                            ? artist : NULL,
-                                            album, row.art_hash);
+        {
+            const char *by = strcmp(artist, UNTAGGED) ? artist : NULL;
+            struct notes_pages p;
+
+            /* The album's own page's picture, for its other pages too */
+            nv.has_banner =
+                ((notes_find_names(by, NULL, album, NULL, &p) & NOTES_ALBUM)
+                 && nv_banner_exact(p.album))
+                || nv_banner_album(by, album, row.art_hash);
+        }
     }
     else if (d->kind == NOTES_PAGE_PERSON && d->title[0])
-        nv.has_banner = nv_banner_person(d->title);
+        nv.has_banner = nv_banner_exact(d->page)
+                        || nv_banner_person(d->title);
+    else if (d->kind == NOTES_PAGE_OTHER)
+    {
+        const struct notes_page *pg = notes_page_get(d->page);
+        char path[MAX_PATH];
+
+        nv.has_banner = nv_banner_exact(d->page)
+                        || (pg && art_banner_page(pg->key, pg->by, path,
+                                                  sizeof(path))
+                            && nv_banner_art(path));
+    }
 
     nv.slot.valid = true;
     nv.slot.id = id;
@@ -827,12 +878,39 @@ static void nv_layout_init(struct text_layout *tl)
     tl->fg = nv.fg;
     tl->dim = nv.dim;
     /* `#` headings bold, or underlined when the theme has no bold font;
-     * `##` and deeper underlined */
+     * `##` and deeper underlined, or bold under Subheadings */
     tl->head_bold = nv.bold >= 0;
+    tl->minor_bold = tl->head_bold
+                     && global_settings.liner_notes_subheadings
+                        == NOTES_SUB_BOLD;
     tl->links = true;
     tl->link = nv.accent;
     tl->link_on = nv.bg;
     tl->current = nv.cur >= 0 ? nv.text + nv.links[nv.cur].off : NULL;
+}
+
+/* A {{tracks}} row's title, past its number and the two spaces after it,
+ * marks about either side: how far in its wrapped lines start, or -1 for
+ * any other line. A number takes two spaces after it nowhere else. */
+static int nv_track_row(struct text_layout *tl, unsigned char *s, size_t n)
+{
+    size_t j = 0;
+    bool digits = false, bold = false;
+
+    while (j + 3 <= n && s[j] == 0xee && s[j + 1] == 0x80)
+        j += 3;
+    while (j < n && s[j] >= '0' && s[j] <= '9')
+        j++, digits = true;
+    while (j + 3 <= n && s[j] == 0xee && s[j + 1] == 0x80)
+        j += 3;
+    if (!digits || j + 1 >= n || s[j] != ' ' || s[j + 1] != ' ')
+        return -1;
+    while (j < n && s[j] == ' ')
+        j++;
+    while (j + 3 <= n && s[j] == 0xee && s[j + 1] == 0x80
+           && s[j + 2] != TL_NAME_CLOSE)
+        j += 3;
+    return tl_text_width(tl, s, j, &bold);
 }
 
 /* The page laid out whole: each line's place in the text and what it is */
@@ -870,11 +948,15 @@ static void nv_layout(void)
             item = tl_item_indent(&tl, s + skip, avail - skip,
                                   nv.quote_indent, &first, &bullet);
             item = item ? item : -1;
+            if (item < 0 && !head
+                && (item = nv_track_row(&tl, s + skip, avail - skip)) >= 0)
+                first = 0;
             if (bullet >= 0)
                 bullet += indent;
             indent += first;
         }
-        l->ln.bold = bold || (heading && !minor && tl.head_bold);
+        l->ln.bold = bold || (heading && tl.head_bold
+                              && (!minor || tl.minor_bold));
         tl_line_break(&tl, s, avail, nv.tvp.width - indent, &l->ln);
         if (l->ln.used == 0)
             break;
@@ -944,7 +1026,7 @@ static void nv_link_lines(void)
 
         lk->line = nv_line_of(lk->off);
         lk->last = nv_line_of(lk->end - 3);
-        for (l = lk->line + 1; l <= lk->last; l++)
+        for (l = lk->line + 1; !lk->head && l <= lk->last; l++)
             nv.lines[l].link = k;
     }
 }
@@ -998,7 +1080,7 @@ static void nv_unhide_spaces(const size_t *shown, int n)
 
 static bool nv_find_links(void)
 {
-    static char name[NV_NAME_MAX];
+    static char name[NV_NAME_MAX], addr[NV_NAME_MAX];
     static size_t shown[NV_SHOWN_MAX];  /* where qualifiers were unhidden */
     unsigned char *t = nv.text;
     size_t off, i, end = 0;
@@ -1010,7 +1092,10 @@ static bool nv_find_links(void)
         end = nv.lines[nv.nlines - 1].off + nv.lines[nv.nlines - 1].ln.used;
     for (off = 0; off + 3 <= end; off++)
     {
-        size_t n = 0, close;
+        size_t n = 0, close, an = 0;
+        char *into = name;              /* the address, once its mark is */
+        size_t *len = &n;
+        bool found;
         struct nv_link *k = &nv.links[nv.nlinks];
 
         if (t[off] != 0xee || t[off + 1] != 0x80 || t[off + 2] != TL_NAME_OPEN)
@@ -1021,37 +1106,47 @@ static bool nv_find_links(void)
                 break;
         if (close + 3 > nv.text_len)
             break;
-        for (i = off + 3; i < close && n + 1 < sizeof(name); i++)
+        for (i = off + 3; i < close && *len + 1 < NV_NAME_MAX; i++)
         {
             if (t[i] == 0xee && t[i + 1] == 0x80)
             {
+                if (t[i + 2] == TL_ADDRESS)
+                {
+                    into = addr;
+                    len = &an;
+                }
                 i += 2;
                 continue;
             }
             /* a qualifier's no-break spaces are spaces in its name */
             if (t[i] == 0xc2 && t[i + 1] == 0xa0)
             {
-                name[n++] = ' ';
+                into[(*len)++] = ' ';
                 i++;
                 continue;
             }
-            name[n++] = t[i];
+            into[(*len)++] = t[i];
         }
-        if (nv.nlinks < NV_LINKS_MAX
-            && notes_link_find(name, n, nv.doc.artist, nv.doc.album, &k->t)
-            && (k->t.to != NOTES_TO_SECTION
-                || nv_section_line(k->t.key) >= 0))
+        found = nv.nlinks < NV_LINKS_MAX
+                && (an ? notes_link_at(addr, an, nv.doc.artist, nv.doc.album,
+                                       &k->t)
+                       : notes_link_find(name, n, nv.doc.artist, nv.doc.album,
+                                         &k->t));
+        if (found && (k->t.to != NOTES_TO_SECTION
+                      || nv_section_line(k->t.key) >= 0))
         {
             k->off = off;
             k->end = close + 3;
+            k->head = false;
             nv.nlinks++;
         }
         else
         {
             /* plain text, and a trailing "(...)" shown with it: it was
-             * not a qualifier that found anything */
+             * not a qualifier that found anything. An address stays
+             * hidden. */
             t[off + 2] = TL_NAME_CLOSE;
-            for (i = off + 3; i + 3 <= close; i++)
+            for (i = off + 3; !an && i + 3 <= close; i++)
                 if (t[i] == 0xee && t[i + 1] == 0x80
                     && (t[i + 2] == TL_HIDE_OPEN || t[i + 2] == TL_HIDE_CLOSE))
                 {
@@ -1114,6 +1209,86 @@ static int nv_disc_heading(const char *p)
     while (*p >= '0' && *p <= '9')
         disc = disc * 10 + (*p++ - '0');
     return *p ? 0 : disc;
+}
+
+/* The track of the album row `row` (`album`) whose title's key is `key`,
+ * on disc `disc` when it is not 0: its entry, or -1 */
+static int nv_album_track(const struct tagcache_album *row, int album,
+                          uint32_t key, int disc)
+{
+    char title[NV_NAME_MAX];
+    int idx;
+
+    for (idx = row->first; idx <= row->last; idx++)
+    {
+        long dn = 0;
+
+        if (tagcache_album_of(idx) != album
+            || !tagcache_entry_string(idx, tag_title, title, sizeof(title))
+            || art_name_hash(title) != key)
+            continue;
+        tagcache_entry_numeric(idx, tag_discnumber, &dn);
+        if (!disc || MAX(dn, 1) == disc)
+            return idx;
+    }
+    return -1;
+}
+
+/* On an album's own pages, each heading that names one of its tracks made
+ * a link to the track, which plays it: a stop for the wheel, as a track
+ * row is. A heading holding a link of its own is left as it is. */
+static void nv_heading_links(void)
+{
+    struct tagcache_album row;
+    char text[NV_NAME_MAX];
+    int i, disc = 0;
+
+    if (nv.doc.album < 0 || !tagcache_album_get(nv.doc.album, &row))
+        return;
+    for (i = 0; i < nv.nlines && nv.nlinks < NV_LINKS_MAX; i++)
+    {
+        const unsigned char *s = nv.text + nv.lines[i].off;
+        uint32_t off = nv.lines[i].off, end;
+        int idx, k, heading_disc;
+        struct nv_link *lk;
+
+        if (!(nv.lines[i].flags & NV_HEAD) || memcmp(s, TL_HEAD_OPEN, 3))
+            continue;
+        nv_heading_text(i, text, sizeof(text));
+        heading_disc = nv_disc_heading(text);
+        if (heading_disc)
+        {
+            disc = heading_disc;
+            continue;
+        }
+        idx = nv_album_track(&row, nv.doc.album,
+                             art_name_hash(notes_numbered(text)), disc);
+        if (idx < 0)
+            continue;
+        for (end = off + 3; end + 3 <= nv.text_len; end++)
+            if (nv.text[end] == 0xee && nv.text[end + 1] == 0x80
+                && nv.text[end + 2] == 0x83)
+                break;
+        end = MIN(end + 3, nv.text_len);
+        for (k = 0; k < nv.nlinks && nv.links[k].off < off; k++)
+            ;
+        if (k < nv.nlinks && nv.links[k].off < end)
+            continue;
+        memmove(&nv.links[k + 1], &nv.links[k],
+                (nv.nlinks - k) * sizeof(nv.links[0]));
+        nv.nlinks++;
+        lk = &nv.links[k];
+        memset(lk, 0, sizeof(*lk));
+        lk->off = off;
+        lk->end = end;
+        lk->head = true;
+        lk->t.to = NOTES_TO_TRACK;
+        lk->t.page = -1;
+        lk->t.album = nv.doc.album;
+        lk->t.artist_seek = -1;
+        lk->t.track = idx;
+        lk->t.key = art_name_hash(text);
+    }
 }
 
 /* ---- drawing ----------------------------------------------------------- */
@@ -1232,15 +1407,18 @@ static void nv_draw_lines(void)
         struct nv_line *l = &nv.lines[i];
         int y = nv.text_top + l->y - nv.scroll;
         unsigned colour;
+        bool on = nv.cur >= 0 && i >= nv.links[nv.cur].line
+                  && i <= nv.links[nv.cur].last;
 
         tl.fg = (l->flags & NV_HEAD) ? nv.head : nv.fg;
+        if (on && nv.links[nv.cur].head)
+            tl.fg = nv.bg;              /* a track's heading, current */
         colour = (l->flags & NV_DIM) ? nv.dim : tl.fg;
         if (y + l->ln.height <= 0)
             continue;
         if (y >= LCD_HEIGHT - nv_foot())
             break;
-        if (nv.cur >= 0 && i >= nv.links[nv.cur].line
-            && i <= nv.links[nv.cur].last)
+        if (on)
             nv_draw_current(&tl, i, y);
         if (l->link >= 0)
             colour = l->link == nv.cur ? nv.bg : nv.accent;
@@ -1253,9 +1431,10 @@ static void nv_draw_lines(void)
         if (l->ln.draw > 0)
             tl_draw_line(&tl, nv.text + l->off, &l->ln, y);
         if ((l->flags & NV_HEAD) && l->ln.draw > 0
-            && (!tl.head_bold || (l->flags & NV_MINOR)))
+            && (!tl.head_bold
+                || ((l->flags & NV_MINOR) && !tl.minor_bold)))
         {
-            d->set_foreground(nv.head);
+            d->set_foreground(tl.fg);
             d->hline(l->ln.indent, l->ln.indent + l->ln.width - 1,
                      MIN(y + l->ln.ascent + 2, y + l->ln.height - 1));
         }
@@ -1305,6 +1484,58 @@ static void nv_draw_banner(void)
     }
 }
 
+/* The playing track's entry, or -1: found again only when the playing file
+ * changes. nv_playing_changed() is true when it changed. */
+static int nv_playing = -1;
+
+static bool nv_playing_changed(void)
+{
+    static char path[MAX_PATH];
+    struct mp3entry *id3 = audio_current_track();
+    const char *now = id3 && (audio_status() & AUDIO_STATUS_PLAY)
+                      ? id3->path : "";
+    int was = nv_playing;
+
+    if (strcmp(now, path))
+    {
+        strlcpy(path, now, sizeof(path));
+        nv_playing = *now ? tagcache_find_path(now) : -1;
+    }
+    return nv_playing != was;
+}
+
+/* A still note in the margin beside the playing track, by its row in the
+ * album's track list and its heading on the album's pages */
+static void nv_draw_playing(void)
+{
+    static const char *const note[] = {
+        "...X...", "...XX..", "...X.X.", "...X..X", "...X...",
+        "...X...", ".XXX...", "XXXX...", "XXXX...", ".XX....",
+    };
+    struct screen *d = &screens[SCREEN_MAIN];
+    int k, r, c;
+
+    if (nv_playing < 0 || nv.doc.album < 0)
+        return;
+    d->set_foreground(nv.accent);
+    for (k = 0; k < nv.nlinks; k++)
+    {
+        const struct nv_link *lk = &nv.links[k];
+        const struct nv_line *l = &nv.lines[lk->line];
+        int y = nv.text_top + l->y - nv.scroll + l->ln.ascent
+                - (int)ARRAYLEN(note) + 1;
+
+        if (lk->t.to != NOTES_TO_TRACK || lk->t.track != nv_playing
+            || lk->t.album != nv.doc.album
+            || y < 0 || y + (int)ARRAYLEN(note) > LCD_HEIGHT - nv_foot())
+            continue;
+        for (r = 0; r < (int)ARRAYLEN(note); r++)
+            for (c = 0; note[r][c]; c++)
+                if (note[r][c] == 'X')
+                    d->drawpixel(1 + c, y + r);
+    }
+}
+
 static void nv_draw(void)
 {
     struct screen *d = &screens[SCREEN_MAIN];
@@ -1320,6 +1551,7 @@ static void nv_draw(void)
     if (nv.has_banner)
         nv_draw_banner();
     nv_draw_lines();
+    nv_draw_playing();
     nv_draw_title();
     nv_draw_progress(false);
     d->set_drawmode(DRMODE_SOLID);
@@ -1441,9 +1673,10 @@ static int nv_wheel_px(void)
     return MAX(1, button_apply_acceleration(get_action_data())) * nv.lh;
 }
 
-/* A click of the wheel: on to the next link on the line, else the text on,
- * else -- at the end of a page, or a page that does not scroll -- the
- * current link on */
+/* A click of the wheel: on to the next link on the line if it is on screen,
+ * else the text on, else -- at the end of a page, or a page that does not
+ * scroll -- the current link on. A name that wraps joins two lines, so in a
+ * list of names the next link "on the line" can be lines off screen. */
 static void nv_wheel(int dir)
 {
     int was = nv.scroll, cur = nv.cur;
@@ -1451,7 +1684,7 @@ static void nv_wheel(int dir)
     nv_boost();
     if (dir > 0)
     {
-        if (nv_same_line(cur, cur + 1))
+        if (nv_same_line(cur, cur + 1) && nv_link_shown(cur + 1))
             nv.cur++;
         else if (nv.scroll < nv.max_scroll)
         {
@@ -1468,10 +1701,10 @@ static void nv_wheel(int dir)
     {
         int nat = nv_natural(true);
 
-        if (nv_same_line(cur, cur - 1))
+        /* on along the line, or the reading line comes back up */
+        if (nv_link_shown(cur - 1)
+            && (nv_same_line(cur, cur - 1) || (nat >= 0 && cur > nat)))
             nv.cur--;
-        else if (cur > 0 && nat >= 0 && cur > nat && nv_link_shown(cur - 1))
-            nv.cur--;           /* the reading line comes back up */
         else if (nv.scroll > 0)
         {
             nv.scroll -= nv_wheel_px();
@@ -1806,17 +2039,25 @@ MENUITEM_SETTING(nv_heads_item, &global_settings.liner_notes_heads,
                  nv_custom_callback);
 MENUITEM_SETTING(nv_quote_item, &global_settings.liner_notes_quote,
                  nv_custom_callback);
+#ifndef HAVE_LCD_SHADOW_GREY
 MENUITEM_SETTING(nv_banners_item, &global_settings.liner_notes_banners,
                  nv_setting_callback);
+#endif
 MENUITEM_SETTING(nv_progress_item, &global_settings.liner_notes_progress,
+                 nv_setting_callback);
+MENUITEM_SETTING(nv_subheadings_item,
+                 &global_settings.liner_notes_subheadings,
                  nv_setting_callback);
 MAKE_MENU(nv_menu, ID2P(LANG_ONPLAY_MENU_TITLE), NULL, Icon_NOICON,
           &nv_page_0, &nv_page_1, &nv_page_2, &nv_page_3, &nv_page_4,
           &nv_page_5, &nv_page_6, &nv_page_7, &nv_play_item, &nv_next_item, &nv_last_item, &nv_go_album_item,
           &nv_go_artist_item, &nv_move_item, &nv_reset_item, &nv_colours_item,
           &nv_text_item, &nv_links_item, &nv_page_item, &nv_dim_item,
-          &nv_heads_item, &nv_quote_item, &nv_banners_item,
-          &nv_progress_item);
+          &nv_heads_item, &nv_quote_item,
+#ifndef HAVE_LCD_SHADOW_GREY
+          &nv_banners_item,
+#endif
+          &nv_progress_item, &nv_subheadings_item);
 
 /* The settings the page's menu offers, to see whether one changed */
 static uint32_t nv_settings_sum(void)
@@ -1827,7 +2068,8 @@ static uint32_t nv_settings_sum(void)
                    | s->liner_notes_page << 9 | s->liner_notes_dim << 12
                    | s->liner_notes_heads << 15 | s->liner_notes_quote << 18
                    | s->liner_notes_banners << 21
-                   | s->liner_notes_progress << 22;
+                   | s->liner_notes_progress << 22
+                   | s->liner_notes_subheadings << 23;
     unsigned i;
 
     for (i = 0; i < ARRAYLEN(s->liner_notes_rgb); i++)
@@ -1903,10 +2145,9 @@ static bool nv_run_menu(const struct menu_item_ex *menu)
 static bool nv_album_target(const struct notes_album *a, struct notes_target *t,
                             int *focus)
 {
-    static struct notes_pages pages;    /* three paths: not on the stack */
-    int idx = a->path[0] ? tagcache_find_path(a->path) : -1, i, n;
+    struct notes_pages pages;
+    int idx = a->path[0] ? tagcache_find_path(a->path) : -1;
     int album = idx >= 0 ? tagcache_album_of(idx) : -1;
-    const char *path;
 
     memset(t, 0, sizeof(*t));
     t->page = t->album = t->track = -1;
@@ -1923,16 +2164,9 @@ static bool nv_album_target(const struct notes_album *a, struct notes_target *t,
     if (!notes_find_names(a->albumartist, a->artist, a->album, a->path,
                           &pages))
         return false;
-    path = pages.have & NOTES_ALBUM ? pages.album : pages.bio;
-    for (i = 0, n = notes_page_count(); i < n; i++)
-        if (notes_page_get(i)
-            && !strcmp(notes_page_path(notes_page_get(i)), path))
-        {
-            t->to = NOTES_TO_PAGE;
-            t->page = i;
-            return true;
-        }
-    return false;
+    t->to = NOTES_TO_PAGE;
+    t->page = pages.have & NOTES_ALBUM ? pages.album : pages.bio;
+    return true;
 }
 
 /* The page `r` asks for, made whole into the buffer, its target into
@@ -1940,14 +2174,12 @@ static bool nv_album_target(const struct notes_album *a, struct notes_target *t,
  * work area holds a picture after.
  *
  * The library's albums go first in the work area after the page's own
- * buffers, 24 bytes each, then the names index in what is left: on the 5G
- * the two share about 250 KB. A names index that does not fit leaves names
- * with no page of their own unlinked and {{mentions}} empty; past about
- * 10,000 albums the albums do not fit either, and nothing in the library
- * links. */
+ * buffers, 24 bytes each, then the names index's cache in what is left: on
+ * the 5G the two share about 250 KB. Past about 10,000 albums the albums do
+ * not fit, and nothing in the library links. */
 /* The page's album's pages for its menu: the album's own, unless this is
  * it, then those whose front matter names the album */
-static void nv_album_pages(const struct name_index *ix)
+static void nv_album_pages(struct name_index *ix)
 {
     int parts[NV_PAGES_MAX], i, n;
 
@@ -1983,6 +2215,57 @@ static void nv_album_pages(const struct name_index *ix)
                          sizeof(nv.page_names[0]));
         nv_utf8_cut(nv.page_names[nv.npages++]);
     }
+}
+
+/* Which of the page's album's other pages (nv.pages) has a section for the
+ * track titled `key` on disc `disc`: its heading, as a page's own track
+ * section is found. Each is read into `buf`, `size` bytes. -1 for none. */
+static int nv_track_part(uint32_t key, long disc, char *buf, size_t size)
+{
+    char text[NV_NAME_MAX], path[MAX_PATH];
+    int i;
+
+    for (i = 0; key && i < nv.npages; i++)
+    {
+        const struct notes_page *pg;
+        const char *s;
+        int fd, got, on = 0;
+
+        if (nv.pages[i].to != NOTES_TO_PAGE
+            || !(pg = notes_page_get(nv.pages[i].page))
+            || !notes_page_path(pg, path, sizeof(path))
+            || (fd = open(path, O_RDONLY)) < 0)
+            continue;
+        got = read(fd, buf, size - 1);
+        close(fd);
+        buf[MAX(got, 0)] = '\0';
+        for (s = buf; s && *s; s = strchr(s, '\n'), s = s ? s + 1 : NULL)
+        {
+            size_t n = 0;
+            int heading_disc;
+
+            if (*s != '#')
+                continue;
+            while (*s == '#')
+                s++;
+            while (*s == ' ')
+                s++;
+            while (s[n] && s[n] != '\n' && s[n] != '\r'
+                   && n + 1 < sizeof(text))
+            {
+                text[n] = s[n];
+                n++;
+            }
+            text[n] = '\0';
+            heading_disc = nv_disc_heading(text);
+            if (heading_disc)
+                on = heading_disc;
+            else if ((!on || on == disc)
+                     && art_name_hash(notes_numbered(text)) == key)
+                return i;
+        }
+    }
+    return -1;
 }
 
 /* The link name that finds the page again: an album by its artist and title,
@@ -2046,11 +2329,15 @@ static bool nv_build(const struct nv_req *r)
     else if (need)
         debug_log(DEBUG_LOG_TASKS, "notes: %lu bytes of albums, %lu free",
                   (unsigned long)need, (unsigned long)left);
-    have_ix = name_index_load(w, left, &nv.ix);
+    have_ix = name_index_open(w, left, &nv.ix);
     notes_links_begin(albums, albums ? need : 0, have_ix ? &nv.ix : NULL);
 
     if (r->by == NV_BY_TARGET)
+    {
         t = r->t;
+        if (r->focus >= 0)
+            focus = r->focus;
+    }
     else if (r->by == NV_BY_ALBUM)
     {
         if (!nv_album_target(r->album, &t,
@@ -2087,9 +2374,11 @@ static bool nv_build(const struct nv_req *r)
     nv_layout();
     if (nv_find_links())
         nv_layout();
+    nv_heading_links();
     nv_link_lines();
 
-    /* A track: its section of the notes, else its row in the track list */
+    /* A track: its section of the notes, else its section on another of
+     * the album's pages, else its row in the track list */
     nv.scroll = 0;
     if (focus >= 0)
     {
@@ -2097,7 +2386,7 @@ static bool nv_build(const struct nv_req *r)
         uint32_t key = tagcache_entry_string(focus, tag_title, title,
                                              sizeof(title))
                        ? art_name_hash(title) : 0;
-        int line = -1, disc = 0;
+        int line = -1, disc = 0, heading_disc;
         long track_disc = 0;
 
         if (!tagcache_entry_numeric(focus, tag_discnumber, &track_disc)
@@ -2108,12 +2397,23 @@ static bool nv_build(const struct nv_req *r)
                 && !memcmp(nv.text + nv.lines[i].off, TL_HEAD_OPEN, 3))
             {
                 nv_heading_text(i, text, sizeof(text));
-                if (nv_disc_heading(text))
-                    disc = nv_disc_heading(text);
+                heading_disc = nv_disc_heading(text);
+                if (heading_disc)
+                    disc = heading_disc;
                 else if ((!disc || disc == track_disc)
                          && art_name_hash(notes_numbered(text)) == key)
                     line = i;
             }
+        if (line < 0 && r->focus < 0
+            && (i = nv_track_part(key, track_disc, file, NV_FILE_MAX)) >= 0)
+        {
+            struct nv_req sub = { NV_BY_TARGET, nv.pages[i], NULL, NULL,
+                                  focus };
+
+            notes_links_end();
+            name_index_close(&nv.ix);
+            return nv_build(&sub);
+        }
         for (i = 0; line < 0 && i < nv.nlinks; i++)
             if (nv.links[i].t.to == NOTES_TO_TRACK
                 && nv.links[i].t.track == focus)
@@ -2124,11 +2424,26 @@ static bool nv_build(const struct nv_req *r)
         if (line >= 0)
             nv.focus_line = line;
     }
+    /* Another of the album's pages, its Tracks, opened at the playing
+     * track's heading when it has one, that heading current */
+    else if (nv.doc.part && nv.doc.album >= 0)
+    {
+        nv_playing_changed();
+        for (i = 0; nv_playing >= 0 && i < nv.nlinks; i++)
+            if (nv.links[i].head && nv.links[i].t.track == nv_playing)
+            {
+                nv.cur = i;
+                nv.focus_line = nv.links[i].line;
+                break;
+            }
+    }
     notes_links_end();
+    name_index_close(&nv.ix);
     return true;
 
   none:
     notes_links_end();
+    name_index_close(&nv.ix);
     return false;
 }
 
@@ -2251,6 +2566,18 @@ static void nv_to_section(uint32_t key)
     nv_scroll_to(i);
     nv.cur = nv_natural(false);
     nv_draw();
+}
+
+/* Whether two targets open the same page: a track's is its album's */
+static bool nv_same_page(const struct notes_target *a,
+                         const struct notes_target *b)
+{
+    int ta = a->to == NOTES_TO_TRACK ? NOTES_TO_ALBUM : a->to;
+    int tb = b->to == NOTES_TO_TRACK ? NOTES_TO_ALBUM : b->to;
+
+    return ta == tb && a->page == b->page && a->album == b->album
+           && a->artist_seek == b->artist_seek
+           && (ta != NOTES_TO_NAME || a->key == b->key);
 }
 
 /* Back to the page before, where it was left; false when there is none */
@@ -2421,6 +2748,33 @@ static bool nv_reopen(void)
     return true;
 }
 
+static int nv_play_on_leaving(int ret);
+
+/* The album `album` played, from track `track` (or -1): under When Playing's
+ * Go to Now Playing once the screen has let go of the buffer, so a GO_TO_*
+ * code; under Stay on Page now, the page made again where it was, and -1,
+ * or GO_TO_PREVIOUS when it can no longer be made */
+static int nv_play(int album, int track)
+{
+    int cur = nv.cur;
+
+    nv.play_album = album;
+    nv.play_track = track;
+    if (global_settings.liner_notes_when_playing != NOTES_PLAYING_STAY)
+        return GO_TO_WPS;
+    /* The playlist takes the app buffer for the album's order */
+    nv_release();
+    nv_play_on_leaving(GO_TO_WPS);
+    if (!nv_claim())
+        return GO_TO_PREVIOUS;
+    nv.cur = cur;
+    if (!nv_reopen())
+        return GO_TO_PREVIOUS;
+    nv_playing_changed();
+    nv_draw();
+    return -1;
+}
+
 /* The menu of the current link, or of the page for `page`: play what it
  * names, go to it in the library, or move the page's banner, or change the
  * settings. Nothing at all when it would have no rows. A GO_TO_* code when
@@ -2466,9 +2820,7 @@ static int nv_menu_run(bool page)
     switch (nv_do)
     {
         case NV_DO_PLAY:
-            nv.play_album = t->album;
-            nv.play_track = t->to == NOTES_TO_TRACK ? t->track : -1;
-            return GO_TO_WPS;
+            return nv_play(t->album, t->to == NOTES_TO_TRACK ? t->track : -1);
         case NV_DO_NEXT:
         case NV_DO_LAST:
         {
@@ -2544,11 +2896,7 @@ static int nv_select(void)
         return -1;
     }
     if (t->to == NOTES_TO_TRACK && t->album == nv.doc.album)
-    {
-        nv.play_album = t->album;
-        nv.play_track = t->track;
-        return GO_TO_WPS;
-    }
+        return nv_play(t->album, t->track);
     nv_follow(t);
     return -1;
 }
@@ -2574,10 +2922,15 @@ static int nv_play_on_leaving(int ret)
 static int nv_run(const struct nv_req *r)
 {
     int ret = GO_TO_PREVIOUS;
+    bool shown = false;
 
     if (!nv_claim())
         return GO_TO_PREVIOUS;
-    nv.nhist = 0;
+    /* The history the screen was last left with, the page left on top, is
+     * kept while its numbers hold: the library and the pages as they were
+     * when that page was made */
+    if (nv_stale())
+        nv.nhist = 0;
     nv.play_album = nv.play_track = -1;
     push_current_activity(ACTIVITY_TEXTVIEWER);
     nv_setup_screen();
@@ -2593,6 +2946,14 @@ static int nv_run(const struct nv_req *r)
             ret = GO_TO_ROOT;
         goto done;
     }
+    shown = true;
+    nv_playing_changed();
+    /* Coming back to the page left, it is not a page to go back to, and the
+     * way back carries on; opened on any other page, back leaves the screen */
+    if (nv.nhist && nv_same_page(&nv.hist[nv.nhist - 1].t, &nv.t))
+        nv.nhist--;
+    else
+        nv.nhist = 0;
     nv_draw();
 
     while (1)
@@ -2648,9 +3009,12 @@ static int nv_run(const struct nv_req *r)
                 if (nv.doc.kind == NOTES_PAGE_ALBUM && nv.doc.album >= 0
                     && !nv_playing_album(nv.doc.album))
                 {
-                    nv.play_album = nv.doc.album;
-                    ret = GO_TO_WPS;
-                    goto done;
+                    if ((go = nv_play(nv.doc.album, -1)) >= 0)
+                    {
+                        ret = go;
+                        goto done;
+                    }
+                    break;
                 }
                 wps_do_playpause(false);
                 break;
@@ -2686,6 +3050,8 @@ static int nv_run(const struct nv_req *r)
                     nv.cur = nv_natural(false);
                     nv_draw();
                 }
+                else if (nv_playing_changed())
+                    nv_draw();          /* the note moves to the next track */
                 else
                 {
                     nv_draw_progress(true);
@@ -2704,6 +3070,12 @@ static int nv_run(const struct nv_req *r)
     }
 
   done:
+    if (shown)
+    {
+        struct nv_hist h = { nv.t, nv.scroll, nv.cur };
+
+        nv_push(&h);
+    }
     viewportmanager_theme_undo(SCREEN_MAIN, false);
     pop_current_activity();
     nv_release();
@@ -2724,6 +3096,8 @@ int notes_viewer(void)
             sizeof(a.albumartist));
     strlcpy(a.artist, id3->artist ? id3->artist : "", sizeof(a.artist));
     strlcpy(a.album, id3->album ? id3->album : "", sizeof(a.album));
+    if (global_settings.liner_notes_open_at == NOTES_OPEN_ALBUM)
+        r.focus = -1;                   /* the album's page, at its top */
     return nv_run(&r);
 }
 

@@ -22,6 +22,7 @@
 #include "platform.h"
 #include "dsp_core.h"
 #include "dsp_sample_io.h"
+#include "dsp_cost.h"           /* Signal Path's cost per stage */
 
 #include "tdspeed.h"
 #include "resample.h"
@@ -52,6 +53,7 @@ struct dsp_config
     uint32_t slot_free_mask;        /* Mask of free slots for this DSP */
     uint32_t proc_mask_enabled;     /* Mask of enabled stages */
     uint32_t proc_mask_active;      /* Mask of active stages */
+    uint32_t proc_mask_bypass;      /* Stages skipped while active */
     struct dsp_proc_slot
     {
         struct dsp_proc_entry proc_entry; /* This enabled stage */
@@ -140,6 +142,9 @@ static intptr_t proc_broadcast(struct dsp_config *dsp, unsigned int setting,
     return 0;
 }
 
+static void dsp_empty_process(struct dsp_proc_entry *this,
+                              struct dsp_buffer **buf_p);
+
 /* Add an item to the enabled list */
 static struct dsp_proc_slot *
 dsp_proc_enable_enlink(struct dsp_config *dsp, uint32_t mask)
@@ -173,22 +178,29 @@ dsp_proc_enable_enlink(struct dsp_config *dsp, uint32_t mask)
 
     struct dsp_proc_slot *s = &dsp_proc_slot_arr[slot];
 
+    /* Filled before it is linked: dsp_process() can walk the list from an
+     * interrupt meanwhile, and runs nothing marked NACT_BIT */
+    s->proc_entry.data = 0;
+    s->proc_entry.process = dsp_empty_process;
+    s->mask = mask | NACT_BIT;
+    s->version = 0;
+    s->db_index = db_index;
+
     if (db_index_prev < DSP_NUM_PROC_STAGES)
     {
         struct dsp_proc_slot *prev =
             find_proc_slot(dsp, dsp_proc_database[db_index_prev]->id);
         s->next = prev->next;
+        membarrier();
         prev->next = s;
     }
     else
     {
         s->next = dsp->proc_slots;
+        membarrier();
         dsp->proc_slots = s;
     }
 
-    s->mask = mask | NACT_BIT;
-    s->version = 0;
-    s->db_index = db_index;
     dsp->proc_mask_enabled |= mask;
     dsp->slot_free_mask &= ~BIT_N(slot);
 
@@ -246,13 +258,6 @@ void dsp_proc_enable(struct dsp_config *dsp, enum dsp_proc_ids id,
             return;
         }
 
-        if (!enabled)
-        {
-            /* New entry - set defaults */
-            s->proc_entry.data = 0;
-            s->proc_entry.process = dsp_empty_process;
-        }
-
         enabled = proc_db_entry(s)->configure(&s->proc_entry, dsp,
                                               DSP_PROC_INIT, enabled) >= 0;
         if (enabled)
@@ -294,8 +299,9 @@ void dsp_proc_activate(struct dsp_config *dsp, enum dsp_proc_ids id,
     if (activate)
     {
         dsp->proc_mask_active |= mask;
-        s->mask &= ~NACT_BIT;
-    }        
+        if (!(dsp->proc_mask_bypass & mask))
+            s->mask &= ~NACT_BIT;
+    }
     else
     {
         dsp->proc_mask_active &= ~mask;
@@ -307,6 +313,30 @@ void dsp_proc_activate(struct dsp_config *dsp, enum dsp_proc_ids id,
 bool dsp_proc_active(struct dsp_config *dsp, enum dsp_proc_ids id)
 {
     return (dsp->proc_mask_active & BIT_N(id)) != 0;
+}
+
+/* Skip the stages in mask (BIT_N of their ids) whatever their own
+ * activation says, and run the rest as they ask. A stage keeps its
+ * settings, buffers and history while skipped, and resumes from them. */
+void dsp_proc_bypass(struct dsp_config *dsp, uint32_t mask)
+{
+    dsp->proc_mask_bypass = mask;
+
+    for (struct dsp_proc_slot *s = dsp->proc_slots; s; s = s->next)
+    {
+        uint32_t m = BIT_N(proc_db_entry(s)->id);
+
+        if ((mask & m) || !(dsp->proc_mask_active & m))
+            s->mask |= NACT_BIT;
+        else
+            s->mask &= ~NACT_BIT;
+    }
+}
+
+/* The stages dsp_proc_bypass() skips */
+uint32_t dsp_proc_bypassed(struct dsp_config *dsp)
+{
+    return dsp->proc_mask_bypass;
 }
 
 /* Force the specified stage to receive a format update before the next
@@ -384,7 +414,8 @@ static FORCE_INLINE void dsp_proc_call(struct dsp_proc_slot *s,
         buf->proc_mask |= s->mask;
     }
 
-    s->proc_entry.process(&s->proc_entry, buf_p);
+    DSP_COST_RUN(dsp == &dsp_conf[CODEC_IDX_AUDIO], proc_db_entry(s)->id,
+                 s->proc_entry.process(&s->proc_entry, buf_p));
 }
 
 /**
@@ -442,6 +473,8 @@ void dsp_process(struct dsp_config *dsp, struct dsp_buffer *src,
 
     DSP_PROCESS_START(thread_yield);
 
+    dsp_sample_io_follow_widen(&dsp->io_data);
+
     /* Tag input with codec-specified sample format */
     src->format = dsp->io_data.format;
 
@@ -472,7 +505,8 @@ void dsp_process(struct dsp_config *dsp, struct dsp_buffer *src,
             dsp_sample_output_format_change(&dsp->io_data, &buf->format);
 
         dsp->io_data.outcount = outcount;
-        dsp->io_data.output_samples(&dsp->io_data, buf, dst);
+        DSP_COST_RUN(dsp == &dsp_conf[CODEC_IDX_AUDIO], DSP_COST_OUTPUT,
+                     dsp->io_data.output_samples(&dsp->io_data, buf, dst));
 
         /* Advance buffers by what output consumed and produced */
         dsp_advance_buffer32(buf, outcount);
@@ -503,6 +537,11 @@ struct dsp_config *dsp_get_config(unsigned int dsp_id)
 unsigned int dsp_get_id(const struct dsp_config *dsp)
 {
     return dsp - dsp_conf;
+}
+
+int dsp_get_stereo_mode(const struct dsp_config *dsp)
+{
+    return dsp->io_data.stereo_mode;
 }
 
 /* Do what needs initializing before enable/disable calls can be made.

@@ -54,6 +54,7 @@
 #include "audio.h"
 #include "power.h"
 #include "powermgmt.h"
+#include "idle_sleep.h"
 #include "kernel.h"
 #include "system/volume.h"
 #include "system/strutil.h"     /* skip_whitespace() */
@@ -67,7 +68,13 @@
 #include "skin/statusbar.h"
 #include "screens/context_menu.h"
 #include "playlist/playlist.h"
+#include "playlist/stations.h"
 #include "screens/browse/browser.h"
+#include "screens/browse/browser_disk.h"     /* playlists layout */
+#include "screens/browse/ebook_shelf.h"      /* books layout */
+#include "screens/browse/browser_db.h"       /* music menu layout */
+#include "playlist/mood_screen.h"            /* moods, journeys layouts */
+#include "screens/settings/exported_settings.h" /* system layout */
 #include "metadata/tag_trim.h"     /* tag_trim_init */
 #include "metadata/art_cache.h"    /* enum art_album_source */
 #include "root_menu.h"             /* root_menu_set_audiobooks_row */
@@ -76,6 +83,19 @@
 
 #include "audio/voice_thread.h"
 #include "audio/spoken_speed.h"         /* spoken_speed_set */
+#include "room.h"                       /* dsp_room_set_* */
+#include "vinyl.h"                      /* dsp_vinyl_* */
+#include "valve.h"                      /* dsp_valve_* */
+#include "screens/settings/hearing_correction.h"
+#include "vspeakers.h"                  /* VSPEAKERS_30 */
+#include "system/output_sound.h"
+#ifdef HAVE_LCD_COLOUR_MODE
+#include "lcd-colour.h"
+#include "system/screen_colour.h"
+#endif
+#ifdef HAVE_BLUETOOTH
+#include "bluetooth/bt.h"           /* bt_power_setting_changed */
+#endif
 
 
 #define UNUSED {.RESERVED=NULL}
@@ -533,9 +553,96 @@ static void surround_set_factor(int val)
     dsp_surround_set_cutoff(global_settings.surround_fx1, global_settings.surround_fx2);
 }
 
+/* Each cuts the loudness range of ten varied tracks by about a quarter, a
+ * half and two thirds, with the least gain pumping of every combination
+ * that does; none passes full scale. Ratio, makeup and knee are the
+ * settings' choice indices. */
+static const struct compressor_settings compressor_presets[] =
+{
+    [COMPRESSOR_LIGHT]  = { .threshold = -6,  .ratio = 1, .makeup_gain = 0,
+                            .knee = 1, .attack_time = 30,
+                            .release_time = 1000 },
+    [COMPRESSOR_MEDIUM] = { .threshold = -12, .ratio = 3, .makeup_gain = 1,
+                            .knee = 1, .attack_time = 30,
+                            .release_time = 100 },
+    [COMPRESSOR_STRONG] = { .threshold = -18, .ratio = 4, .makeup_gain = 1,
+                            .knee = 1, .attack_time = 30,
+                            .release_time = 100 },
+};
+
+/* The last hand-tuned set, which Custom brings back: browsing the strength
+ * row applies each preset it passes. Kept until the next settings apply, so
+ * it never carries one output's set to another. */
+static struct compressor_settings compressor_custom;
+static bool compressor_custom_kept;
+
+static void compressor_keep_custom(void)
+{
+    compressor_custom = global_settings.compressor_settings;
+    compressor_custom_kept = true;
+}
+
+static int compressor_strength_of(const struct compressor_settings *s)
+{
+    if (s->threshold == 0)
+        return COMPRESSOR_OFF;
+    for (int i = COMPRESSOR_LIGHT; i <= COMPRESSOR_STRONG; i++)
+    {
+        if (!memcmp(s, &compressor_presets[i], sizeof *s))
+            return i;
+    }
+    return COMPRESSOR_CUSTOM;
+}
+
+/* Custom stays Custom while the compressor is on, whatever the six match;
+ * anything else is read from them */
+void compressor_strength_sync(void)
+{
+    const struct compressor_settings *s = &global_settings.compressor_settings;
+    int strength = COMPRESSOR_CUSTOM;
+
+    if (global_settings.compressor_strength != COMPRESSOR_CUSTOM ||
+        s->threshold == 0)
+        strength = compressor_strength_of(s);
+    global_settings.compressor_strength = strength;
+    compressor_custom_kept = false;
+    if (strength == COMPRESSOR_CUSTOM)
+        compressor_keep_custom();
+}
+
+void compressor_strength_take(int val)
+{
+    struct compressor_settings *s = &global_settings.compressor_settings;
+
+    if (val == COMPRESSOR_OFF)
+        s->threshold = 0;
+    else if (val != COMPRESSOR_CUSTOM)
+        *s = compressor_presets[val];
+    else if (compressor_custom_kept)
+        *s = compressor_custom;
+    else    /* Custom with nothing kept starts from Medium */
+        *s = compressor_presets[COMPRESSOR_MEDIUM];
+}
+
+/* One of the six changed. It only ever moves the strength to Custom, never
+ * away: the rows being set stay while the user scrolls through Off or a
+ * preset's values, and the next settings apply reads Off back. */
 static void compressor_set(int val)
 {
     (void)val;
+    const struct compressor_settings *s = &global_settings.compressor_settings;
+
+    if (global_settings.compressor_strength != COMPRESSOR_CUSTOM)
+        global_settings.compressor_strength = compressor_strength_of(s);
+    if (global_settings.compressor_strength == COMPRESSOR_CUSTOM &&
+        s->threshold != 0)
+        compressor_keep_custom();
+    dsp_set_compressor(s);
+}
+
+static void compressor_strength_set(int val)
+{
+    compressor_strength_take(val);
     dsp_set_compressor(&global_settings.compressor_settings);
 }
 
@@ -690,6 +797,7 @@ static void eq_set_default(void* setting, void* defaultval)
     memcpy(setting, defaultval, sizeof(struct eq_band_setting));
 }
 
+#ifdef HAVE_PLAY_FREQ
 static const char* formatter_freq_unit_0_is_auto(char *buffer, size_t buffer_size,
                                     int value, const char *unit)
 {
@@ -716,16 +824,52 @@ static void playback_frequency_callback(int sample_rate_hz)
     if (pcm_current_sink() == PCM_SINK_BUILTIN)
         audio_set_playback_frequency(sample_rate_hz);
 }
+#endif
 
 /* One switch for both transports: the dock connector's serial line and the
  * USB accessory configuration. */
 static void iap_enabled_set(bool enable)
 {
+    (void)enable;
+#ifdef IPOD_ACCESSORY_PROTOCOL
     iap_enable(enable);
+#endif
 #ifdef USB_ENABLE_IAP
     usb_set_iap(enable);
 #endif
 }
+
+#ifdef HAVE_CODEC_SUPPLY_LEVEL
+/* The supply's step reaches the headphones, so a change made while a track
+ * is playing or paused waits for main.c to apply it at the next start. */
+static void codec_supply_callback(bool full)
+{
+    if (!(audio_status() & AUDIO_STATUS_PLAY))
+        codec_supply_set(full);
+}
+#endif
+
+#ifdef HAVE_WM8758
+static void codec_reference_callback(int level)
+{
+    wm8758_set_vmid_normal(level == 1);
+}
+#endif
+
+#ifdef HAVE_CS42L55
+static void hp_amp_supply_callback(int level)
+{
+    cs42l55_set_hp_supply_full(level == 1);
+}
+#endif
+
+#ifdef HAVE_EROS_QN_CODEC
+static void hp_lo_select_apply(int arg)
+{
+    (void)arg;
+    sound_settings_apply();
+}
+#endif
 
 static void albumart_callback(int mode)
 {
@@ -771,7 +915,9 @@ static void debug_log_callback(bool on)
 static void shuffle_playlist_callback(bool shuffle)
 {
     struct playlist_info *playlist = playlist_get_current();
-    if (playlist->started)
+    /* A radio station keeps its own order: the setting waits for the next
+     * playlist */
+    if (playlist->started && stations_playing() < 0)
     {
         if ((audio_status() & AUDIO_STATUS_PLAY) == AUDIO_STATUS_PLAY)
         {
@@ -855,15 +1001,60 @@ static bool volume_limit_is_changed(void* setting, void* defaultval)
 {
     (void)defaultval;
     int current = *(int*)setting;
-    return (current != sound_max(SOUND_VOLUME));
+    return (current != volume_limit_default());
 }
 static void volume_limit_set_default(void* setting, void* defaultval)
 {
     (void)defaultval;
-    *(int*)setting = sound_max(SOUND_VOLUME);
+    *(int*)setting = volume_limit_default();
 }
 
 
+
+#ifdef HAVE_LCD_COLOUR_MODE
+/* Screen Colour, Night Warmth and the night hours, shown as they change */
+static void screen_colour_changed(int value)
+{
+    (void)value;
+    screen_colour_apply();
+}
+
+/* Night Warmth as its white's colour temperature */
+static const char *formatter_night_warmth(char *buffer, size_t buffer_size,
+                                          int val, const char *unit)
+{
+    (void)unit;
+    snprintf(buffer, buffer_size, "%d K", lcd_colour_night_kelvin(val));
+    return buffer;
+}
+
+static int32_t getlang_night_warmth(int value, int unit)
+{
+    (void)unit;
+    return TALK_ID(lcd_colour_night_kelvin(value), UNIT_INT);
+}
+
+/* Night From and Until, minutes past midnight, as the clock shows a time */
+static const char *formatter_night_hour(char *buffer, size_t buffer_size,
+                                        int val, const char *unit)
+{
+    int h = val / 60, m = val % 60;
+
+    (void)unit;
+    if (global_settings.timeformat == 0)
+        snprintf(buffer, buffer_size, "%02d:%02d", h, m);
+    else
+        snprintf(buffer, buffer_size, "%d:%02d %s", (h + 11) % 12 + 1, m,
+                 h > 11 ? "PM" : "AM");
+    return buffer;
+}
+
+static int32_t getlang_night_hour(int value, int unit)
+{
+    (void)unit;
+    return TALK_ID(value * 60, UNIT_TIME);
+}
+#endif
 
 /* Loads or frees the synthesiser's files */
 static void speech_setting_changed(bool on)
@@ -905,7 +1096,7 @@ const struct settings_list settings[] = {
     CHOICE_SETTING(0, channel_config, LANG_CHANNEL_CONFIGURATION,
                    0,"channels",
                    "stereo,mono,custom,mono left,mono right,karaoke,swap",
-                   sound_set_channels, 7,
+                   hearing_channels_set, 7,
                    ID2P(LANG_CHANNEL_STEREO), ID2P(LANG_CHANNEL_MONO),
                    ID2P(LANG_CHANNEL_CUSTOM), ID2P(LANG_CHANNEL_LEFT),
                    ID2P(LANG_CHANNEL_RIGHT), ID2P(LANG_CHANNEL_KARAOKE),
@@ -928,12 +1119,14 @@ const struct settings_list settings[] = {
                    ID2P(LANG_SHUFFLE)
                    ,ID2P(LANG_REPEAT_AB)
                   ), /* CHOICE_SETTING( repeat_mode ) */
+#ifdef HAVE_PLAY_FREQ
      TABLE_SETTING(F_SOUNDSETTING|F_CB_ON_SELECT_ONLY|F_CB_ONLY_IF_CHANGED,
                   play_frequency, LANG_FREQUENCY, 0, "playback frequency", "auto",
                   UNIT_KHZ, formatter_freq_unit_0_is_auto,
                   getlang_freq_unit_0_is_auto,
                   playback_frequency_callback,
                   3,0,SAMPR_44,SAMPR_48),
+#endif
 
     CHOICE_SETTING(F_CB_ON_SELECT_ONLY|F_CB_ONLY_IF_CHANGED, album_art,
                    LANG_ALBUM_ART, AA_PREFER_CACHE, "album art",
@@ -1003,6 +1196,32 @@ const struct settings_list settings[] = {
                    LANG_SCREEN_TRANSITIONS, 0,
                    "screen transitions", "off,slide", NULL, 2,
                    ID2P(LANG_OFF), ID2P(LANG_TRANSITION_SLIDE)),
+#ifdef HAVE_LCD_COLOUR_MODE
+    CHOICE_SETTING(0, screen_colour, LANG_SCREEN_COLOUR, LCD_COLOUR_NORMAL,
+                   "screen colour", "off,night,auto,mono",
+                   screen_colour_changed, 4,
+                   ID2P(LANG_OFF), ID2P(LANG_SCREEN_COLOUR_NIGHT),
+                   ID2P(LANG_SCREEN_COLOUR_AUTO),
+                   ID2P(LANG_SCREEN_COLOUR_GREY)),
+    INT_SETTING(F_NO_WRAP, night_warmth, LANG_NIGHT_WARMTH, 30,
+                "night warmth", UNIT_INT, 10, 100, 10,
+                formatter_night_warmth, getlang_night_warmth,
+                screen_colour_changed),
+    INT_SETTING(0, night_from, LANG_NIGHT_FROM, 22 * 60,
+                "night from", UNIT_INT, 0, 24 * 60 - 15, 15,
+                formatter_night_hour, getlang_night_hour,
+                screen_colour_changed),
+    INT_SETTING(0, night_until, LANG_NIGHT_UNTIL, 7 * 60,
+                "night until", UNIT_INT, 0, 24 * 60 - 15, 15,
+                formatter_night_hour, getlang_night_hour,
+                screen_colour_changed),
+#endif
+#ifdef HAVE_LCD_SHADOW_GREY
+    CHOICE_SETTING(F_THEMESETTING, art_dithering, LANG_ART_DITHERING, 0,
+                   "art dithering", "smooth,pattern,classic", NULL, 3,
+                   ID2P(LANG_ART_DITHER_SMOOTH), ID2P(LANG_ART_DITHER_PATTERN),
+                   ID2P(LANG_ART_DITHER_CLASSIC)),
+#endif
     OFFON_SETTING(0,show_debug_menu, LANG_SHOW_DEBUG_MENU, false,
                   "show debug menu", NULL),
     /* How much of the settings tree is shown. F_BANFROMQS because the
@@ -1014,7 +1233,12 @@ const struct settings_list settings[] = {
                    NULL, 2, ID2P(LANG_SETTINGS_MODE_STANDARD),
                    ID2P(LANG_SETTINGS_MODE_EVERYTHING)),
     /* system */
+#ifdef HAVE_IDLE_SLEEP
+    /* the idle minutes before the sleep (idle_sleep.c) */
+    INT_SETTING(F_TIME_SETTING, poweroff, LANG_SLEEP_AFTER, 5,
+#else
     INT_SETTING(F_TIME_SETTING, poweroff, LANG_POWEROFF_IDLE, 10,
+#endif
                 "idle poweroff", UNIT_MIN, 0,60,1,
                 formatter_time_unit_0_is_off, getlang_time_unit_0_is_off,
                 set_poweroff_timeout),
@@ -1035,7 +1259,7 @@ const struct settings_list settings[] = {
                 MAX_FILES_IN_DIR_STEP,
                 NULL, NULL, NULL),
     CHOICE_SETTING(0, volume_adjust_mode, LANG_VOLUME_ADJUST_MODE,
-                   VOLUME_ADJUST_DIRECT, "volume adjustment mode",
+                   VOLUME_ADJUST_PERCEPTUAL, "volume adjustment mode",
                    "direct,perceptual", NULL, 2,
                    ID2P(LANG_DIRECT), ID2P(LANG_PERCEPTUAL)),
     INT_SETTING_NOWRAP(0, volume_adjust_norm_steps, LANG_VOLUME_ADJUST_NORM_STEPS,
@@ -1062,6 +1286,17 @@ const struct settings_list settings[] = {
                 BATTERY_CAPACITY_INC, NULL, NULL, set_battery_capacity),
 #endif /* IPOD_VIDEO */
 #endif
+#ifdef HAVE_IDLE_SLEEP
+    /* hours of sleep on battery before the power-off; Auto by Battery
+       Capacity (idle_sleep.c) */
+    CHOICE_SETTING(0, sleep_poweroff, LANG_SLEEP_POWEROFF, 0,
+                   "sleep poweroff", "auto,2h,6h,12h,24h,2d,never",
+                   idle_sleep_set_poweroff, 7,
+                   ID2P(LANG_AUTO), ID2P(LANG_SLEEP_POWEROFF_2H),
+                   ID2P(LANG_SLEEP_POWEROFF_6H), ID2P(LANG_SLEEP_POWEROFF_12H),
+                   ID2P(LANG_SLEEP_POWEROFF_24H), ID2P(LANG_SLEEP_POWEROFF_2D),
+                   ID2P(LANG_NEVER)),
+#endif
     /* Diagnostics: .rockbox/logs/battery.csv, one line a minute. */
     OFFON_SETTING(F_CB_ON_SELECT_ONLY|F_CB_ONLY_IF_CHANGED,
                   debug_log_battery, LANG_DEBUG_LOG_BATTERY, false,
@@ -1071,17 +1306,37 @@ const struct settings_list settings[] = {
     INT_SETTING_NOWRAP(0, car_adapter_mode_delay, LANG_CAR_ADAPTER_MODE_DELAY,
                 5, "delay before resume", UNIT_SEC, 5, 30, 5,
                 NULL, NULL, NULL),
-    OFFON_SETTING(0, iap_enabled, LANG_ACCESSORY_PROTOCOL,
-                  true, "accessory protocol", iap_enabled_set),
+    OFFON_SETTING(F_CB_ON_SELECT_ONLY|F_CB_ONLY_IF_CHANGED, iap_enabled,
+                  LANG_ACCESSORY_PROTOCOL, true, "accessory protocol",
+                  iap_enabled_set),
 #ifdef USB_ENABLE_IAP
-    CHOICE_SETTING(0, iap2_mode, LANG_IAP2_ACCESSORIES, 1,
+    CHOICE_SETTING(F_CB_ON_SELECT_ONLY|F_CB_ONLY_IF_CHANGED, iap2_mode,
+                   LANG_IAP2_ACCESSORIES, 1,
                    "iap2 accessories", "off,auto,on", usb_set_iap2_mode, 3,
                    ID2P(LANG_OFF), ID2P(LANG_AUTO), ID2P(LANG_ON)),
-    CHOICE_SETTING(0, iap_identity, LANG_IAP_IDENTITY, USB_IDENTITY_OWN,
-                   "identify as", "this player,ipod classic,iphone 4",
-                   usb_set_identity, 3, ID2P(LANG_IAP_IDENTITY_OWN),
+#ifdef USB_IAP_IDENTITY_ONLY
+    /* No "this player": an iPod Classic unless chosen otherwise */
+    CHOICE_SETTING(F_CB_ON_SELECT_ONLY|F_CB_ONLY_IF_CHANGED, iap_identity,
+                   LANG_IAP_IDENTITY,
+                   USB_IDENTITY_IPOD_CLASSIC - USB_IDENTITY_FIRST,
+                   "identify as",
+                   "ipod video,ipod classic,iphone 4,iphone 5",
+                   iap_identity_set, 4,
+                   ID2P(LANG_IAP_IDENTITY_VIDEO),
                    ID2P(LANG_IAP_IDENTITY_CLASSIC),
-                   ID2P(LANG_IAP_IDENTITY_IPHONE)),
+                   ID2P(LANG_IAP_IDENTITY_IPHONE),
+                   ID2P(LANG_IAP_IDENTITY_IPHONE5)),
+#else
+    CHOICE_SETTING(F_CB_ON_SELECT_ONLY|F_CB_ONLY_IF_CHANGED, iap_identity,
+                   LANG_IAP_IDENTITY, USB_IDENTITY_OWN,
+                   "identify as",
+                   "this player,ipod video,ipod classic,iphone 4,iphone 5",
+                   iap_identity_set, 5, ID2P(LANG_IAP_IDENTITY_OWN),
+                   ID2P(LANG_IAP_IDENTITY_VIDEO),
+                   ID2P(LANG_IAP_IDENTITY_CLASSIC),
+                   ID2P(LANG_IAP_IDENTITY_IPHONE),
+                   ID2P(LANG_IAP_IDENTITY_IPHONE5)),
+#endif
 #endif
     CHOICE_SETTING(0, car_artwork, LANG_CAR_ARTWORK, CAR_ARTWORK_CACHE,
                    "car artwork",
@@ -1095,14 +1350,20 @@ const struct settings_list settings[] = {
                          NULL, 5, LANG_OFF,
                          TALK_ID(5000, UNIT_INT), TALK_ID(10000, UNIT_INT),
                          TALK_ID(20000, UNIT_INT), TALK_ID(40000, UNIT_INT)),
+#ifdef IPOD_ACCESSORY_PROTOCOL
     CHOICE_SETTING(0, serial_bitrate, LANG_SERIAL_BITRATE, 0, "serial bitrate",
                    "auto,9600,19200,38400,57600", iap_bitrate_set, 5, ID2P(LANG_SERIAL_BITRATE_AUTO),
            ID2P(LANG_SERIAL_BITRATE_9600),ID2P(LANG_SERIAL_BITRATE_19200),
            ID2P(LANG_SERIAL_BITRATE_38400),ID2P(LANG_SERIAL_BITRATE_57600)),
+#endif
+#ifdef HAVE_ACCESSORY_SUPPLY
     OFFON_SETTING(0, accessory_supply, LANG_ACCESSORY_SUPPLY,
                   true, "accessory power supply", accessory_supply_set),
+#endif
+#ifdef HAVE_LINEOUT_POWEROFF
     OFFON_SETTING(0, lineout_active, LANG_LINEOUT,
                   true, "lineout", lineout_set),
+#endif
 #ifdef HAVE_COMPOSITE_VIDEO_OUT
     /* Each change restarts the TV picture, so only a selected value does. */
     CHOICE_SETTING(F_CB_ON_SELECT_ONLY|F_CB_ONLY_IF_CHANGED, tv_out_size,
@@ -1146,6 +1407,12 @@ const struct settings_list settings[] = {
                 DEFAULT_BRIGHTNESS_SETTING, "brightness",UNIT_INT,
                 MIN_BRIGHTNESS_SETTING, MAX_BRIGHTNESS_SETTING, 1,
                 NULL, NULL, backlight_set_brightness),
+#ifdef HAVE_LCD_CONTRAST
+    INT_SETTING(F_NO_WRAP, contrast, LANG_CONTRAST,
+                DEFAULT_CONTRAST_SETTING, "contrast", UNIT_INT,
+                MIN_CONTRAST_SETTING, MAX_CONTRAST_SETTING, 1,
+                NULL, NULL, lcd_set_contrast),
+#endif
     /* backlight fading */
 #if defined(HAVE_BACKLIGHT_FADING_INT_SETTING)
     TABLE_SETTING_LIST(F_TIME_SETTING | F_ALLOW_ARBITRARY_VALS, backlight_fade_in,
@@ -1204,42 +1471,43 @@ const struct settings_list settings[] = {
     /* Modal dialog chrome: the metrics and colours under Appearance ->
      * Dialogs, or a theme .cfg names them all.
      * The metric defaults are the chrome a theme gets for saying nothing, so
-     * they are the shipped look rather than dialog_style_default()'s bare
-     * 1px square borders.
+     * they are the shipped look -- a rounded card with a soft shadow -- rather
+     * than dialog_style_default()'s bare 1px square borders. The corners and
+     * the shadow are sized for 240 rows and scaled to the screen.
      *
      * F_THEMERESET throughout is what makes "for saying nothing" true. Without
      * it every value below is inherited, so a theme is handed the last theme's
-     * dialog chrome -- rounded buttons on a theme that never asked for them.
+     * dialog chrome -- square buttons on a theme that never asked for them.
      * It applies equally to a value set from the menu: the next theme load
      * returns it to the default below. */
     INT_SETTING(F_THEMESETTING|F_THEMERESET, dialog_box_border_width,
-        LANG_DIALOG_BOX_BORDER_WIDTH, 2, "dialog box border width",
+        LANG_DIALOG_BOX_BORDER_WIDTH, 1, "dialog box border width",
         UNIT_PIXEL, 0, 10, 1, NULL, NULL, NULL),
+    INT_SETTING(F_THEMESETTING|F_THEMERESET, dialog_box_radius,
+        LANG_DIALOG_BOX_RADIUS, 8 * LCD_HEIGHT / 240, "dialog box radius",
+        UNIT_PIXEL, 0, 16, 1, NULL, NULL, NULL),
     INT_SETTING(F_THEMESETTING|F_THEMERESET, dialog_box_margin,
         LANG_DIALOG_BOX_MARGIN, 10, "dialog box margin",
         UNIT_PIXEL, 0, 40, 1, NULL, NULL, NULL),
     INT_SETTING(F_THEMESETTING|F_THEMERESET, dialog_box_shadow,
-        LANG_DIALOG_BOX_SHADOW, 4, "dialog box shadow",
+        LANG_DIALOG_BOX_SHADOW, 8 * LCD_HEIGHT / 240, "dialog box shadow",
         UNIT_PIXEL, 0, 16, 1, NULL, NULL, NULL),
-    /* Unlike the nine below, not gated on dialog_colors. Black is also the
-       "not named" value: under dialog_colors auto it becomes a shade of the
-       background (settings_apply_dialog_style). */
+    /* Unlike the nine below, not gated on dialog_colors. */
     {F_T_INT|F_RGB|F_THEMESETTING|F_THEMERESET,
         &global_settings.dialog_box_shadow_color, LANG_DIALOG_BOX_SHADOW_COLOR,
         INT(LCD_BLACK), "dialog box shadow colour", UNUSED},
     INT_SETTING(F_THEMESETTING|F_THEMERESET, dialog_btn_border_width,
         LANG_DIALOG_BTN_BORDER_WIDTH, 2, "dialog button border width",
         UNIT_PIXEL, 0, 10, 1, NULL, NULL, NULL),
-    /* Square by default: a radius is a look, and a theme that says nothing
-     * should get the plain shape rather than this fork's. A theme that wants
-     * rounded buttons asks for one in its own .cfg. */
+    /* Rounded to sit inside the box's corners, less the gap between them */
     INT_SETTING(F_THEMESETTING|F_THEMERESET, dialog_btn_border_radius,
-        LANG_DIALOG_BTN_BORDER_RADIUS, 0, "dialog button border radius",
+        LANG_DIALOG_BTN_BORDER_RADIUS, 5 * LCD_HEIGHT / 240,
+        "dialog button border radius",
         UNIT_PIXEL, 0, 20, 1, NULL, NULL, NULL),
     /* off:  every dialog colour is inherited from the theme, flat.
      * on:   the nine colours below are used instead.
-     * auto: derived from the theme's foreground and background, or from the
-     *       album's while dynamic colours are running (the default). */
+     * auto: the built-in screens' palette -- the album's while dynamic
+     *       colours are running, else the theme's pair (the default). */
     CHOICE_SETTING(F_THEMESETTING|F_THEMERESET, dialog_colors,
                    LANG_DIALOG_COLORS, DIALOG_COLORS_AUTO,
                    "dialog colours", "off,on,auto", NULL, 3,
@@ -1309,10 +1577,13 @@ const struct settings_list settings[] = {
     /* disk */
     INT_SETTING(F_TIME_SETTING, disk_spindown, LANG_SPINDOWN, 5, "disk spindown",
                     UNIT_SEC, 3, 254, 1, NULL, NULL, STORAGE_FUNCTION(spindown)),
+#ifdef HAVE_DISK_STORAGE
     CHOICE_SETTING(0, storage_mode, LANG_STORAGE_MODE, 0,
-                   "storage mode", "auto,hdd,ssd", NULL, 3,
+                   "storage mode", "auto,hdd,ssd",
+                   STORAGE_FUNCTION(set_storage_mode), 3,
                    ID2P(LANG_AUTO), ID2P(LANG_STORAGE_HDD),
                    ID2P(LANG_STORAGE_SSD)),
+#endif
     /* browser */
     TEXT_SETTING(0, start_directory, "start directory", "/", NULL, NULL),
     CHOICE_SETTING(0, dirfilter, LANG_FILTER, SHOW_SUPPORTED, "show files",
@@ -1366,6 +1637,28 @@ const struct settings_list settings[] = {
     CHOICE_SETTING(0, recursive_dir_insert, LANG_RECURSE_DIRECTORY , RECURSE_ON,
                    "recursive directory insert", off_on_ask, NULL , 3 ,
                    ID2P(LANG_OFF), ID2P(LANG_ON), ID2P(LANG_ASK)),
+    CHOICE_SETTING(0, on_repeat, LANG_ON_REPEAT, ON_REPEAT_WEEKLY,
+                   "on repeat", "weekly,monthly,rolling", NULL, 3,
+                   ID2P(LANG_MIX_WEEKLY), ID2P(LANG_ON_REPEAT_MONTHLY),
+                   ID2P(LANG_ON_REPEAT_ROLLING)),
+    INT_SETTING(0, on_repeat_length, LANG_ON_REPEAT_LENGTH, 30,
+                "on repeat length", UNIT_INT, 5, 100, 5, NULL, NULL, NULL),
+    CHOICE_SETTING(0, decade_genre_playlist, LANG_DECADE_GENRE_PLAYLIST,
+                   MIX_VARY_WEEKLY, "decade genre playlist",
+                   "predictable,weekly,variable", NULL, 3,
+                   ID2P(LANG_MIX_PREDICTABLE), ID2P(LANG_MIX_WEEKLY),
+                   ID2P(LANG_MIX_VARIABLE)),
+    INT_SETTING(0, decade_genre_length, LANG_DECADE_GENRE_LENGTH, 40,
+                "decade genre length", UNIT_INT, 5, SOUND_MIX_MAX, 5, NULL,
+                NULL, NULL),
+    CHOICE_SETTING(0, station_memory, LANG_STATION_MEMORY, 3,
+                   "station memory",
+                   "off,1 day,3 days,1 week,2 weeks,1 month", NULL, 6,
+                   ID2P(LANG_OFF), ID2P(LANG_STATION_MEMORY_DAY),
+                   ID2P(LANG_STATION_MEMORY_3DAYS),
+                   ID2P(LANG_STATION_MEMORY_WEEK),
+                   ID2P(LANG_STATION_MEMORY_2WEEKS),
+                   ID2P(LANG_STATION_MEMORY_MONTH)),
     /* peak meter */
     TABLE_SETTING_LIST(F_TIME_SETTING | F_ALLOW_ARBITRARY_VALS, peak_meter_clip_hold,
                   LANG_PM_CLIP_HOLD, 60, "peak meter clip hold", "eternal",
@@ -1513,9 +1806,15 @@ const struct settings_list settings[] = {
 
     /* crossfeed */
     CHOICE_SETTING(F_SOUNDSETTING, crossfeed, LANG_CROSSFEED, 0,"crossfeed",
-                   "off,meier,custom", dsp_set_crossfeed_type, 3,
+                   "off,meier,custom,virtual", eq_crossfeed_set, 4,
                    ID2P(LANG_OFF), ID2P(LANG_CROSSFEED_MEIER),
-                   ID2P(LANG_CROSSFEED_CUSTOM)),
+                   ID2P(LANG_CROSSFEED_CUSTOM),
+                   ID2P(LANG_CROSSFEED_VIRTUAL)),
+    CHOICE_SETTING(F_SOUNDSETTING, crossfeed_angle, LANG_CROSSFEED_ANGLE,
+                   VSPEAKERS_30, "crossfeed angle", "30,45",
+                   eq_crossfeed_angle_set, 2,
+                   ID2P(LANG_CROSSFEED_ANGLE_30),
+                   ID2P(LANG_CROSSFEED_ANGLE_45)),
     INT_SETTING_NOWRAP(F_SOUNDSETTING, crossfeed_direct_gain,
                        LANG_CROSSFEED_DIRECT_GAIN, -15,
                        "crossfeed direct gain", UNIT_DB, -60, 0, 5,
@@ -1533,6 +1832,97 @@ const struct settings_list settings[] = {
                        "crossfeed hf cutoff", UNIT_HERTZ, 500, 2000, 100,
                        NULL, NULL, crossfeed_cross_set),
 
+    /* room */
+    CHOICE_SETTING(F_SOUNDSETTING, room, LANG_ROOM, ROOM_OFF, "room",
+                   "off,small,medium,large", dsp_room_set_preset, 4,
+                   ID2P(LANG_OFF), ID2P(LANG_ROOM_SMALL),
+                   ID2P(LANG_ROOM_MEDIUM), ID2P(LANG_ROOM_LARGE)),
+    INT_SETTING_NOWRAP(F_SOUNDSETTING, room_level, LANG_ROOM_LEVEL, 50,
+                       "room level", UNIT_PERCENT, 0, 100, 5,
+                       NULL, NULL, dsp_room_set_level),
+    OFFON_SETTING(F_SOUNDSETTING, room_tail, LANG_ROOM_TAIL, false,
+                  "room tail", dsp_room_set_tail),
+    /* The 5G's, 4G's and photo's CPUs have well under half the 6G's speed:
+     * they start lighter. The player's budget, not the headphones': no sound
+     * profile carries it */
+    CHOICE_SETTING(0, room_reflections, LANG_ROOM_REFLECTIONS,
+#if defined(IPOD_VIDEO) || defined(IPOD_4G) || defined(IPOD_COLOR)
+                   ROOM_REFLECT_6,
+#else
+                   ROOM_REFLECT_8,
+#endif
+                   "room reflections", "8,8 half rate,6,4",
+                   dsp_room_set_reflections, 4,
+                   ID2P(LANG_ROOM_REFLECT_8), ID2P(LANG_ROOM_REFLECT_8_HALF),
+                   ID2P(LANG_ROOM_REFLECT_6), ID2P(LANG_ROOM_REFLECT_4)),
+    OFFON_SETTING(F_SOUNDSETTING, vinyl, LANG_VINYL, false, "vinyl",
+                  dsp_vinyl_enable),
+    CHOICE_SETTING(F_SOUNDSETTING, vinyl_noise, LANG_VINYL_NOISE,
+                   VINYL_NOISE_LIGHT, "vinyl noise", "off,light,medium,heavy",
+                   dsp_vinyl_set_noise, 4,
+                   ID2P(LANG_OFF), ID2P(LANG_VINYL_NOISE_LIGHT),
+                   ID2P(LANG_VINYL_NOISE_MEDIUM),
+                   ID2P(LANG_VINYL_NOISE_HEAVY)),
+    OFFON_SETTING(F_SOUNDSETTING, vinyl_wow, LANG_VINYL_WOW, false,
+                  "vinyl wow", dsp_vinyl_set_wow),
+    CHOICE_SETTING(F_SOUNDSETTING, hearing_correction, LANG_HEARING_CORRECTION,
+                   HEARING_OFF, "hearing correction", "off,light,medium,strong",
+                   hearing_correction_set, 4,
+                   ID2P(LANG_OFF), ID2P(LANG_HEARING_LIGHT),
+                   ID2P(LANG_HEARING_MEDIUM), ID2P(LANG_HEARING_STRONG)),
+    CHOICE_SETTING(F_SOUNDSETTING, valve_amp, LANG_VALVE_AMP, VALVE_OFF,
+                   "valve amp", "off,subtle,warm,hot",
+                   hearing_valve_set, 4,
+                   ID2P(LANG_OFF), ID2P(LANG_VALVE_SUBTLE),
+                   ID2P(LANG_VALVE_WARM), ID2P(LANG_VALVE_HOT)),
+    CHOICE_SETTING(F_SOUNDSETTING, valve_sag, LANG_VALVE_SAG,
+                   VALVE_SAG_LIGHT, "valve sag", "off,light,heavy",
+                   dsp_valve_set_sag, 3,
+                   ID2P(LANG_OFF), ID2P(LANG_VINYL_NOISE_LIGHT),
+                   ID2P(LANG_VINYL_NOISE_HEAVY)),
+    CHOICE_SETTING(F_SOUNDSETTING, valve_drive, LANG_VALVE_DRIVE,
+                   VALVE_DRIVE_FIXED, "valve drive", "fixed,with volume",
+                   valve_set_drive, 2,
+                   ID2P(LANG_VALVE_DRIVE_FIXED),
+                   ID2P(LANG_VALVE_DRIVE_VOLUME)),
+    OFFON_SETTING(F_SOUNDSETTING, loudness, LANG_LOUDNESS, false,
+                  "loudness", loudness_enable),
+    /* Up to the codec's greatest volume: +6 dB on the WM8758 and WM8975,
+     * +12 on the CS42L55 */
+    INT_SETTING_NOWRAP(F_SOUNDSETTING, loudness_reference,
+                       LANG_LOUDNESS_REFERENCE, -10, "loudness reference",
+#if defined(IPOD_VIDEO) || defined(IPOD_4G) || defined(IPOD_COLOR)
+                       UNIT_DB, -60, 6, 1,
+#else
+                       UNIT_DB, -60, 12, 1,
+#endif
+                       NULL, NULL, loudness_set_reference),
+    /* Remembered: the sound profile last loaded or saved, by name */
+    TEXT_SETTING(0, sound_profile, "sound profile", "", NULL, NULL),
+#ifdef HAVE_OUTPUT_SOUND_DAC
+    CHOICE_SETTING(F_CB_ON_SELECT_ONLY|F_CB_ONLY_IF_CHANGED, usb_dac_sound,
+                   LANG_USB_DAC_SOUND, OUTPUT_SOUND_SAME,
+                   "usb dac sound", "same,own,off", output_sound_choice_set, 3,
+                   ID2P(LANG_OUTPUT_SOUND_SAME), ID2P(LANG_OUTPUT_SOUND_OWN),
+                   ID2P(LANG_OFF)),
+#endif
+#ifdef HAVE_OUTPUT_SOUND_DOCK
+    CHOICE_SETTING(F_CB_ON_SELECT_ONLY|F_CB_ONLY_IF_CHANGED, dock_sound,
+                   LANG_DOCK_CAR_SOUND, OUTPUT_SOUND_OFF,
+                   "dock and car sound", "same,own,off",
+                   output_sound_choice_set, 3,
+                   ID2P(LANG_OUTPUT_SOUND_SAME), ID2P(LANG_OUTPUT_SOUND_OWN),
+                   ID2P(LANG_OFF)),
+#endif
+#ifdef HAVE_OUTPUT_SOUND_BLUETOOTH
+    CHOICE_SETTING(F_CB_ON_SELECT_ONLY|F_CB_ONLY_IF_CHANGED, bluetooth_sound,
+                   LANG_BLUETOOTH_SOUND, OUTPUT_SOUND_SAME,
+                   "bluetooth sound", "same,own,off",
+                   output_sound_choice_set, 3,
+                   ID2P(LANG_OUTPUT_SOUND_SAME), ID2P(LANG_OUTPUT_SOUND_OWN),
+                   ID2P(LANG_OFF)),
+#endif
+
     /* equalizer */
     OFFON_SETTING(F_EQSETTING, eq_enabled, LANG_EQUALIZER_ENABLED, false,
                   "eq enabled", eq_enabled_option_callback),
@@ -1540,8 +1930,24 @@ const struct settings_list settings[] = {
     INT_SETTING_NOWRAP(F_EQSETTING, eq_precut, LANG_EQUALIZER_PRECUT, 0,
                        "eq precut", UNIT_DB, 0, 240, 1, eq_precut_format,
                        get_precut_talkid, dsp_set_eq_precut),
-    OFFON_SETTING(0, eq_auto_headroom, LANG_EQUALIZER_AUTO_HEADROOM, true,
+    OFFON_SETTING(F_EQSETTING, eq_auto_headroom, LANG_EQUALIZER_AUTO_HEADROOM, true,
                   "eq auto headroom", eq_enabled_option_callback),
+    /* Not F_EQSETTING: an EQ preset leaves the correction as it is */
+    TEXT_SETTING(F_SOUNDSETTING, eq_correction, "eq headphone correction",
+                 "", NULL, NULL),
+    /* The player's battery, not the sound: a profile leaves it alone */
+    CHOICE_SETTING(F_CB_ON_SELECT_ONLY|F_CB_ONLY_IF_CHANGED,
+                   eq_correction_overflow, LANG_EQ_CORRECTION_OVERFLOW, 1,
+                   "eq correction overflow", "keep both,correction only",
+                   eq_correction_overflow_set, 2,
+                   ID2P(LANG_EQ_KEEP_BOTH), ID2P(LANG_EQ_CORRECTION_ONLY)),
+    /* The player's battery too, so not F_EQSETTING */
+    OFFON_SETTING(F_CB_ON_SELECT_ONLY|F_CB_ONLY_IF_CHANGED, eq_fewer_filters,
+                  LANG_EQ_FEWER_FILTERS, false, "eq fewer filters",
+                  eq_enabled_option_callback),
+    OFFON_SETTING(F_CB_ON_SELECT_ONLY|F_CB_ONLY_IF_CHANGED, eq_light_rounding,
+                  LANG_EQ_LIGHT_ROUNDING, false, "eq light rounding",
+                  dsp_set_eq_light_rounding),
     /* Remembered: the mode the curve editor last showed. */
     INT_SETTING(F_BANFROMQS, eq_editor_mode, -1, 0, "eq editor mode",
                 UNIT_INT, 0, 2, 1, NULL, NULL, NULL),
@@ -1588,15 +1994,45 @@ const struct settings_list settings[] = {
                    DITHER_OFF, "dithering enabled", "off,on,auto",
                    dsp_dither_enable, 3, ID2P(LANG_OFF), ID2P(LANG_ALWAYS),
                    ID2P(LANG_AUTO)),
+#ifdef HAVE_CODEC_SUPPLY_LEVEL
+    OFFON_SETTING(0, codec_supply_full, LANG_CODEC_SUPPLY_FULL, false,
+                  "codec supply full", codec_supply_callback),
+#endif
+#ifdef HAVE_WM8758
+    CHOICE_SETTING(0, codec_reference, LANG_CODEC_REFERENCE, 0,
+                   "codec reference", "low power,normal",
+                   codec_reference_callback, 2,
+                   ID2P(LANG_CODEC_REFERENCE_LOW_POWER), ID2P(LANG_NORMAL)),
+#endif
+#ifdef HAVE_CS42L55
+    CHOICE_SETTING(0, hp_amp_supply, LANG_HP_AMP_SUPPLY, 0,
+                   "headphone amp supply", "adaptive,full",
+                   hp_amp_supply_callback, 2,
+                   ID2P(LANG_HP_AMP_SUPPLY_ADAPTIVE),
+                   ID2P(LANG_HP_AMP_SUPPLY_FULL)),
+#endif
+#ifdef AUDIOHW_HAVE_SHORT_ROLL_OFF
+    CHOICE_SETTING(F_SOUNDSETTING, roll_off, LANG_FILTER_ROLL_OFF, 0,
+                   "roll_off", "sharp,slow,short,bypass",
+                   sound_set_filter_roll_off, 4,
+                   ID2P(LANG_FILTER_SHARP), ID2P(LANG_FILTER_SLOW),
+                   ID2P(LANG_FILTER_SHORT), ID2P(LANG_FILTER_BYPASS)),
+#endif
+#ifdef HAVE_EROS_QN_CODEC
+    CHOICE_SETTING(0, hp_lo_select, LANG_HP_LO_SELECT, 0,
+                   "headphone lineout select", "auto,headphone,lineout",
+                   hp_lo_select_apply, 3,
+                   ID2P(LANG_AUTO), ID2P(LANG_HEADPHONE), ID2P(LANG_LINEOUT)),
+#endif
     /* surround */
      TABLE_SETTING(F_TIME_SETTING | F_SOUNDSETTING, surround_enabled,
                   LANG_SURROUND, 0, "surround enabled", off,
                   UNIT_MS, formatter_time_unit_0_is_off,
                   getlang_time_unit_0_is_off,
-                  dsp_surround_enable, 6,
+                  hearing_surround_set, 6,
                   0,5,8,10,15,30),
     INT_SETTING_NOWRAP(F_SOUNDSETTING, surround_balance,
-                       LANG_BALANCE, 35,
+                       LANG_SURROUND_BALANCE, 35,
                        "surround balance", UNIT_PERCENT, 0, 99,
                        1, NULL, NULL, dsp_surround_set_balance),
     INT_SETTING_NOWRAP(F_SOUNDSETTING, surround_fx1,
@@ -1616,18 +2052,25 @@ const struct settings_list settings[] = {
     /* auditory fatigue reduction */
     CHOICE_SETTING(F_SOUNDSETTING|F_NO_WRAP, afr_enabled,
                        LANG_AFR, 0,"afr enabled",
-                       "off,weak,moderate,strong", dsp_afr_enable, 4,
+                       "off,weak,moderate,strong", hearing_afr_set, 4,
                        ID2P(LANG_OFF), ID2P(LANG_WEAK),ID2P(LANG_MODERATE),ID2P(LANG_STRONG)),
     /* PBE */
     INT_SETTING_NOWRAP(F_SOUNDSETTING, pbe,
                        LANG_PBE, 0,
                        "pbe", UNIT_PERCENT, 0, 100,
-                       25, NULL, NULL, dsp_pbe_enable),
+                       25, NULL, NULL, hearing_pbe_set),
     INT_SETTING_NOWRAP(F_SOUNDSETTING, pbe_precut,
-                       LANG_EQUALIZER_PRECUT, -25,
+                       LANG_PBE_PRECUT, -25,
                        "pbe precut", UNIT_DB, -45, 0,
                        1, db_format, NULL, dsp_pbe_precut),
-    /* compressor */
+    /* compressor: the strength, then the six it sets. A file's Off or preset
+       wins over its six (read_config_lines); Custom leaves them to decide */
+    CHOICE_SETTING(F_SOUNDSETTING|F_NO_WRAP, compressor_strength,
+                   LANG_COMPRESSOR, COMPRESSOR_OFF, "compressor",
+                   "off,light,medium,strong,custom", compressor_strength_set, 5,
+                   ID2P(LANG_OFF), ID2P(LANG_COMPRESSOR_LIGHT),
+                   ID2P(LANG_COMPRESSOR_MEDIUM), ID2P(LANG_COMPRESSOR_STRONG),
+                   ID2P(LANG_COMPRESSOR_CUSTOM)),
     INT_SETTING_NOWRAP(F_SOUNDSETTING, compressor_settings.threshold,
                        LANG_COMPRESSOR_THRESHOLD, 0,
                        "compressor threshold", UNIT_DB, 0, -24,
@@ -1666,7 +2109,7 @@ const struct settings_list settings[] = {
     SOUND_SETTING(F_NO_WRAP, treble_cutoff, LANG_TREBLE_CUTOFF,
                   "treble cutoff", SOUND_TREBLE_CUTOFF),
 #endif
-#ifdef AUDIOHW_HAVE_FILTER_ROLL_OFF
+#if defined(AUDIOHW_HAVE_FILTER_ROLL_OFF) && !defined(AUDIOHW_HAVE_SHORT_ROLL_OFF)
     CHOICE_SETTING(F_SOUNDSETTING, roll_off, LANG_FILTER_ROLL_OFF, 0,
                    "roll_off", "sharp,slow", sound_set_filter_roll_off,
                    2, ID2P(LANG_FILTER_SHARP), ID2P(LANG_FILTER_SLOW)),
@@ -1705,6 +2148,9 @@ const struct settings_list settings[] = {
                          "1,2,3", NULL, 3,
                          TALK_ID(1, UNIT_INT), TALK_ID(2, UNIT_INT),
                          TALK_ID(3, UNIT_INT)),
+    OFFON_SETTING(F_BANFROMQS, db_search_restrict_letters,
+                  LANG_DB_SEARCH_RESTRICT_LETTERS, false,
+                  "search restrict letters", NULL),
     CHOICE_SETTING(F_BANFROMQS, db_search_order, LANG_DB_SEARCH_ORDER,
                    DB_SEARCH_ORDER_TRACK_ALBUM_ARTIST, "search order",
                    "track album artist,track artist album,"
@@ -1760,6 +2206,8 @@ const struct settings_list settings[] = {
                    ID2P(LANG_CODEPAGE_JAPANESE),
                    ID2P(LANG_CODEPAGE_SIMPLIFIED), ID2P(LANG_CODEPAGE_KOREAN),
                    ID2P(LANG_CODEPAGE_TRADITIONAL), ID2P(LANG_CODEPAGE_UTF8)),
+    OFFON_SETTING(0, capitalise_words, LANG_CAPITALISE_WORDS, true,
+                  "capitalise words", NULL),
 
     OFFON_SETTING(0, warnon_erase_dynplaylist, LANG_WARN_ERASEDYNPLAYLIST_MENU,
                   true, "warn when erasing dynamic playlist",NULL),
@@ -1785,12 +2233,14 @@ const struct settings_list settings[] = {
                    backlight_set_on_button_hold, 3,
                    ID2P(LANG_NORMAL), ID2P(LANG_OFF), ID2P(LANG_ON)),
 
+#ifdef HAVE_LCD_SLEEP_SETTING
     TABLE_SETTING_LIST(F_TIME_SETTING | F_ALLOW_ARBITRARY_VALS,
                     lcd_sleep_after_backlight_off, LANG_LCD_SLEEP_AFTER_BACKLIGHT_OFF,
                     5, "lcd sleep after backlight off",
                     off_on, UNIT_SEC, formatter_time_unit_0_is_always,
                     getlang_time_unit_0_is_always, lcd_set_sleep_after_backlight_off,
                     23, timeout_sec_common),
+#endif
 
     OFFON_SETTING(0, hold_lr_for_scroll_in_list, -1, true,
                   "hold_lr_for_scroll_in_list",NULL),
@@ -1824,12 +2274,25 @@ const struct settings_list settings[] = {
                      "-", FONT_DIR "/", ".fnt"),
     TEXT_SETTING(F_THEMESETTING|F_THEMERESET, heading_font_file,
                      "font heading", "-", FONT_DIR "/", ".fnt"),
+    TEXT_SETTING(F_THEMESETTING|F_THEMERESET, small_font_file,
+                     "font small", "-", FONT_DIR "/", ".fnt"),
     INT_SETTING(0, glyphs_to_cache, LANG_GLYPHS, DEFAULT_GLYPHS,
                 "glyphs", UNIT_INT, MIN_GLYPHS, MAX_GLYPHS, 10,
                 NULL, NULL, NULL),
     /* Core text viewer (viewers/text_viewer) */
     /* Defaults to white on black: long-form reading wants a fixed, high
        contrast page, not the theme's (or the album's) colours. */
+#ifdef HAVE_LCD_SHADOW_GREY
+    /* The tints and Custom are hues, and a grey panel has none: the four
+     * plain schemes only, which number the same */
+    CHOICE_SETTING(0, text_viewer_colour_mode, LANG_TEXT_VIEWER_COLOUR, 3,
+                   "text viewer colour mode",
+                   "theme,inverted,black on white,white on black", NULL, 4,
+                   ID2P(LANG_TEXT_VIEWER_COLOUR_THEME),
+                   ID2P(LANG_TEXT_VIEWER_COLOUR_INVERTED),
+                   ID2P(LANG_TEXT_VIEWER_COLOUR_BOW),
+                   ID2P(LANG_TEXT_VIEWER_COLOUR_WOB)),
+#else
     CHOICE_SETTING(0, text_viewer_colour_mode, LANG_TEXT_VIEWER_COLOUR, 3,
                    "text viewer colour mode",
                    "theme,inverted,black on white,white on black,cream,peach,"
@@ -1844,6 +2307,7 @@ const struct settings_list settings[] = {
                    ID2P(LANG_TEXT_VIEWER_COLOUR_SEPIA),
                    ID2P(LANG_TEXT_VIEWER_COLOUR_NIGHT),
                    ID2P(LANG_TEXT_VIEWER_COLOUR_CUSTOM)),
+#endif
     INT_SETTING(F_NO_WRAP, text_viewer_brightness, LANG_TEXT_VIEWER_BRIGHTNESS,
                 0, "text viewer brightness", UNIT_INT,
                 0, MAX_BRIGHTNESS_SETTING, 1,
@@ -1878,15 +2342,20 @@ const struct settings_list settings[] = {
     INT_SETTING(0, text_viewer_line_spacing, LANG_TEXT_VIEWER_LINE_SPACING, 0,
                 "text viewer line spacing", UNIT_INT, 0, 8, 1,
                 NULL, NULL, NULL),
-    TEXT_SETTING(0, text_viewer_font_file, "text viewer font", "22-noto-serif",
+    /* A screen too short for the 20 point reads in the theme's own font */
+    TEXT_SETTING(0, text_viewer_font_file, "text viewer font",
+                 LCD_HEIGHT >= 240 ? "22-noto-serif" :
+                 LCD_HEIGHT >= 176 ? "20-noto-serif" : "",
                  FONT_DIR "/", ".fnt"),
     CHOICE_SETTING(0, text_viewer_footer, LANG_TEXT_VIEWER_FOOTER, 0,
                    "text viewer footer", "off,page,chapter,book", NULL, 4,
                    ID2P(LANG_OFF), ID2P(LANG_TEXT_VIEWER_PAGE_NUMBER),
                    ID2P(LANG_TEXT_VIEWER_CHAPTER_PROGRESS),
                    ID2P(LANG_TEXT_VIEWER_BOOK_PROGRESS)),
-    CHOICE_SETTING(0, text_viewer_read_aloud, LANG_TEXT_VIEWER_READ_ALOUD, 0,
-                   "text viewer read aloud", "off,page,continuous", NULL, 3,
+    CHOICE_SETTING(F_TEMPVAR|F_CB_ON_SELECT_ONLY|F_CB_ONLY_IF_CHANGED,
+                   text_viewer_read_aloud, LANG_TEXT_VIEWER_READ_ALOUD, 0,
+                   "text viewer read aloud", "off,page,continuous",
+                   speech_voice_changed, 3,
                    ID2P(LANG_OFF), ID2P(LANG_READ_ALOUD_PAGE),
                    ID2P(LANG_READ_ALOUD_CONTINUOUS)),
     /* Synchronised lyrics viewer (apps-ipod/viewers/lyric_viewer) */
@@ -1925,6 +2394,8 @@ const struct settings_list settings[] = {
                      DEFAULT_WPSNAME, WPS_DIR "/", ".wps"),
     TEXT_SETTING(F_THEMESETTING|F_NEEDAPPLY,sbs_file, "sbs",
                      DEFAULT_SBSNAME, SBS_DIR "/", ".sbs"),
+    TEXT_SETTING(F_THEMESETTING|F_NEEDAPPLY,fms_file, "fms",
+                     "-", WPS_DIR "/", ".fms"),
     /* Deliberately neither F_THEMESETTING nor F_THEMERESET: this records
      * *which* theme is loaded, so a theme .cfg must not be able to set it and
      * loading one must not clear it before it can be written. */
@@ -2005,7 +2476,9 @@ const struct settings_list settings[] = {
      * F_THEMERESET so loading such a skin turns it back off. F_TEMPVAR on
      * this and the next, so neither takes effect until it is chosen: live,
      * each value scrolled past recolours the whole screen under the open
-     * option list, and a turn from light to dark leaves it drawn wrongly. */
+     * option list, and a turn from light to dark leaves it drawn wrongly.
+     * A grey panel has no colours to take, so it has neither. */
+#ifndef HAVE_LCD_SHADOW_GREY
     OFFON_SETTING(F_THEMERESET|F_TEMPVAR, dynamic_colors,
                   LANG_DYNAMIC_COLORS, false, "dynamic colors", NULL),
     /* A light theme sets `light` so an album never turns it dark. */
@@ -2021,6 +2494,7 @@ const struct settings_list settings[] = {
                    "black,last album,ocean,dusk,sunset,forest,amber,graphite",
                    NULL, 8, "Black", "Last Album", "Ocean", "Dusk", "Sunset",
                    "Forest", "Amber", "Graphite"),
+#endif
     /* Re-buffers the artwork on change, so the now-playing screen switches
      * picture without waiting for the next track. Dynamic colours need no
      * part in this: they are extracted from whatever bitmap was buffered. */
@@ -2046,6 +2520,11 @@ const struct settings_list settings[] = {
                 NULL, NULL, NULL),
     OFFON_SETTING(F_THEMESETTING, album_covers_parallel_slides, LANG_SPACING, true,
                   "album covers parallel slides", NULL),
+    CHOICE_SETTING(F_THEMESETTING, album_covers_reflection,
+                   LANG_CAROUSEL_REFLECTION, 1,
+                   "album covers reflection", "off,short,tall", NULL, 3,
+                   ID2P(LANG_OFF), ID2P(LANG_CAROUSEL_REFLECTION_SHORT),
+                   ID2P(LANG_CAROUSEL_REFLECTION_TALL)),
     /* Diagnostics: append what the two background workers are doing to
      * .rockbox/logs/tagcache.log and art.log. Both drive the same
      * "Building" indicator, so when it will not go away these say which. */
@@ -2077,6 +2556,8 @@ const struct settings_list settings[] = {
                    1, "album covers random spin", "short,medium,long", NULL, 3,
                    ID2P(LANG_RANDOM_SPIN_SHORT), ID2P(LANG_RANDOM_SPIN_MEDIUM),
                    ID2P(LANG_RANDOM_SPIN_LONG)),
+    OFFON_SETTING(0, album_covers_wheel_glide, LANG_CAROUSEL_WHEEL_GLIDE, false,
+                  "album covers wheel glide", NULL),
     INT_SETTING(0, album_covers_transition_speed,
                 LANG_CAROUSEL_TRANSITION_SPEED, 325,
                 "album covers transition speed", UNIT_PERCENT, 100, 400, 25,
@@ -2101,9 +2582,9 @@ const struct settings_list settings[] = {
                   ID2P(LANG_ARTIST_PLUS_YEAR),
                   ID2P(LANG_ARTIST_PLUS_YEAR_DESC)),
     /* Which Music menu rows are turned off, and the row set that was chosen
-     * against. Never shown as settings themselves -- the screen in
-     * screens/music_menu_config.c is the UI -- so the lang ids here are only
-     * there because the table wants one. */
+     * against, in a config.cfg with no "music menu layout" line: read once
+     * into that layout, then cleared. Never shown as settings themselves, so
+     * the lang ids here are only there because the table wants one. */
     INT_SETTING(F_BANFROMQS, music_menu_hidden, LANG_MUSIC_BROWSER, 0,
                 "music menu hidden", UNIT_INT, 0, 0x7fffffff, 1,
                 NULL, NULL, NULL),
@@ -2124,6 +2605,16 @@ const struct settings_list settings[] = {
      * background task reads /Notes and the art cache sweeps its pictures */
     OFFON_SETTING(F_BANFROMQS, liner_notes, LANG_ACTION_ENABLED, false,
                   "liner notes", NULL),
+#ifdef HAVE_LCD_SHADOW_GREY
+    /* No Custom on a grey panel: its colours are picked, and it has none.
+     * Custom's rows below then never show. */
+    CHOICE_SETTING(F_BANFROMQS, liner_notes_colours, LANG_NOTES_COLOURS, 0,
+                   "liner notes colours", "art,theme,text viewer",
+                   NULL, 3,
+                   ID2P(LANG_NOTES_COLOURS_ART),
+                   ID2P(LANG_TEXT_VIEWER_COLOUR_THEME),
+                   ID2P(LANG_NOTES_COLOURS_TEXT_VIEWER)),
+#else
     CHOICE_SETTING(F_BANFROMQS, liner_notes_colours, LANG_NOTES_COLOURS, 0,
                    "liner notes colours", "art,theme,text viewer,custom",
                    NULL, 4,
@@ -2131,6 +2622,7 @@ const struct settings_list settings[] = {
                    ID2P(LANG_TEXT_VIEWER_COLOUR_THEME),
                    ID2P(LANG_NOTES_COLOURS_TEXT_VIEWER),
                    ID2P(LANG_TEXT_VIEWER_COLOUR_CUSTOM)),
+#endif
     /* Custom's rows. Choosing Chosen Colour opens the colour picker, from
      * the callback, which runs only on Select so as not to open it while the
      * wheel passes the row. */
@@ -2197,10 +2689,26 @@ const struct settings_list settings[] = {
     {F_T_INT|F_RGB, &global_settings.liner_notes_rgb[5], -1,
         INT(LCD_RGBPACK(0xff, 0xbf, 0x00)),
         "liner notes chosen pull line colour", UNUSED},
+#ifndef HAVE_LCD_SHADOW_GREY   /* a banner is a colour band 320 wide */
     OFFON_SETTING(F_BANFROMQS, liner_notes_banners, LANG_NOTES_BANNERS, true,
                   "liner notes banners", NULL),
+#endif
     OFFON_SETTING(F_BANFROMQS, liner_notes_progress, LANG_NOTES_PROGRESS, true,
                   "liner notes progress line", NULL),
+    CHOICE_SETTING(F_BANFROMQS, liner_notes_subheadings,
+                   LANG_NOTES_SUBHEADINGS, NOTES_SUB_UNDERLINED,
+                   "liner notes subheadings", "underlined,bold", NULL, 2,
+                   ID2P(LANG_NOTES_UNDERLINED), ID2P(LANG_NOTES_BOLD)),
+    CHOICE_SETTING(F_BANFROMQS, liner_notes_open_at, LANG_NOTES_OPEN_AT,
+                   NOTES_OPEN_TRACK, "liner notes open at",
+                   "playing track,album page", NULL, 2,
+                   ID2P(LANG_NOTES_PLAYING_TRACK),
+                   ID2P(LANG_NOTES_ALBUM_PAGE)),
+    CHOICE_SETTING(F_BANFROMQS, liner_notes_when_playing,
+                   LANG_NOTES_WHEN_PLAYING, NOTES_PLAYING_WPS,
+                   "liner notes when playing", "now playing,stay on page",
+                   NULL, 2, ID2P(LANG_NOTES_GO_TO_WPS),
+                   ID2P(LANG_NOTES_STAY)),
     /* Named by the rows themselves, so the setting reads as what it hides */
     OFFON_SETTING(F_BANFROMQS, show_all_tracks_row, LANG_TAGNAVI_ALL_TRACKS,
                   true, "show all tracks row", NULL),
@@ -2241,6 +2749,11 @@ const struct settings_list settings[] = {
                   0, "podcast sort shows by",
                   "name,newest episode", NULL, 2,
                   ID2P(LANG_NAME), ID2P(LANG_NEWEST_EPISODE)),
+    CHOICE_SETTING(0, podcast_sort_episodes_by, LANG_SORT_EPISODES_BY,
+                  PODCAST_EPISODES_NEWEST, "podcast sort episodes by",
+                  "newest first,oldest first", NULL, 2,
+                  ID2P(LANG_EPISODES_NEWEST_FIRST),
+                  ID2P(LANG_EPISODES_OLDEST_FIRST)),
     CHOICE_SETTING(0, audiobook_sort_books_by, LANG_SORT_AUDIOBOOKS_BY,
                   BOOKS_SORT_NAME, "audiobook sort books by",
                   "name,author+name", NULL, 2,
@@ -2315,12 +2828,20 @@ const struct settings_list settings[] = {
      * theme's answer, so a theme saying nothing inherits a reserved status bar
      * strip it never draws into, and the carousel runs with a gap along the
      * top. */
+#ifdef HAVE_LCD_SHADOW_GREY     /* no colour to pick on a grey panel */
+    CHOICE_SETTING(F_THEMESETTING|F_THEMERESET, album_covers_background,
+                  LANG_CAROUSEL_BACKGROUND,
+                  1, "album covers background",
+                  "foreground,background", NULL, 2,
+                  ID2P(LANG_FOREGROUND_COLOR), ID2P(LANG_BACKGROUND_COLOR)),
+#else
     CHOICE_SETTING(F_THEMESETTING|F_THEMERESET, album_covers_background,
                   LANG_CAROUSEL_BACKGROUND,
                   1, "album covers background",
                   "foreground,background,custom", NULL, 3,
                   ID2P(LANG_FOREGROUND_COLOR), ID2P(LANG_BACKGROUND_COLOR),
                   ID2P(LANG_CAROUSEL_BG_CUSTOM)),
+#endif
     /* Set by the Custom Colour row in album_covers_settings.c. */
     {F_T_INT|F_RGB|F_THEMESETTING, &global_settings.album_covers_custom_color,
         -1, INT(0), "album covers background color", UNUSED},
@@ -2343,6 +2864,9 @@ const struct settings_list settings[] = {
      * library, not the theme's, so a theme neither sets nor resets them */
     OFFON_SETTING(0, db_artist_cover, LANG_DB_ARTIST_COVER,
                   false, "database artist cover", NULL),
+    OFFON_SETTING(F_THEMESETTING|F_THEMERESET, db_featuredart,
+                  LANG_DB_FEATURED_ART, false, "database featured artist art",
+                  NULL),
     OFFON_SETTING(F_THEMESETTING|F_THEMERESET, db_bookart, LANG_DB_BOOK_ART,
                   true, "database audiobook art", NULL),
     OFFON_SETTING(F_THEMESETTING|F_THEMERESET, db_authorart, LANG_DB_AUTHOR_ART,
@@ -2380,14 +2904,20 @@ const struct settings_list settings[] = {
                    ID2P(LANG_ART_SOURCE_EMBEDDED_FIRST),
                    ID2P(LANG_ART_SOURCE_EMBEDDED)),
     /* keyclick */
+#ifdef HAVE_HARDWARE_CLICK
     CHOICE_SETTING(0, keyclick, LANG_KEYCLICK_SOFTWARE, 0,
+#else
+    CHOICE_SETTING(0, keyclick, LANG_KEYCLICK, 0,
+#endif
                    "keyclick", "off,weak,moderate,strong", NULL, 4,
                    ID2P(LANG_OFF), ID2P(LANG_WEAK), ID2P(LANG_MODERATE),
                    ID2P(LANG_STRONG)),
     OFFON_SETTING(0, keyclick_repeats, LANG_KEYCLICK_REPEATS, false,
                   "keyclick repeats", NULL),
+#ifdef HAVE_HARDWARE_CLICK
     OFFON_SETTING(0, keyclick_hardware, LANG_KEYCLICK_HARDWARE, true,
         "hardware keyclick", NULL),
+#endif
     TEXT_SETTING(0, playlist_catalog_dir, "playlist catalog directory",
                      PLAYLIST_CATALOG_DEFAULT_DIR, NULL, NULL),
     INT_SETTING(F_TIME_SETTING, sleeptimer_duration, LANG_SLEEP_TIMER_DURATION,
@@ -2425,6 +2955,13 @@ const struct settings_list settings[] = {
    BOOL_SETTING(0, shortcuts_replaces_qs, LANG_USE_SHORTCUTS_INSTEAD_OF_QS,
                   false, "shortcuts instead of quickscreen", off_on,
                   LANG_SHORTCUTS_INSTEAD, LANG_ON, NULL),
+    CHOICE_SETTING(0, menu_button, LANG_MENU_BUTTON, 0, "menu button",
+                   "main menu,back", NULL, 2,
+                   ID2P(LANG_MAIN_MENU), ID2P(LANG_BACK)),
+    OFFON_SETTING(0, remember_list_positions, LANG_REMEMBER_LIST_POSITIONS,
+                  false, "remember list positions", NULL),
+    OFFON_SETTING(0, menu_returns_to_top, LANG_MENU_RETURNS_TO_TOP,
+                  false, "menu returns to top", NULL),
     OFFON_SETTING(0, prevent_skip, LANG_PREVENT_SKIPPING, false, "prevent track skip", NULL),
     OFFON_SETTING(0, rewind_across_tracks, LANG_REWIND_ACROSS_TRACKS, false, "rewind across tracks", NULL),
     OFFON_SETTING(0, usb_hid, LANG_USB_HID, false, "usb hid", usb_set_hid),
@@ -2454,6 +2991,29 @@ const struct settings_list settings[] = {
                   debug_log_usb, LANG_DEBUG_LOG_USB, false,
                   "debug log usb", debug_log_callback),
 #endif
+#ifdef HAVE_BLUETOOTH
+    OFFON_SETTING(F_CB_ON_SELECT_ONLY|F_CB_ONLY_IF_CHANGED,
+                  debug_log_bluetooth, LANG_DEBUG_LOG_BLUETOOTH, false,
+                  "debug log bluetooth", debug_log_callback),
+    /* A setting rather than a menu action, so it can go on the Quick
+     * Screen and in Shortcuts */
+    OFFON_SETTING(F_CB_ON_SELECT_ONLY|F_CB_ONLY_IF_CHANGED, bt_power,
+                  LANG_BLUETOOTH, false,
+                  "bluetooth", bt_power_setting_changed),
+    OFFON_SETTING(0, bt_on_startup, LANG_BLUETOOTH_ON_STARTUP, false,
+                  "bluetooth on startup", NULL),
+    INT_SETTING(F_TIME_SETTING, bt_auto_off, LANG_BLUETOOTH_AUTO_OFF, 10,
+                "bluetooth auto off", UNIT_MIN, 0, 60, 5,
+                formatter_time_unit_0_is_off, getlang_time_unit_0_is_off,
+                NULL),
+    CHOICE_SETTING(0, bt_codec, LANG_BLUETOOTH_CODEC, 0, "bluetooth codec",
+                   "auto,ldac,aptxhd,aptx,sbc", NULL, 5,
+                   ID2P(LANG_AUTO), "LDAC", "aptX HD", "aptX", "SBC"),
+    CHOICE_SETTING(0, bt_ldac_quality, LANG_BLUETOOTH_LDAC_QUALITY, 0,
+                   "bluetooth ldac quality", "adaptive,990,660,330", NULL, 4,
+                   ID2P(LANG_BLUETOOTH_ADAPTIVE), "990 kbps", "660 kbps",
+                   "330 kbps"),
+#endif
 
 
 
@@ -2470,12 +3030,12 @@ const struct settings_list settings[] = {
                    &tree_hotkey_default, "hotkey tree",
                    wps_context_menu_load_from_cfg, wps_context_menu_write_to_cfg,
                    wps_context_menu_is_changed, wps_context_menu_set_default),
-    /* Rows hidden from each kind of context menu, a bit per row, saved by the
-     * rows' names. Never shown as settings themselves -- Appearance > Menus >
+    /* Each kind of context menu's layout: which rows are hidden, saved by the
+     * rows' keys. Never shown as settings themselves -- Appearance > Menus >
      * Context Menus is the UI -- so the lang ids here are only there because
      * the table wants one. */
 #define CONTEXT_HIDDEN_SETTING(kind, name)                                    \
-    CUSTOM_SETTING(0, context_hidden[kind], LANG_CONTEXT_MENUS,               \
+    CUSTOM_SETTING(0, context_layout[kind], LANG_CONTEXT_MENUS,               \
                    &context_hidden_default, name,                            \
                    context_hidden_load_from_cfg, context_hidden_write_to_cfg, \
                    context_hidden_is_changed, context_hidden_set_default)
@@ -2489,6 +3049,19 @@ const struct settings_list settings[] = {
     CONTEXT_HIDDEN_SETTING(CONTEXT_KIND_PODCAST, "context hidden podcast"),
     CONTEXT_HIDDEN_SETTING(CONTEXT_KIND_BOOK,   "context hidden reading"),
 #undef CONTEXT_HIDDEN_SETTING
+#define LAYOUT_SETTING(var, name)                                           \
+    CUSTOM_SETTING(0, var, LANG_EDIT_MENUS, &context_hidden_default, name,  \
+                   var##_load_from_cfg, var##_write_to_cfg,                 \
+                   var##_is_changed, var##_set_default)
+    LAYOUT_SETTING(playlists_layout, "playlists layout"),
+    LAYOUT_SETTING(books_layout, "books layout"),
+    LAYOUT_SETTING(music_layout, "music menu layout"),
+    LAYOUT_SETTING(audiobooks_layout, "audiobooks layout"),
+    LAYOUT_SETTING(podcasts_layout, "podcasts layout"),
+    LAYOUT_SETTING(system_layout, "system layout"),
+    LAYOUT_SETTING(moods_layout, "moods layout"),
+    LAYOUT_SETTING(journeys_layout, "journeys layout"),
+#undef LAYOUT_SETTING
 
 
     INT_SETTING(F_TIME_SETTING, resume_rewind, LANG_RESUME_REWIND, 0,

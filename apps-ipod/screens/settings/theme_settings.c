@@ -25,10 +25,16 @@
 #include "widgets/list.h"
 #include "widgets/color_picker.h"
 #include "lcd.h"
+#ifdef HAVE_LCD_COLOUR_MODE
+#include "lcd-colour.h"
+#include "system/screen_colour.h"
+#endif
 #include "skin/backdrop.h"
 #include "exported_settings.h"
 #include "system/appevents.h"
 #include "draw/viewport.h"
+#include "draw/color.h"
+#include "skin/skin_albumart_color.h"
 #include "skin/statusbar_skinned.h"
 #include "skin/skin_engine.h"
 #include "widgets/splash.h"
@@ -36,6 +42,10 @@
 #include "files/filetypes.h"
 #include "screens/context_menu.h"
 #include "screens/context_menu_config.h"
+#include "screens/browse/browser_disk.h"   /* playlists_layout_editor */
+#include "screens/browse/ebook_shelf.h"    /* ebook_shelf_layout_editor */
+#include "screens/browse/browser_db.h"     /* browser_db_layout_editor */
+#include "playlist/mood_screen.h"          /* moods_layout_editor */
 
 /**
 * Menu to clear the backdrop image
@@ -68,6 +78,9 @@ static int forget_theme_tweaks(void)
 MENUITEM_FUNCTION(forget_tweaks_item, 0, ID2P(LANG_THEME_FORGET_TWEAKS),
                   forget_theme_tweaks, NULL, Icon_NOICON);
 
+/* A grey panel has no colours to pick, so none of the pickers below are
+ * built for it: its theme's .cfg sets the greys. */
+#ifndef HAVE_LCD_SHADOW_GREY
 enum Colors {
     COLOR_FG = 0,
     COLOR_BG,
@@ -131,9 +144,15 @@ static int set_color_func(void* color)
     else if (c == COLOR_FG || c == COLOR_SEP)
         banned_color = *colors[COLOR_BG].setting;
 
+    /* A theme's palette word opens the picker at the album's colour for it,
+     * and stays unless a colour is picked */
     old_color = *colors[c].setting;
-    res = (int)set_color(str(colors[c].lang_id),
-                         colors[c].setting, banned_color);
+    int pick = (old_color & COLOR_WORD) ? (int)dynamic_colors_resolve(old_color)
+                                        : old_color;
+    int opened = pick;
+    res = (int)set_color(str(colors[c].lang_id), &pick, banned_color);
+    if (pick != opened)
+        *colors[c].setting = pick;
     if (old_color != *colors[c].setting)
     {
         /* Colours never reach option_screen() -- every row here is a
@@ -243,6 +262,7 @@ MAKE_MENU(lss_settings, ID2P(LANG_SELECTOR_COLOR_MENU),
             selector_color_callback, Icon_NOICON,
             &set_lss_col, &set_lse_col, &set_lst_col
          );
+#endif /* !HAVE_LCD_SHADOW_GREY */
 
 /* Modal dialog chrome. Every setting here is F_THEMERESET: loading a theme
    returns all of them to the shipped defaults, so a theme that says nothing
@@ -253,6 +273,7 @@ MAKE_MENU(lss_settings, ID2P(LANG_SELECTOR_COLOR_MENU),
    from the theme (or the album), and Off inherits them. Listing them in the
    other two modes would be listing nine rows that change nothing, so they are
    hidden until the mode that reads them is chosen. */
+#ifndef HAVE_LCD_SHADOW_GREY
 static int dialog_palette_callback(int action,
                                    const struct menu_item_ex *this_item,
                                    struct gui_synclist *this_list)
@@ -265,6 +286,25 @@ static int dialog_palette_callback(int action,
     return action;
 }
 
+/* A border's colour, shown only while that border has a width */
+static int box_border_callback(int action, const struct menu_item_ex *this_item,
+                               struct gui_synclist *this_list)
+{
+    if (action == ACTION_REQUEST_MENUITEM &&
+        global_settings.dialog_box_border_width == 0)
+        return ACTION_EXIT_MENUITEM;
+    return dialog_palette_callback(action, this_item, this_list);
+}
+
+static int btn_border_callback(int action, const struct menu_item_ex *this_item,
+                               struct gui_synclist *this_list)
+{
+    if (action == ACTION_REQUEST_MENUITEM &&
+        global_settings.dialog_btn_border_width == 0)
+        return ACTION_EXIT_MENUITEM;
+    return dialog_palette_callback(action, this_item, this_list);
+}
+
 MENUITEM_FUNCTION_W_PARAM(set_dlg_box_fg, 0, ID2P(LANG_DIALOG_BOX_FG),
                           set_color_func, (void*)COLOR_DLG_BOX_FG,
                           dialog_palette_callback, Icon_NOICON);
@@ -273,7 +313,7 @@ MENUITEM_FUNCTION_W_PARAM(set_dlg_box_bg, 0, ID2P(LANG_DIALOG_BOX_BG),
                           dialog_palette_callback, Icon_NOICON);
 MENUITEM_FUNCTION_W_PARAM(set_dlg_box_border, 0, ID2P(LANG_DIALOG_BOX_BORDER),
                           set_color_func, (void*)COLOR_DLG_BOX_BORDER,
-                          dialog_palette_callback, Icon_NOICON);
+                          box_border_callback, Icon_NOICON);
 MENUITEM_FUNCTION_W_PARAM(set_dlg_btn_fg, 0, ID2P(LANG_DIALOG_BTN_FG),
                           set_color_func, (void*)COLOR_DLG_BTN_FG,
                           dialog_palette_callback, Icon_NOICON);
@@ -282,7 +322,7 @@ MENUITEM_FUNCTION_W_PARAM(set_dlg_btn_bg, 0, ID2P(LANG_DIALOG_BTN_BG),
                           dialog_palette_callback, Icon_NOICON);
 MENUITEM_FUNCTION_W_PARAM(set_dlg_btn_border, 0, ID2P(LANG_DIALOG_BTN_BORDER),
                           set_color_func, (void*)COLOR_DLG_BTN_BORDER,
-                          dialog_palette_callback, Icon_NOICON);
+                          btn_border_callback, Icon_NOICON);
 MENUITEM_FUNCTION_W_PARAM(set_dlg_btn_fg_sel, 0, ID2P(LANG_DIALOG_BTN_FG_SEL),
                           set_color_func, (void*)COLOR_DLG_BTN_FG_SEL,
                           dialog_palette_callback, Icon_NOICON);
@@ -292,15 +332,18 @@ MENUITEM_FUNCTION_W_PARAM(set_dlg_btn_bg_sel, 0, ID2P(LANG_DIALOG_BTN_BG_SEL),
 MENUITEM_FUNCTION_W_PARAM(set_dlg_btn_border_sel, 0,
                           ID2P(LANG_DIALOG_BTN_BORDER_SEL),
                           set_color_func, (void*)COLOR_DLG_BTN_BORDER_SEL,
-                          dialog_palette_callback, Icon_NOICON);
+                          btn_border_callback, Icon_NOICON);
+#endif
 
 MENUITEM_SETTING(dialog_colors, &global_settings.dialog_colors, NULL);
 MENUITEM_SETTING(dialog_box_border_width,
                  &global_settings.dialog_box_border_width, NULL);
+MENUITEM_SETTING(dialog_box_radius, &global_settings.dialog_box_radius, NULL);
 MENUITEM_SETTING(dialog_box_margin, &global_settings.dialog_box_margin, NULL);
 MENUITEM_SETTING(dialog_box_shadow, &global_settings.dialog_box_shadow, NULL);
 /* Unlike the nine, this one applies in every dialog colour mode -- but only
    when there is a shadow to colour. Dialog Box Shadow is in Dialogs. */
+#ifndef HAVE_LCD_SHADOW_GREY
 static int shadow_color_callback(int action,
                                  const struct menu_item_ex *this_item,
                                  struct gui_synclist *this_list)
@@ -317,6 +360,7 @@ MENUITEM_FUNCTION_W_PARAM(set_dlg_box_shadow_col, 0,
                           ID2P(LANG_DIALOG_BOX_SHADOW_COLOR),
                           set_color_func, (void*)COLOR_DLG_BOX_SHADOW,
                           shadow_color_callback, Icon_NOICON);
+#endif
 MENUITEM_SETTING(dialog_btn_border_width,
                  &global_settings.dialog_btn_border_width, NULL);
 MENUITEM_SETTING(dialog_btn_border_radius,
@@ -326,15 +370,21 @@ MENUITEM_SETTING(dialog_btn_border_radius,
    the nine follow the mode that reveals them. */
 MAKE_MENU(dialog_settings, ID2P(LANG_DIALOGS_MENU), NULL, Icon_Display_menu,
             &dialog_box_border_width,
+            &dialog_box_radius,
             &dialog_box_margin,
             &dialog_box_shadow,
+#ifndef HAVE_LCD_SHADOW_GREY
             &set_dlg_box_shadow_col,
+#endif
             &dialog_btn_border_width,
             &dialog_btn_border_radius,
-            &dialog_colors,                /* Dialog Colour Mode */
-            &set_dlg_box_fg, &set_dlg_box_bg, &set_dlg_box_border,
+            &dialog_colors                 /* Dialog Colour Mode */
+#ifndef HAVE_LCD_SHADOW_GREY
+            , &set_dlg_box_fg, &set_dlg_box_bg, &set_dlg_box_border,
             &set_dlg_btn_fg, &set_dlg_btn_bg, &set_dlg_btn_border,
-            &set_dlg_btn_fg_sel, &set_dlg_btn_bg_sel, &set_dlg_btn_border_sel);
+            &set_dlg_btn_fg_sel, &set_dlg_btn_bg_sel, &set_dlg_btn_border_sel
+#endif
+            );
 
 
 
@@ -504,11 +554,67 @@ MENUITEM_SETTING(cursor_style, &global_settings.cursor_style, NULL);
 MENUITEM_SETTING(sep_menu, &global_settings.list_separator_height, NULL);
 MENUITEM_SETTING(screen_transitions, &global_settings.screen_transitions,
                  NULL);
+#ifndef HAVE_LCD_SHADOW_GREY
+/* Background turns the cover's colours light or dark, so it goes with them */
+static int dynamic_background_callback(int action,
+                                       const struct menu_item_ex *this_item,
+                                       struct gui_synclist *this_list)
+{
+    (void)this_item;
+    (void)this_list;
+    if (action == ACTION_REQUEST_MENUITEM && !global_settings.dynamic_colors)
+        return ACTION_EXIT_MENUITEM;
+    return action;
+}
 MENUITEM_SETTING(dynamic_colors, &global_settings.dynamic_colors, NULL);
+#ifdef HAVE_LCD_COLOUR_MODE
+MENUITEM_SETTING_W_LABEL(screen_colour, &global_settings.screen_colour,
+                         ID2P(LANG_SCREEN_COLOUR_MODE), NULL);
+/* Warmth is Night's and Auto Night's; the hours, Auto Night's alone */
+static int night_warmth_callback(int action,
+                                 const struct menu_item_ex *this_item,
+                                 struct gui_synclist *this_list)
+{
+    (void)this_item;
+    (void)this_list;
+    if (action == ACTION_REQUEST_MENUITEM &&
+        global_settings.screen_colour != LCD_COLOUR_NIGHT &&
+        global_settings.screen_colour != SCREEN_COLOUR_AUTO)
+        return ACTION_EXIT_MENUITEM;
+    return action;
+}
+static int night_hours_callback(int action,
+                                const struct menu_item_ex *this_item,
+                                struct gui_synclist *this_list)
+{
+    (void)this_item;
+    (void)this_list;
+    if (action == ACTION_REQUEST_MENUITEM &&
+        global_settings.screen_colour != SCREEN_COLOUR_AUTO)
+        return ACTION_EXIT_MENUITEM;
+    return action;
+}
+MENUITEM_SETTING(night_warmth, &global_settings.night_warmth,
+                 night_warmth_callback);
+MENUITEM_SETTING(night_from, &global_settings.night_from,
+                 night_hours_callback);
+MENUITEM_SETTING(night_until, &global_settings.night_until,
+                 night_hours_callback);
+/* Over every theme and kept across them, so apart from Interface Colours,
+ * which a theme sets */
+MAKE_MENU(screen_colour_menu, ID2P(LANG_SCREEN_COLOUR), NULL,
+          Icon_Display_menu,
+            &screen_colour,
+            &night_warmth,
+            &night_from,
+            &night_until);
+#endif
 MENUITEM_SETTING(dynamic_colors_background,
-                 &global_settings.dynamic_colors_background, NULL);
+                 &global_settings.dynamic_colors_background,
+                 dynamic_background_callback);
 MENUITEM_SETTING(default_background, &global_settings.default_background,
                  NULL);
+#endif
 
 /* Art beside the rows in the database browser. Both come from the shared
  * thumbnail cache, so turning them off only stops them being drawn. They are
@@ -517,6 +623,7 @@ MENUITEM_SETTING(default_background, &global_settings.default_background,
 MENUITEM_SETTING(db_albumart, &global_settings.db_albumart, NULL);
 MENUITEM_SETTING(db_artistart, &global_settings.db_artistart, NULL);
 MENUITEM_SETTING(db_artist_cover, &global_settings.db_artist_cover, NULL);
+MENUITEM_SETTING(db_featuredart, &global_settings.db_featuredart, NULL);
 MENUITEM_SETTING(db_bookart, &global_settings.db_bookart, NULL);
 MENUITEM_SETTING(db_authorart, &global_settings.db_authorart, NULL);
 MENUITEM_SETTING(db_author_cover, &global_settings.db_author_cover, NULL);
@@ -527,11 +634,14 @@ MENUITEM_SETTING(db_podcastart, &global_settings.db_podcastart, NULL);
 /* One list under two names: Appearance > Interface Elements > Art Rows, and
  * Appearance inside Library > Music. */
 #define ART_ROWS_ITEMS &db_albumart, &db_artistart, &db_artist_cover, \
-                       &db_bookart, &db_authorart, &db_author_cover, \
+                       &db_featuredart, &db_bookart, &db_authorart, &db_author_cover, \
                        &db_ebookart, &db_ebookauthorart, \
                        &db_podcastart
 MAKE_MENU(art_rows_menu, ID2P(LANG_ART_ROWS), NULL, Icon_NOICON,
             ART_ROWS_ITEMS);
+#ifdef HAVE_LCD_SHADOW_GREY
+MENUITEM_SETTING(art_dithering, &global_settings.art_dithering, NULL);
+#endif
 MAKE_MENU(music_appearance_menu, ID2P(LANG_APPEARANCE), NULL, Icon_NOICON,
             ART_ROWS_ITEMS);
 
@@ -551,9 +661,16 @@ MAKE_MENU(skins_menu, ID2P(LANG_SKINS), NULL, Icon_Wps,
             &browse_sbs,
             &clear_main_bd);
 
+#ifdef HAVE_LCD_CONTRAST
+/* Where a colour screen has its Colours: on a grey panel the drive voltage
+ * is what changes how the theme looks. */
+MENUITEM_SETTING(contrast_item, &global_settings.contrast, NULL);
+#endif
+
 /* The colours of the interface itself, most often changed first: the dynamic
  * colours, then the theme's palette. The carousel's and the dialogs' colours
- * are on their own screens. */
+ * are on their own screens. A grey panel has none of it. */
+#ifndef HAVE_LCD_SHADOW_GREY
 MAKE_MENU(colours_menu, ID2P(LANG_COLORS_MENU), NULL, Icon_Display_menu,
             &dynamic_colors,
             &dynamic_colors_background,
@@ -563,6 +680,7 @@ MAKE_MENU(colours_menu, ID2P(LANG_COLORS_MENU), NULL, Icon_Display_menu,
             &lss_settings,
             &set_sep_col,
             &reset_colors);
+#endif
 
 /* The bars sit here directly rather than in a Bars submenu: most are one-line
    choices, and only the scroll bar, with two settings, earns a submenu.
@@ -571,6 +689,9 @@ MAKE_MENU(colours_menu, ID2P(LANG_COLORS_MENU), NULL, Icon_Display_menu,
    to the next. */
 MAKE_MENU(elements_menu, ID2P(LANG_ELEMENTS), NULL, Icon_Display_menu,
             &art_rows_menu,
+#ifdef HAVE_LCD_SHADOW_GREY
+            &art_dithering,
+#endif
             &show_icons,
             &statusbar,
             &scrollbar_menu,
@@ -585,7 +706,7 @@ extern const struct menu_item_ex main_menu_config_item;   /* main_menu.c */
 extern const struct menu_item_ex music_menu_config_item;  /* general_settings.c */
 
 /* Menus: what each one shows. The rows a context menu can hide are listed by
-   kind, a screen each. */
+   kind, a screen each, under Edit Menus with the other menus' editors. */
 #define CONTEXT_MENU_ITEM(name, label, kind)                                \
     MENUITEM_FUNCTION_W_PARAM(name, MENU_FUNC_CHECK_RETVAL, ID2P(label),    \
                               context_menu_config, (void *)(kind),          \
@@ -608,10 +729,49 @@ MAKE_MENU(context_menus_menu, ID2P(LANG_CONTEXT_MENUS), NULL, Icon_NOICON,
             &ctxmenu_artist_item, &ctxmenu_folder_item,
             &ctxmenu_audiobook_item, &ctxmenu_podcast_item, &ctxmenu_book_item);
 
-MAKE_MENU(menus_menu, ID2P(LANG_MENUS), NULL, Icon_NOICON,
+MENUITEM_FUNCTION(playlists_layout_item, MENU_FUNC_CHECK_RETVAL,
+                  ID2P(LANG_PLAYLISTS), playlists_layout_editor, NULL,
+                  Icon_NOICON);
+MENUITEM_FUNCTION(books_layout_item, MENU_FUNC_CHECK_RETVAL,
+                  ID2P(LANG_EBOOKS), ebook_shelf_layout_editor, NULL,
+                  Icon_NOICON);
+MENUITEM_FUNCTION_W_PARAM(audiobooks_layout_item, MENU_FUNC_CHECK_RETVAL,
+                          ID2P(LANG_AUDIOBOOKS), browser_db_layout_editor,
+                          (void *)1, NULL, Icon_NOICON);
+MENUITEM_FUNCTION_W_PARAM(podcasts_layout_item, MENU_FUNC_CHECK_RETVAL,
+                          ID2P(LANG_PODCASTS), browser_db_layout_editor,
+                          (void *)2, NULL, Icon_NOICON);
+MENUITEM_FUNCTION(moods_layout_item, MENU_FUNC_CHECK_RETVAL,
+                  ID2P(LANG_MOODS_MENU), moods_layout_editor, NULL,
+                  Icon_NOICON);
+MENUITEM_FUNCTION(journeys_layout_item, MENU_FUNC_CHECK_RETVAL,
+                  ID2P(LANG_JOURNEYS), journeys_layout_editor, NULL,
+                  Icon_NOICON);
+MENUITEM_FUNCTION(system_layout_item, MENU_FUNC_CHECK_RETVAL,
+                  ID2P(LANG_SYSTEM), system_layout_editor, NULL, Icon_NOICON);
+
+/* Every menu whose rows can be hidden or moved, one editor each */
+MAKE_MENU(edit_menus_menu, ID2P(LANG_EDIT_MENUS), NULL, Icon_NOICON,
             &main_menu_config_item,
             &music_menu_config_item,
+            &audiobooks_layout_item,
+            &podcasts_layout_item,
+            &playlists_layout_item,
+            &moods_layout_item,
+            &journeys_layout_item,
+            &books_layout_item,
+            &system_layout_item,
             &context_menus_menu);
+
+MENUITEM_SETTING(remember_list_positions,
+                 &global_settings.remember_list_positions, NULL);
+MENUITEM_SETTING(menu_returns_to_top,
+                 &global_settings.menu_returns_to_top, NULL);
+
+MAKE_MENU(menus_menu, ID2P(LANG_MENUS), NULL, Icon_NOICON,
+            &edit_menus_menu,
+            &remember_list_positions,
+            &menu_returns_to_top);
 
 /* Appearance: everything about how the player looks, filed by what a setting
    does rather than by the subsystem that implements it -- so the peak meter,
@@ -622,7 +782,15 @@ MAKE_MENU(appearance_menu, ID2P(LANG_APPEARANCE),
             &theme_options_item,
             &browse_fonts,
             &skins_menu,
+#ifndef HAVE_LCD_SHADOW_GREY
             &colours_menu,
+#endif
+#ifdef HAVE_LCD_COLOUR_MODE
+            &screen_colour_menu,
+#endif
+#ifdef HAVE_LCD_CONTRAST
+            &contrast_item,
+#endif
             &elements_menu,
             &wps_appearance_menu,     /* general_settings.c */
             &carousel_appearance_menu, /* album_covers_settings.c */

@@ -4,8 +4,8 @@
  * Copyright (C) Daniel Stenberg (2002)
  * GNU General Public License (version 2+)
  *
- * Transient centred message overlay -- splash(), splashf() and the
- * progress variant. Saves and restores whatever it covers.
+ * Transient centred message overlay -- splash(), splashf(), and the
+ * variants with a meter for progress or a level, framed as a dialog's card.
  ****************************************************************************/
 #include "stdarg.h"
 #include "string.h"
@@ -23,6 +23,7 @@
 #include "draw/transition.h"
 #include "font.h"
 #include "system/activity.h"
+#include "skin/skin_engine.h"   /* skin_owes_opened */
 #include "dialog.h"
 
 static long progress_next_tick, talked_tick, progress_last_call;
@@ -35,7 +36,7 @@ static long progress_next_tick, talked_tick, progress_last_call;
 
 /* The box is centred in an area area_w x area_h from vp's origin: the
  * physical display for a splash, the caller's viewport for splashf_in(),
- * which has no shadow, since the shadow is drawn to the screen itself */
+ * which has no shadow, since the shadow would reach past the area */
 static bool splash_internal(struct screen * screen, const char *fmt, va_list ap,
                             struct viewport *vp, int addl_lines,
                             int area_w, int area_h, bool shadow)
@@ -68,13 +69,15 @@ static bool splash_internal(struct screen * screen, const char *fmt, va_list ap,
     int maxw = min_width - 2*RECT_SPACING;
     int fontnum = vp->font;
     struct font *pf = font_get(fontnum);
+    /* Clear of the screen's sides, as every dialog is */
+    int max_box_w = MIN(vp->width, area_w - 2 * DIALOG_EDGE);
 
     /* the popup is framed with the default dialog style, but keeps its own
      * padding */
     struct dialog_style style = *dialog_get_default_style();
     style.box_margin = RECT_SPACING;
     if (!shadow)
-        style.box_shadow_offset = 0;
+        style.box_shadow_size = 0;
 
     font_getstringsize(" ", &space_w, &chr_h, fontnum);
     /* Reserve a line for each additional element (e.g. the progress bar),
@@ -87,7 +90,7 @@ static bool splash_internal(struct screen * screen, const char *fmt, va_list ap,
     /* A viewport too narrow for a single space, or too short for one line of
      * text, gives the word wrap below nothing to make progress on and it spins
      * forever. Nothing useful could be drawn at that size anyway. */
-    if (res <= 0 || vp->width - RECT_SPACING*2 < space_w || vp->height < chr_h)
+    if (res <= 0 || max_box_w - RECT_SPACING*2 < space_w || vp->height < chr_h)
         return false;
 
     /* break splash string into display lines, doing proper word wrap */
@@ -110,7 +113,7 @@ static bool splash_internal(struct screen * screen, const char *fmt, va_list ap,
             y += chr_h;
         }
         lines[line].str = next;
-        next = text_wrap_next(next, vp->width - RECT_SPACING*2, pf, &end);
+        next = text_wrap_next(next, max_box_w - RECT_SPACING*2, pf, &end);
         lines[line].len = end - lines[line].str;
         w = font_getstringnsize((const unsigned char *)lines[line].str,
                                 lines[line].len, NULL, NULL, fontnum);
@@ -129,8 +132,11 @@ static bool splash_internal(struct screen * screen, const char *fmt, va_list ap,
     width = maxw + 2*RECT_SPACING;
     height = y + 2*RECT_SPACING;
 
-    if (width > vp->width)
-        width = vp->width;
+    /* A compact dialog's least width, so a word does not sit in a sliver */
+    if (width < area_w * DIALOG_COMPACT_PCT / 100)
+        width = area_w * DIALOG_COMPACT_PCT / 100;
+    if (width > max_box_w)
+        width = max_box_w;
     if (height > area_h)
         height = area_h;
 
@@ -169,6 +175,28 @@ static bool splash_internal(struct screen * screen, const char *fmt, va_list ap,
     return true; /* needs update */
 }
 
+/* What a splash at `box` covered, its shadow too, put back and sent -- but
+ * not sent over a screen opened and still loading, which the panel has not
+ * been shown and which arrives whole once it draws */
+static void put_back(const struct viewport *box)
+{
+    int size = dialog_get_default_style()->box_shadow_size;
+    int x = MAX(box->x - size, 0);
+    int y = MAX(box->y - size, 0);
+    int w = MIN(box->x + box->width + size, LCD_WIDTH) - x;
+    int h = MIN(box->y + box->height + size + (size + 1) / 2,
+                LCD_HEIGHT) - y;
+
+    if (box->width <= 0 || w <= 0 || h <= 0)
+    {
+        transition_put_back(0, 0, 0, 0);
+        return;
+    }
+    transition_put_back(x, y, w, h);
+    if (!skin_owes_opened(SCREEN_MAIN))
+        screens[SCREEN_MAIN].update_rect(x, y, w, h);
+}
+
 void splashf(int ticks, const char *fmt, ...)
 {
     va_list ap;
@@ -198,6 +226,13 @@ void splashf(int ticks, const char *fmt, ...)
         talk_force_enqueue_next();
     }
 
+    /* A splash that goes away puts back what it covered: what is drawn
+     * after it need not reach there, as an art panel beside a list does not.
+     * The splash cancels any slide, which frees the slide's copy for this. */
+    transition_cancel();
+    bool kept = ticks > 0 && transition_keep_screen();
+    struct viewport covered = { .width = 0 };
+
     FOR_NB_SCREENS(i)
     {
         struct screen * screen = &(screens[i]);
@@ -208,13 +243,19 @@ void splashf(int ticks, const char *fmt, ...)
         va_start(ap, fmt);
         if (splash_internal(screen, fmt, ap, &vp, 0, screen->lcdwidth,
                             screen->lcdheight, true))
+        {
             screen->update_viewport();
+            if (i == SCREEN_MAIN)
+                covered = vp;
+        }
         va_end(ap);
 
         screen->set_viewport(last_vp);
     }
     if (ticks)
         sleep(ticks);
+    if (kept)
+        put_back(&covered);
 }
 
 void splashf_in(struct viewport *area, const char *fmt, ...)
@@ -315,6 +356,31 @@ void splash_progress(int current, int total, const char *fmt, ...)
                             screen->lcdheight, true))
         {
             progress_in_box(screen, &vp, current, total);
+            screen->update_viewport();
+        }
+        va_end(ap);
+
+        screen->set_viewport(last_vp);
+    }
+}
+
+void splash_meter(int current, int total, const char *fmt, ...)
+{
+    va_list ap;
+
+    FOR_NB_SCREENS(i)
+    {
+        struct screen *screen = &screens[i];
+        struct viewport vp;
+        viewport_set_defaults(&vp, screen->screen_type);
+        struct viewport *last_vp = screen->set_viewport(&vp);
+
+        va_start(ap, fmt);
+        if (splash_internal(screen, fmt, ap, &vp, total > 0, screen->lcdwidth,
+                            screen->lcdheight, true))
+        {
+            if (total > 0)
+                progress_in_box(screen, &vp, current, total);
             screen->update_viewport();
         }
         va_end(ap);

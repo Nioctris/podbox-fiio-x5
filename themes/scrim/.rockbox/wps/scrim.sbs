@@ -35,6 +35,10 @@
 # rows fit between the two.
 %?and(%LH,%if(%ft(themes/scrim.preferences,album header:),!=,off))<%?and(%LD,%if(%ft(themes/scrim.preferences,episode notes:),!=,off))<%dr(5,40,310,58,ffffff,-,3,6)|%dr(5,40,310,70,ffffff,-,3,6)>>
 #
+# Scroll bar track, with the Scroll Bar setting on, beside a list that
+# runs past the screen
+%?St(scrollbar)<|%?LB<%?if(%cs,=,10)<|%?if(%cs,=,22)<|%?and(%LH,%if(%ft(themes/scrim.preferences,album header:),!=,off))<%?and(%LD,%if(%ft(themes/scrim.preferences,episode notes:),!=,off))<%dr(315,100,1,90,ffffff,-,4)|%dr(315,114,1,120,ffffff,-,4)>|%?Ld<%dr(315,41,1,192,ffffff,-,4)|%?and(%LD,%if(%ft(themes/scrim.preferences,episode notes:),!=,off))<%dr(315,46,1,122,ffffff,-,4)|%dr(315,46,1,184,ffffff,-,4)>>>>>>|%?LB<%?if(%cs,=,10)<|%?if(%cs,=,22)<|%?and(%LH,%if(%ft(themes/scrim.preferences,album header:),!=,off))<%?and(%LD,%if(%ft(themes/scrim.preferences,episode notes:),!=,off))<%dr(315,100,1,90,ffffff,-,4)|%dr(315,114,1,120,ffffff,-,4)>|%?Ld<%dr(315,41,1,192,ffffff,-,4)|%?and(%LD,%if(%ft(themes/scrim.preferences,episode notes:),!=,off))<%dr(315,46,1,122,ffffff,-,4)|%dr(315,46,1,184,ffffff,-,4)>>>>>>>
+#
 # Quick settings boxes
 %?if(%cs,=,10)<%?if(%QL,!=,ERR)<%dr(12,62,144,72,ffffff,-,3,10)>%?if(%QT,!=,ERR)<%dr(164,62,144,72,ffffff,-,3,10)>%?if(%QR,!=,ERR)<%dr(12,142,144,72,ffffff,-,3,10)>%?if(%QB,!=,ERR)<%dr(164,142,144,72,ffffff,-,3,10)>>
 #
@@ -45,15 +49,20 @@
 %V(0,0,-,-,-)
 #
 # Top bar
-%?mv(3)<%Vd(Volume)|%Vd(Chrome)%?St(battery display)<%Vd(ChromeG)|%Vd(ChromeN)>>
+%?mv(3)<%Vd(Volume)|%Vd(Chrome)%?Bt<%?St(battery display)<%Vd(ChromeG)|%Vd(ChromeN)>|%Vd(ChromeB)%?St(battery display)<%Vd(ChromeGB)|%Vd(ChromeNB)>>>
 #
 # Quick settings. Cover Flow's %VI rides this line because a conditional
 # that flips clears its line's rect, and so does the shorter list a podcast's
 # episodes take for their notes.
-%?if(%cs,=,10)<%?if(%QL,!=,ERR)<%Vd(QuickL)>%?if(%QT,!=,ERR)<%Vd(QuickT)>%?if(%QR,!=,ERR)<%Vd(QuickR)>%?if(%QB,!=,ERR)<%Vd(QuickB)>>%?if(%cs,=,22)<%VI(covers)>%?and(%LD,%if(%ft(themes/scrim.preferences,episode notes:),!=,off))<%Vd(Notes)%VI(notes)>%?Ld<%VI(art)>%?and(%LH,%if(%ft(themes/scrim.preferences,album header:),!=,off))<%?and(%LD,%if(%ft(themes/scrim.preferences,episode notes:),!=,off))<%Vd(ShowHead)%VI(shownotes)|%Vd(AlbumHead)%VI(album)>>
+%?if(%cs,=,10)<%?if(%QL,!=,ERR)<%Vd(QuickL)>%?if(%QT,!=,ERR)<%Vd(QuickT)>%?if(%QR,!=,ERR)<%Vd(QuickR)>%?if(%QB,!=,ERR)<%Vd(QuickB)>>%?if(%cs,=,22)<%VI(covers)>%?and(%LD,%if(%ft(themes/scrim.preferences,episode notes:),!=,off))<%Vd(Notes)%VI(notes)>%?Ld<%VI(art)>%?and(%LH,%if(%ft(themes/scrim.preferences,album header:),!=,off))<%?and(%LD,%if(%ft(themes/scrim.preferences,episode notes:),!=,off))<%Vd(ShowHead)%VI(shownotes)|%Vd(AlbumHead)%?LH(artist)<%Vd(AlbumArtist)>%VI(album)>>
 #
 # Setup rows
 %Lb(Rows,300,30,-,48)
+#
+# Scroll bar thumb, with the Scroll Bar setting on: as long as the share
+# of the list on screen, in the selection bar's colour over the track
+%V(314,0,3,240,-)%Vf(vivid>60:ffffff)
+%?St(scrollbar)<|%?LB<%?if(%cs,=,10)<|%?if(%cs,=,22)<|%?and(%LH,%if(%ft(themes/scrim.preferences,album header:),!=,off))<%?and(%LD,%if(%ft(themes/scrim.preferences,episode notes:),!=,off))<%LB(0,100,3,90,vertical,noborder,thumb)|%LB(0,114,3,120,vertical,noborder,thumb)>|%?Ld<%LB(0,41,3,192,vertical,noborder,thumb)|%?and(%LD,%if(%ft(themes/scrim.preferences,episode notes:),!=,off))<%LB(0,46,3,122,vertical,noborder,thumb)|%LB(0,46,3,184,vertical,noborder,thumb)>>>>>>|%?LB<%?if(%cs,=,10)<|%?if(%cs,=,22)<|%?and(%LH,%if(%ft(themes/scrim.preferences,album header:),!=,off))<%?and(%LD,%if(%ft(themes/scrim.preferences,episode notes:),!=,off))<%LB(0,100,3,90,vertical,noborder,thumb)|%LB(0,114,3,120,vertical,noborder,thumb)>|%?Ld<%LB(0,41,3,192,vertical,noborder,thumb)|%?and(%LD,%if(%ft(themes/scrim.preferences,episode notes:),!=,off))<%LB(0,46,3,122,vertical,noborder,thumb)|%LB(0,46,3,184,vertical,noborder,thumb)>>>>>>>
 #
 # A numeric battery display adds the percentage after the time, so the title
 # and the time have a ChromeG (graphic) and a ChromeN (numeric) copy: the
@@ -65,16 +74,29 @@
 %?if(%cs,=,10)<%Sx(Quick Settings)|%?if(%Lt,=,Rockbox)<PodBox|%?and(%LH,%if(%ft(themes/scrim.preferences,album header:),!=,off))<%sel(%LH,book,%Sx(Audiobooks),show,%Sx(Podcasts),%Sx(Album))|%s%Lt%?and(%if(%LH,=,album),%if(%ft(themes/scrim.preferences,album header:),=,off),%LH(year))< %(%LH(year)%)>>>>
 %Vl(ChromeN,10,8,152,20,3)%Vf(000000)
 %?if(%cs,=,10)<%Sx(Quick Settings)|%?if(%Lt,=,Rockbox)<PodBox|%?and(%LH,%if(%ft(themes/scrim.preferences,album header:),!=,off))<%sel(%LH,book,%Sx(Audiobooks),show,%Sx(Podcasts),%Sx(Album))|%s%Lt%?and(%if(%LH,=,album),%if(%ft(themes/scrim.preferences,album header:),=,off),%LH(year))< %(%LH(year)%)>>>>
+%Vl(ChromeGB,10,8,176,20,3)%Vf(000000)
+%?if(%cs,=,10)<%Sx(Quick Settings)|%?if(%Lt,=,Rockbox)<PodBox|%?and(%LH,%if(%ft(themes/scrim.preferences,album header:),!=,off))<%sel(%LH,book,%Sx(Audiobooks),show,%Sx(Podcasts),%Sx(Album))|%s%Lt%?and(%if(%LH,=,album),%if(%ft(themes/scrim.preferences,album header:),=,off),%LH(year))< %(%LH(year)%)>>>>
+%Vl(ChromeNB,10,8,128,20,3)%Vf(000000)
+%?if(%cs,=,10)<%Sx(Quick Settings)|%?if(%Lt,=,Rockbox)<PodBox|%?and(%LH,%if(%ft(themes/scrim.preferences,album header:),!=,off))<%sel(%LH,book,%Sx(Audiobooks),show,%Sx(Podcasts),%Sx(Album))|%s%Lt%?and(%if(%LH,=,album),%if(%ft(themes/scrim.preferences,album header:),=,off),%LH(year))< %(%LH(year)%)>>>>
 #
 # - Status icons. The charging glyphs mirror the level glyphs band for
 #   band; one covers levels 2 to 5, so it stands in four places.
 %Vl(Chrome,289,5,24,24,2)%Vf(000000)
 %ar%?or(%lh,%lb,%lw)<%?la<á|â|ã|ä|å|æ|ç|è>|%?bc<%?bl<·|·|¸|¸|¸|¸|¹|º>|%?bl<1|1|2|3|4|5|6|7>>>
 #
+# - Bluetooth, left of the battery while it is on: on, connected,
+#   streaming, searching. The title and time move left to make room.
+%Vl(ChromeB,265,5,24,24,2)%Vf(000000)
+%ar%?Bt<|Ĩ|Ī|Ī|ĩ>
+#
 # - Time, and the battery percentage when the display is numeric
 %Vl(ChromeG,210,8,70,24,1)%Vf(000000)
 %ar%?cf<%cH:%cM|%cl:%cM %cP>
 %Vl(ChromeN,162,8,118,24,1)%Vf(000000)
+%ar%?cf<%cH:%cM|%cl:%cM %cP>  %bl%%
+%Vl(ChromeGB,186,8,70,24,1)%Vf(000000)
+%ar%?cf<%cH:%cM|%cl:%cM %cP>
+%Vl(ChromeNB,138,8,118,24,1)%Vf(000000)
 %ar%?cf<%cH:%cM|%cl:%cM %cP>  %bl%%
 #
 # List viewport
@@ -102,8 +124,10 @@
 #
 # Row setup
 #
-# - Row shape. 1 icon, 2 number, 3 bare. A library list's own rows (%Lk 5:
-#   <Random>, <Resume>, <Featured In>, the groupings a
+# - Row shape. 1 icon, 2 number, 3 bare, 4 number after its disc (%Ls),
+#   whose wider column moves the bar and text right, and 5 an icon in that
+#   column: a command row above such tracks (%LH(discs)). A library list's
+#   own rows (%Lk 5: <Random>, <Resume>, <Featured In>, the groupings a
 #   tagnavi %header level puts above an artist's albums) have no track
 #   number, so they take the icon shape, as do the database's top menus, Music
 #   and Audiobooks, the Books menu (%cs 38) and the Arcade (%cs 40). <All Tracks> and <By album> stay bare, in line with the
@@ -113,7 +137,7 @@
 #   A track is numbered only where its list numbers it (%Lp): a podcast's
 #   episodes across its shows go bare.
 %Vl(Rows,0,0,1,1,-)
-%?Lm<%vs(shape,set,1)|%?or(%if(%cs,=,1),%if(%cs,=,7),%if(%cs,=,13),%if(%cs,=,27),%if(%cs,=,28),%if(%cs,=,40),%and(%if(%cs,=,6),%if(%Lt,=,%Sx(Settings))),%and(%if(%cs,=,16),%if(%Lt,=,%Sx(System))),%and(%if(%cs,=,8),%or(%if(%Lk,=,1),%if(%Lk,=,4)),%or(%if(%Lt,=,%Sx(Music)),%if(%Lt,=,%Sx(Audiobooks)),%if(%Lt,=,%Sx(Podcasts)))),%and(%if(%cs,=,38),%if(%Lt,=,%Sx(Books))),%and(%if(%cs,=,8),%if(%Lk,=,5),%if(%LT,!=,%Sx([All Tracks])),%if(%LT,!=,%Sx([By album]))),%and(%if(%cs,=,8),%or(%if(%Lk,=,10),%if(%Lk,=,11),%if(%Lt,=,%Sx(Custom menu)))))<%vs(shape,set,1)|%?or(%if(%cs,=,5),%and(%if(%cs,=,8),%if(%Lk,=,7),%Lp))<%vs(shape,set,2)|%vs(shape,set,3)>>>
+%?Lm<%vs(shape,set,1)|%?or(%if(%cs,=,1),%if(%cs,=,7),%if(%cs,=,13),%if(%cs,=,27),%if(%cs,=,28),%if(%cs,=,40),%and(%if(%cs,=,6),%if(%Lt,=,%Sx(Settings))),%and(%if(%cs,=,16),%if(%Lt,=,%Sx(System))),%and(%if(%cs,=,8),%or(%if(%Lk,=,1),%if(%Lk,=,4)),%or(%if(%Lt,=,%Sx(Music)),%if(%Lt,=,%Sx(Audiobooks)),%if(%Lt,=,%Sx(Podcasts)))),%and(%if(%cs,=,38),%if(%Lt,=,%Sx(Books))),%and(%if(%cs,=,8),%if(%Lk,=,5),%if(%LT,!=,%Sx([All Tracks])),%if(%LT,!=,%Sx([By album]))),%and(%if(%cs,=,8),%or(%if(%Lk,=,10),%if(%Lk,=,11),%if(%Lt,=,%Sx(Custom menu)))))<%?and(%if(%Lk,=,5),%LH(discs))<%vs(shape,set,5)|%vs(shape,set,1)>|%?or(%if(%cs,=,5),%and(%if(%cs,=,8),%if(%Lk,=,7),%Lp))<%?Ls<%vs(shape,set,4)|%vs(shape,set,2)>|%vs(shape,set,3)>>>
 #
 # - Chevron, on rows that open a list: a settings or context submenu, a
 #   folder, a database level above the tracks, a catalogue playlist. A Yes/No
@@ -125,7 +149,7 @@
 #   than FF/RW Accel's. 2 for a chevron, 3 for a switch, 4 for a slider, 5
 #   for a value's icon, 6 for a word scale, 7 for Animation, 1 for none: a
 #   skin variable is never below 1.
-%?and(%if(%Lk,=,2),%or(%if(%Lv,=,%Sx(Yes)),%if(%Lv,=,%Sx(No))))<%vs(chev,set,3)|%?or(%Lr,%and(%La,%Lv))<%vs(chev,set,4)|%?and(%if(%Lk,=,3),%if(%LT,=,%Sx(Animation)))<%vs(chev,set,7)|%?and(%if(%Lk,=,3),%or(%if(%LT,=,%Sx(Track Skip Beep)),%if(%LT,=,%Sx(Headphone Keyclick)),%if(%LT,=,%Sx(Auditory Fatigue Reduction)),%if(%LT,=,%Sx(FF/RW Accel)),%if(%LT,=,%Sx(Random Spin Length))))<%vs(chev,set,6)|%?and(%if(%Lk,=,3),%or(%if(%Lv,=,%Sx(Auto)),%if(%Lv,=,%Sx(Left)),%if(%Lv,=,%Sx(Centre)),%if(%Lv,=,%Sx(Right)),%if(%Lv,=,%Sx(Top)),%if(%Lv,=,%Sx(Bottom)),%if(%Lv,=,%Sx(Justified))))<%vs(chev,set,5)|%?or(%and(%or(%if(%cs,=,6),%if(%cs,=,15)),%if(%Lk,=,1)),%and(%or(%if(%cs,=,7),%if(%cs,=,8),%if(%cs,=,13),%if(%cs,=,27),%if(%cs,=,28)),%if(%LI,=,1)),%and(%if(%cs,=,13),%if(%LI,=,2)))<%vs(chev,set,2)|%vs(chev,set,1)>>>>>>
+%?and(%if(%Lk,=,2),%or(%if(%Lv,=,%Sx(Yes)),%if(%Lv,=,%Sx(No))))<%vs(chev,set,3)|%?or(%Lr,%and(%La,%Lv))<%vs(chev,set,4)|%?and(%if(%Lk,=,3),%if(%LT,=,%Sx(Animation)))<%vs(chev,set,7)|%?and(%if(%Lk,=,3),%or(%if(%LT,=,%Sx(Track Skip Beep)),%if(%LT,=,%Sx(Headphone Keyclick)),%if(%LT,=,%Sx(Reduce Harshness)),%if(%LT,=,%Sx(FF/RW Accel)),%if(%LT,=,%Sx(Random Spin Length))))<%vs(chev,set,6)|%?and(%if(%Lk,=,3),%or(%if(%Lv,=,%Sx(Auto)),%if(%Lv,=,%Sx(Left)),%if(%Lv,=,%Sx(Centre)),%if(%Lv,=,%Sx(Right)),%if(%Lv,=,%Sx(Top)),%if(%Lv,=,%Sx(Bottom)),%if(%Lv,=,%Sx(Justified))))<%vs(chev,set,5)|%?or(%and(%or(%if(%cs,=,6),%if(%cs,=,15)),%if(%Lk,=,1)),%and(%or(%if(%cs,=,7),%if(%cs,=,8),%if(%cs,=,13),%if(%cs,=,27),%if(%cs,=,28)),%if(%LI,=,1)),%and(%if(%cs,=,13),%if(%LI,=,2)))<%vs(chev,set,2)|%vs(chev,set,1)>>>>>>
 #
 # - Row icon. A grouping is the tag's own text, in English only, since no
 #   phrase names it; one named Album is told from the Music menu's by %Lk.
@@ -133,26 +157,37 @@
 #   The user's own rows have names no skin knows, so they go by %Lk: 10 a
 #   view, 11 a menu.
 %Vl(Rows,2,3,24,24,2)
-%?La<|%?Lm<%?Lc<%Vf(!ffffff)|%Vf(vivid>85:bdbdbd)>%?if(%Lm,=,m)<×|Ö>|%?if(%vg(shape),=,1)<%?Lc<%Vf(!ffffff)|%Vf(vivid>85:bdbdbd)>%?or(%if(%cs,=,7),%if(%cs,=,13),%if(%cs,=,27),%if(%cs,=,28))<%?if(%LT,=,%Sx(Search))<®|%?if(%LT,=,%Sx(By Type))<ª|%?if(%LT,=,%Sx(Moods))<í|%?if(%LT,=,%Sx(Journeys))<î|%sel(%LI,1,¡,0,¥,2,m,9,Ħ,33,¦,34,§,35,Ę,36,ė,-1,-,¨)>>>>|%?if(%Lk,=,10)<ċ|%?if(%Lk,=,11)<Ċ|%?and(%if(%Lk,=,5),%if(%LT,=,Album))<d|%?if(%LT,=,%Sx(Now Playing))<%?mp<A|A|B|A|A>|%sel(%LT,%Sx([All Tracks]),b,%Sx([Random]),V,%Sx([Shuffle Albums]),H,%Sx([Resume]),T,%Sx([Featured In]),Z,%Sx([Untagged]),¿,%Sx([By album]),d,Single,a,EP,b,Compilation,Ĉ,Mixtape,Ĉ,Live Album,Z,Soundtrack,ĉ,%Sx(Resume Playback),C,%Sx(Continue Reading),A,%Sx(Music),c,%Sx(Album Covers),f,%Sx(Artist Portraits),i,%Sx(Queue),U,%Sx(Playlists),ð,%Sx(Playback Report),z,%Sx(Files),¢,%Sx(Settings),Ç,%Sx(System),Ò,%Sx(Shortcuts),Ó,%Sx(Random Album),V,%Sx(Playback History),µ,%Sx(Shuffle Songs),H,%Sx(Documents),w,%Sx(Images),x,%Sx(Search),®,%Sx(Featured Artists),é,%Sx(Audiobooks),ê,%Sx(Podcasts),Ď,%Sx(All Episodes),Ė,%Sx([Play Unplayed]),A,%Sx([In Progress]),ē,%Sx([Not Started]),đ,%Sx([Finished]),Ē,%Sx(Books),Č,%Sx(Book),ë,%Sx(Author),ì,%Sx(Title),l,%Sx(Album),e,%Sx(Albums),e,%Sx(Artist),g,%Sx(Artists),g,%Sx(Album Artist),h,%Sx(Album Artists),h,%Sx(Genre),j,%Sx(Year),¶,%Sx(Composer),k,%Sx(User Rating),²,%Sx(Recently Added),´,%Sx(First Letter),«,%Sx(Tracks by),ª,%Sx(Search by...),¯,%sel(%LT,%Sx(Same as currently played track),Ø,%Sx(By Title),%sel(%cs,38,č,ë),%Sx(By Author),ì,%Sx(By Subject),l,%Sx(Sound Settings),Y,%Sx(Playback Settings),W,%Sx(Library),v,%Sx(Appearance),Ê,%Sx(Battery & Power),Á,%Sx(Settings Mode),Í,%Sx(Changed Settings),É,%Sx(In Progress),ē,%Sx(Not Started),đ,%Sx(Finished),Ē,%Sx(Reading Stats),Ĕ,%Sx(Listening Stats),Ĕ,%Sx(By Series),ģ,%Sx(By Show),ď,%Sx(Quiz),ï,%Sx(About),»,%Sx(System Info),ñ,%Sx(Credits),ò,%Sx(Background Tasks),ó,%Sx(License),ô,%Sx(Debug),õ,%Sx(Custom menu),Ċ,%Sx(Arcade),Ĥ,%Sx(High Scores),Ĕ,%sel(%LI,19,Þ,2,m,9,ĥ)))>>>>>>>>
+%?La<|%?Lm<%?Lc<%Vf(!ffffff)|%Vf(vivid>85:bdbdbd)>%?if(%Lm,=,m)<×|Ö>|%?if(%vg(shape),=,1)<%?Lc<%Vf(!ffffff)|%Vf(vivid>85:bdbdbd)>%?or(%if(%cs,=,7),%if(%cs,=,13),%if(%cs,=,27),%if(%cs,=,28))<%?if(%LT,=,%Sx(Search))<®|%?if(%LT,=,%Sx(By Type))<ª|%?if(%LT,=,%Sx(Moods))<í|%?if(%LT,=,%Sx(Journeys))<î|%sel(%LT,%Sx(On Repeat),ħ,%Sx(Radio),Ĭ,%Sx(Decades),¶,%Sx(Genres),j,%sel(%LI,1,¡,0,¥,2,m,9,Ħ,33,¦,34,§,35,Ę,36,ė,-1,-,¨))>>>>|%?if(%Lk,=,10)<ċ|%?if(%Lk,=,11)<Ċ|%?and(%if(%Lk,=,5),%if(%LT,=,Album))<d|%?if(%LT,=,%Sx(Now Playing))<%?mp<A|A|B|A|A>|%sel(%LT,%Sx([All Tracks]),b,%Sx([Random]),V,%Sx([Shuffle Albums]),H,%Sx([Resume]),T,%Sx([Featured In]),Z,%Sx([Untagged]),¿,%Sx([By album]),d,Single,a,EP,b,Compilation,Ĉ,Mixtape,Ĉ,Live Album,Z,Soundtrack,ĉ,%Sx(Resume Playback),C,%Sx(Continue Reading),A,%Sx(Music),c,%Sx(Album Covers),f,%Sx(Artist Portraits),i,%Sx(Queue),U,%Sx(Playlists),ð,%Sx(Playback Report),z,%Sx(Files),¢,%Sx(Settings),Ç,%Sx(System),Ò,%Sx(Shortcuts),Ó,%Sx(Random Album),V,%Sx(Playback History),µ,%Sx(Shuffle Songs),H,%Sx(Documents),w,%Sx(Images),x,%Sx(Search),®,%Sx(Featured Artists),é,%Sx(Audiobooks),ê,%Sx(Podcasts),Ď,%Sx(All Episodes),Ė,%Sx([Play Unplayed]),A,%Sx([In Progress]),ē,%Sx([Not Started]),đ,%Sx([Finished]),Ē,%Sx(Books),Č,%Sx(Book),ë,%Sx(Author),ì,%Sx(Title),l,%Sx(Album),e,%Sx(Albums),e,%Sx(Artist),g,%Sx(Artists),g,%Sx(Album Artist),h,%Sx(Album Artists),h,%Sx(Genre),j,%Sx(Year),¶,%Sx(Composer),k,%Sx(User Rating),²,%Sx(Recently Added),´,%Sx(First Letter),«,%Sx(Tracks by),ª,%Sx(Search by...),¯,%sel(%LT,%Sx(Same as currently played track),Ø,%Sx(By Title),%sel(%cs,38,č,ë),%Sx(By Author),ì,%Sx(By Subject),l,%Sx(By Genre),j,%Sx(Sound Settings),Y,%Sx(Playback Settings),W,%Sx(Library),v,%Sx(Appearance),Ê,%Sx(Battery & Power),Á,%Sx(Settings Mode),Í,%Sx(Changed Settings),É,%Sx(In Progress),ē,%Sx(Not Started),đ,%Sx(Finished),Ē,%Sx(Reading Stats),Ĕ,%Sx(Listening Stats),Ĕ,%Sx(By Series),ģ,%Sx(By Show),ď,%Sx(Quiz),ï,%Sx(About),»,%Sx(System Info),ñ,%Sx(Signal Path),Ã,%Sx(Credits),ò,%Sx(Background Tasks),ó,%Sx(License),ô,%Sx(Debug),õ,%Sx(Custom menu),Ċ,%Sx(Arcade),Ĥ,%Sx(High Scores),Ĕ,%sel(%LI,19,Þ,2,m,9,ĥ)))>>>>>>>>
 #
-# - Row number
+# - Row number, after its disc on an album of several (2-1) in a column
+#   wide enough for 1-12, from the left so the hyphens line up
 %Vl(Rows,0,5,30,20,3)
 %?if(%vg(shape),=,2)<%ac%?Lc<%Vf(!ffffff)|%Vf(vivid>85:bdbdbd)>%Lp>
+%Vl(Rows,5,5,39,20,3)
+%?if(%vg(shape),=,4)<%?Lc<%Vf(!ffffff)|%Vf(vivid>85:bdbdbd)>%Ls-%Lp>
+%Vl(Rows,10,3,24,24,2)
+%?La<|%?if(%vg(shape),=,5)<%?Lc<%Vf(!ffffff)|%Vf(vivid>85:bdbdbd)>%sel(%LT,%Sx([Random]),V,%Sx([Resume]),T,%Sx([Play Unplayed]),A,%Sx([Shuffle Albums]),H,%Sx([All Tracks]),b,V)>>
 #
 # - Selection bar
 %Vl(Rows,36,0,3,30,-)
-%?La<|%?if(%vg(shape),!=,3)<%?Lc<%dr(0,0,3,30,vivid>60:ffffff,-,14,3)>>>
+%?La<|%?if(%vg(shape),<,3)<%?Lc<%dr(0,0,3,30,vivid>60:ffffff,-,14,3)>>>
 %Vl(Rows,2,0,3,30,-)
 %?La<|%?if(%vg(shape),=,3)<%?Lc<%dr(0,0,3,30,vivid>60:ffffff,-,14,3)>>>
+%Vl(Rows,46,0,3,30,-)
+%?La<|%?if(%vg(shape),>,3)<%?Lc<%dr(0,0,3,30,vivid>60:ffffff,-,14,3)>>>
 #
 # - Row text, the full width where there is no chevron, switch or slider, and
 #   short of it where there is: the switch and slider are inked to the edge of
 #   their cell, so the text stops 8px before it. Only one of each pair draws a
 #   given row, so neither clears the other's text
 %Vl(Rows,46,5,250,20,-)
-%?La<|%?and(%if(%vg(shape),!=,3),%if(%vg(chev),=,1))<%?Lc<%Vf(!ffffff)|%Vf(vivid>85:bdbdbd)>%s%?and(%if(%cs,=,1),%if(%LT,=,%Sx(Now Playing)))<%LT: %?it<%it|%fn>|%?or(%if(%Lk,=,5),%if(%LT,=,%Sx([Untagged])))<%trm(%LT,[])|%LT>>>>
+%?La<|%?and(%if(%vg(shape),<,3),%if(%vg(chev),=,1))<%?Lc<%Vf(!ffffff)|%Vf(vivid>85:bdbdbd)>%s%?and(%if(%cs,=,1),%if(%LT,=,%Sx(Now Playing)))<%LT: %?it<%it|%fn>|%?or(%if(%Lk,=,5),%if(%LT,=,%Sx([Untagged])))<%trm(%LT,[])|%LT>>>>
 %Vl(Rows,46,5,219,20,-)
-%?La<|%?and(%if(%vg(shape),!=,3),%if(%vg(chev),!=,1))<%?Lc<%Vf(!ffffff)|%Vf(vivid>85:bdbdbd)>%s%?and(%if(%cs,=,1),%if(%LT,=,%Sx(Now Playing)))<%LT: %?it<%it|%fn>|%?or(%if(%Lk,=,5),%if(%LT,=,%Sx([Untagged])))<%trm(%LT,[])|%LT>>>>
+%?La<|%?and(%if(%vg(shape),<,3),%if(%vg(chev),!=,1))<%?Lc<%Vf(!ffffff)|%Vf(vivid>85:bdbdbd)>%s%?and(%if(%cs,=,1),%if(%LT,=,%Sx(Now Playing)))<%LT: %?it<%it|%fn>|%?or(%if(%Lk,=,5),%if(%LT,=,%Sx([Untagged])))<%trm(%LT,[])|%LT>>>>
+%Vl(Rows,56,5,240,20,-)
+%?La<|%?and(%if(%vg(shape),>,3),%if(%vg(chev),=,1))<%?Lc<%Vf(!ffffff)|%Vf(vivid>85:bdbdbd)>%s%?if(%Lk,=,5)<%trm(%LT,[])|%LT>>>
+%Vl(Rows,56,5,209,20,-)
+%?La<|%?and(%if(%vg(shape),>,3),%if(%vg(chev),!=,1))<%?Lc<%Vf(!ffffff)|%Vf(vivid>85:bdbdbd)>%s%?if(%Lk,=,5)<%trm(%LT,[])|%LT>>>
 %Vl(Rows,12,5,284,20,-)
 %?La<|%?and(%if(%vg(shape),=,3),%if(%vg(chev),=,1))<%?Lc<%Vf(!ffffff)|%Vf(vivid>85:bdbdbd)>%s%?or(%if(%Lk,=,5),%if(%LT,=,%Sx([Untagged])))<%trm(%LT,[])|%LT>>>
 %Vl(Rows,12,5,253,20,-)
@@ -171,7 +206,7 @@
 #   cartridge for a game with no logo (%LI 9), which the art below
 #   leaves alone: the art line clears the top of the row when drawn.
 %Vl(Rows,10,12,24,24,2)
-%?La<%?Lc<%Vf(!ffffff)|%Vf(vivid>85:bdbdbd)>%sel(%LT,%Sx([All Tracks]),A,%Sx([Random]),V,%Sx([Shuffle Albums]),H,%Sx([Resume]),T,%Sx([Featured In]),Z,%Sx([Untagged]),¿,%Sx([By album]),d,%Sx(In Progress),ē,%Sx(Not Started),đ,%Sx(Finished),Ē,%Sx(Reading Stats),Ĕ,%Sx(All Episodes),Ė,%Sx([Play Unplayed]),A,%Sx([In Progress]),ē,%Sx([Not Started]),đ,%Sx([Finished]),Ē,%Sx(Search),®,%Sx(By Title),%sel(%cs,38,č,ë),%Sx(By Author),ì,%Sx(By Subject),l,%Sx(High Scores),Ĕ,Single,a,EP,b,Compilation,Ĉ,Mixtape,Ĉ,Live Album,Z,Soundtrack,ĉ,Album,d,%sel(%cs,40,%sel(%LI,9,ĥ)))>
+%?La<%?Lc<%Vf(!ffffff)|%Vf(vivid>85:bdbdbd)>%sel(%LT,%Sx([All Tracks]),A,%Sx([Random]),V,%Sx([Shuffle Albums]),H,%Sx([Resume]),T,%Sx([Featured In]),Z,%Sx([Untagged]),¿,%Sx([By album]),d,%Sx(In Progress),ē,%Sx(Not Started),đ,%Sx(Finished),Ē,%Sx(Reading Stats),Ĕ,%Sx(All Episodes),Ė,%Sx([Play Unplayed]),A,%Sx([In Progress]),ē,%Sx([Not Started]),đ,%Sx([Finished]),Ē,%Sx(Search),®,%Sx(By Title),%sel(%cs,38,č,ë),%Sx(By Author),ì,%Sx(By Subject),l,%Sx(By Genre),j,%Sx(High Scores),Ĕ,Single,a,EP,b,Compilation,Ĉ,Mixtape,Ĉ,Live Album,Z,Soundtrack,ĉ,Album,d,%sel(%cs,40,%sel(%LI,9,ĥ)))>
 #
 # - Row art, darkened by a filter when not selected: a rectangle over
 #   the square would darken the sides of a book's narrower cover too.
@@ -198,11 +233,12 @@
 %Vl(Rows,272,12,24,24,2)%Vf(vivid>60:ffffff)
 %?and(%La,%Lv)<%sel(%Lv,1,ę,2,Ě,3,ě,4,Ĝ,5,ĝ,6,Ğ,7,ğ,8,Ġ,9,ġ,Ģ)>
 #
-# Quick settings boxes
+# Quick settings boxes. Each shows its direction, or where the player's
+# sides are buttons (%Qkt, %Qkl, %Qkr, %Qkb) that button's icon.
 #
 # - Left
 %Vl(QuickL,20,72,24,24,2)%Vf(!ffffff)
-à
+%?Qkl<à|à|Û|D|E>
 %Vl(QuickL,50,75,98,20,3)%Vf(!ffffff)
 %s%QL
 %Vl(QuickL,20,100,24,24,2)%Vf(!ffffff)
@@ -212,7 +248,7 @@
 #
 # - Up
 %Vl(QuickT,172,72,24,24,2)%Vf(!ffffff)
-Ý
+%?Qkt<Ý|à|Û|D|E>
 %Vl(QuickT,202,75,98,20,3)%Vf(!ffffff)
 %s%QT
 %Vl(QuickT,172,100,24,24,2)%Vf(!ffffff)
@@ -222,7 +258,7 @@
 #
 # - Right
 %Vl(QuickR,20,152,24,24,2)%Vf(!ffffff)
-Þ
+%?Qkr<Þ|à|Û|D|E>
 %Vl(QuickR,50,155,98,20,3)%Vf(!ffffff)
 %s%QR
 %Vl(QuickR,20,180,24,24,2)%Vf(!ffffff)
@@ -232,7 +268,7 @@
 #
 # - Down
 %Vl(QuickB,172,152,24,24,2)%Vf(!ffffff)
-ß
+%?Qkb<ß|à|Û|D|E>
 %Vl(QuickB,202,155,98,20,3)%Vf(!ffffff)
 %s%QB
 %Vl(QuickB,172,180,24,24,2)%Vf(!ffffff)
@@ -248,14 +284,15 @@
 # An album's header: the cover, then its name, artist, and year, tracks and
 # length, the last two in the unselected rows' colour; a book's counts
 # chapters, a show's episodes alone. With it on, the title reads Album,
-# Audiobooks or Podcasts rather than the name the header shows.
+# Audiobooks or Podcasts rather than the name the header shows. The three
+# lines are a stack, so with no artist the other two centre beside the cover.
 %Vl(AlbumHead,18,40,44,70,-)
 %LH(art,2)
-%Vl(AlbumHead,74,46,233,20,3)%Vf(!ffffff)
+%Vl(AlbumHead,74,46,233,20,3)%Vk(46,60)%Vf(!ffffff)
 %s%LH(name)
-%Vl(AlbumHead,74,66,233,20,4)%Vf(vivid>85:bdbdbd)
+%Vl(AlbumArtist,74,66,233,20,4)%Vk(46,60)%Vf(vivid>85:bdbdbd)
 %s%LH(artist)
-%Vl(AlbumHead,74,86,233,20,4)%Vf(vivid>85:bdbdbd)
+%Vl(AlbumHead,74,86,233,20,4)%Vk(46,60)%Vf(vivid>85:bdbdbd)
 %s%?if(%LH,=,show)<%LH(tracks) %Sx(episodes)|%?LH(year)<%LH(year) · >%LH(tracks) %?if(%LH,=,book)<%Sx(chapters)|%Sx(tracks)>%?LH(length)< · %LH(length)>>
 #
 # A show's short header: the cover, then its name and episode count

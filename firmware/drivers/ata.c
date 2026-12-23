@@ -35,6 +35,9 @@
 #include "storage.h"
 #include "logf.h"
 #include "backlight.h"
+#if defined(HAVE_ATA_POWER_OFF) && !defined(BOOTLOADER)
+#include "ata-wake-test.h"
+#endif
 
 #define SELECT_DEVICE1  0x10
 #define SELECT_LBA      0x40
@@ -122,6 +125,10 @@ static bool ata_ssd_mode = false;
 static long last_disk_activity = -1;
 #ifdef HAVE_ATA_POWER_OFF
 static long power_off_tick = 0;
+/* A USB host owns the disk: it is never powered off under one. A host
+ * gives up on a read within seconds, and the iPod photo's iFlash can fail
+ * to come back from a power-on. Standby still applies. */
+static bool usb_session = false;
 #endif
 
 static uint8_t  multisectors; /* number of supported multisectors */
@@ -132,6 +139,8 @@ static int dma_mode = 0;
 
 #ifdef HAVE_ATA_POWER_OFF
 static int ata_power_on(void);
+/* ata_power_on()'s wait for the supply, which the wake test can change */
+static long power_on_settle = HZ/4;
 #endif
 static int perform_soft_reset(void);
 static int set_multiple_mode(int sectors);
@@ -160,7 +169,11 @@ static inline bool ata_power_off_timed_out(void)
 #include "ata-common.c"
 
 #ifndef ATA_TARGET_POLLING
-static ICODE_ATTR int wait_for_bsy(void)
+/* Each poll yields and never sleeps: a disk wait that sleeps a tick at a
+ * time hangs the iPod photo's screen within a minute. The waits are not in
+ * IRAM: each poll yields, so they run at the drive's pace, and core IRAM is
+ * kept for code the CPU is the limit of. */
+static int wait_for_bsy(void)
 {
     long timeout = current_tick + HZ*30;
 
@@ -175,7 +188,7 @@ static ICODE_ATTR int wait_for_bsy(void)
     return 0; /* timeout */
 }
 
-static ICODE_ATTR int wait_for_rdy(void)
+static int wait_for_rdy(void)
 {
     long timeout;
 
@@ -295,18 +308,54 @@ int ata_flush(void)
 {
     if (ata_state >= ATA_SPINUP) {
         mutex_lock(&ata_mutex);
-        ata_perform_flush_cache();
+        /* Read again under the lock: a drive gone to standby meanwhile has
+         * nothing to flush, and the command would spin it up behind the
+         * driver's back */
+        if (ata_state == ATA_ON)
+            ata_perform_flush_cache();
         mutex_unlock(&ata_mutex);
     }
     return 0;
 }
 
-static ICODE_ATTR int wait_for_start_of_transfer(void)
-{
-    if (!wait_for_bsy())
-        return 0;
+/* BSY clear without DRQ is a refusal only with ERR or DF. Otherwise the
+ * drive has 10-20 ms from that look to raise BSY or DRQ, and a BSY up again
+ * right after it cleared is taken this many times */
+#define DRQ_WAIT_TICKS 2
+#define DRQ_BSY_AGAIN  8
 
-    return (ATA_IN8(ATA_ALT_STATUS) & (STATUS_BSY|STATUS_DRQ)) == STATUS_DRQ;
+static int wait_for_start_of_transfer(void)
+{
+    long timeout = 0;
+    bool waiting = false;
+    int again = 0;
+
+    while (wait_for_bsy())
+    {
+        const int status = ATA_IN8(ATA_ALT_STATUS);
+
+        if (status & STATUS_BSY)
+        {
+            if (++again > DRQ_BSY_AGAIN)
+                break;
+            continue;
+        }
+        if (status & STATUS_DRQ)
+            return 1;
+        if (status & (STATUS_ERR|STATUS_DF))
+            break;
+
+        if (!waiting)
+        {
+            waiting = true;
+            timeout = current_tick + DRQ_WAIT_TICKS;
+        }
+        else if (!TIME_BEFORE(current_tick, timeout))
+            break;
+        yield();
+    }
+
+    return 0;
 }
 
 static ICODE_ATTR int wait_for_end_of_transfer(void)
@@ -316,6 +365,21 @@ static ICODE_ATTR int wait_for_end_of_transfer(void)
     return (ATA_IN8(ATA_ALT_STATUS) &
             (STATUS_BSY|STATUS_RDY|STATUS_DF|STATUS_DRQ|STATUS_ERR))
            == STATUS_RDY;
+}
+
+/* After a block written by PIO, a flash drive behind a bridge (one sector to
+ * a block) shows its next status a microsecond or two late, and a look
+ * before that reads as a refusal. 10 us is Linux's wait at this point */
+#define PIO_WRITE_SETTLE_USEC 10
+
+static inline void pio_write_settle(void)
+{
+#ifdef USEC_TIMER
+    const unsigned long begun = USEC_TIMER;
+    while (USEC_TIMER - begun < PIO_WRITE_SETTLE_USEC);
+#else
+    (void)ATA_IN8(ATA_ALT_STATUS); /* the one cycle ATA asks for */
+#endif
 }
 
 #if (CONFIG_LED == LED_REAL)
@@ -430,14 +494,17 @@ static int ata_transfer_sectors(uint64_t start,
 
     logf("ata XFER (%d) %d @ %llu", write, incount, start);
 
-    timeout = current_tick + READWRITE_TIMEOUT;
-
     ATA_OUT8(ATA_SELECT, ata_device);
     if (!wait_for_rdy())
     {
         ret = -3;
         goto error;
     }
+
+    /* Started after the wait for RDY, which may take 10 s: started before
+     * it, the window can close before the first try and 0 is returned for
+     * a transfer that never ran */
+    timeout = current_tick + READWRITE_TIMEOUT;
 
  retry:
     buf = inbuf;
@@ -552,8 +619,10 @@ static int ata_transfer_sectors(uint64_t start,
 
                 wordcount = sectors * log_sector_size / 2;
 
-                if (write)
+                if (write) {
                     copy_write_sectors(buf, wordcount);
+                    pio_write_settle();
+                }
                 else
                     copy_read_sectors(buf, wordcount);
 
@@ -896,14 +965,36 @@ int ata_soft_reset(void)
 }
 
 #ifdef HAVE_ATA_POWER_OFF
+/* Flash that is still busy this long after its reset is stuck, where a
+ * healthy one is ready in well under a second, and only a power cut clears
+ * it: the iPod photo's iFlash does this on some wakes. A hard disk keeps
+ * ata_hard_reset()'s 30 s, as one spinning up is busy for seconds. */
+#define FLASH_RESET_TIMEOUT  (3*HZ)
+#define FLASH_POWER_ON_TRIES 8
+/* the last ata_power_on()'s power-ups, for the wake test */
+static int power_on_tries;
+
+/* ata_hard_reset() with its own limit on the wait for BSY */
+static int flash_hard_reset(void)
+{
+    long end = current_tick + FLASH_RESET_TIMEOUT;
+
+    ata_reset();
+    ATA_OUT8(ATA_SELECT, ata_device);
+    while (ATA_IN8(ATA_STATUS) & STATUS_BSY) {
+        if (TIME_AFTER(current_tick, end))
+            return -1;
+        keep_ata_active();
+        yield();
+    }
+    return 0;
+}
+
 static int ata_power_on(void)
 {
     int rc;
 
     logf("ata ON %ld", current_tick);
-
-    ide_power_enable(true);
-    sleep(HZ/4); /* allow voltage to build up */
 
     /* Accessing the PP IDE controller too early after powering up the disk
      * makes the core hang for a short time, causing an audio dropout. This
@@ -911,9 +1002,22 @@ static int ata_power_on(void)
      * of the dropout. Since this time isn't additive (the wait_for_bsy() in
      * ata_hard_reset() will shortened by the same amount), it's a good idea
      * to do this on all HDD based targets. */
+    for (power_on_tries = 1; ; power_on_tries++) {
+        ide_power_enable(true);
+        sleep(power_on_settle); /* allow voltage to build up */
 
-    if( ata_hard_reset() )
-        return -1;
+        if (!ata_ssd_mode) {
+            if (ata_hard_reset())
+                return -1;
+            break;
+        }
+        if (!flash_hard_reset())
+            break;
+        if (power_on_tries == FLASH_POWER_ON_TRIES)
+            return -1;
+        ide_power_enable(false);
+        sleep(HZ);
+    }
 
     if (identify())
         return -5;
@@ -933,6 +1037,69 @@ static int ata_power_on(void)
 
     return 0;
 }
+
+#ifndef BOOTLOADER
+int ata_wake_last_tries(void)
+{
+    return power_on_tries;
+}
+
+long ata_wake_settle(void)
+{
+    return power_on_settle;
+}
+
+void ata_set_wake_settle(long ticks)
+{
+    power_on_settle = ticks;
+}
+
+static int wake_test_power_on(long *us)
+{
+    unsigned long t = USEC_TIMER;
+    int rc = ata_power_on();
+
+    *us = USEC_TIMER - t;
+    if (!rc) {
+        ata_state = ATA_ON;
+        keep_ata_active();
+    }
+    return rc;
+}
+
+int ata_wake_test_cycle(long off_ticks, int retries, long *us, int *tries)
+{
+    int rc, again = -1;
+
+    /* the cycle and its retries under one lock: a wake that fails leaves
+       the disk off, and any other thread's access would try its own */
+    mutex_lock(&ata_mutex);
+    if (ata_state == ATA_ON) {
+        ata_perform_flush_cache();
+        ata_perform_sleep();
+    }
+    if (ata_state > ATA_OFF) {
+        power_off_tick = 0;
+        ide_power_enable(false);
+        ata_state = ATA_OFF;
+    }
+    sleep(off_ticks);
+    rc = wake_test_power_on(us);
+    *tries = 0;
+    while (rc && again && *tries < retries) {
+        long retry_us;
+        ++*tries;
+        /* a full power cycle, as only that can clear a stuck adapter */
+        ide_power_enable(false);
+        sleep(off_ticks);
+        again = wake_test_power_on(&retry_us);
+    }
+    if (rc && again)
+        *tries = retries + 1;
+    mutex_unlock(&ata_mutex);
+    return rc;
+}
+#endif /* !BOOTLOADER */
 #endif /* HAVE_ATA_POWER_OFF */
 
 static int STORAGE_INIT_ATTR master_slave_detect(void)
@@ -1282,6 +1449,7 @@ int ata_event(long id, intptr_t data)
         if (ata_state != ATA_ON || !ata_sleep_timed_out()) {
 #ifdef HAVE_ATA_POWER_OFF
             if (ata_state == ATA_SLEEPING && ata_power_off_timed_out()
+                && !usb_session
                 && (!ata_ssd_mode || !is_backlight_on(true))) {
                 power_off_tick = 0;
                 mutex_lock(&ata_mutex);
@@ -1291,7 +1459,7 @@ int ata_event(long id, intptr_t data)
                 mutex_unlock(&ata_mutex);
             }
 #endif
-            STG_EVENT_ASSERT_ACTIVE(STORAGE_ATA);
+            STG_EVENT_ASSERT_ACTIVE(STORAGE_ATA_BIT);
         }
     }
     else if (id == Q_STORAGE_SLEEPNOW) {
@@ -1310,6 +1478,11 @@ int ata_event(long id, intptr_t data)
                     ata_state = ATA_ON;
                     keep_ata_active();
                 }
+                else {
+                    /* ata_power_on() left the power on: cut, or the drive
+                     * stays powered with nothing to power it off */
+                    ide_power_enable(false);
+                }
                 ata_led(false);
             } else if (ata_state == ATA_SLEEPING && power_off_tick) {
                 /* the backlight reads on only once its thread has run, and
@@ -1323,9 +1496,12 @@ int ata_event(long id, intptr_t data)
 #ifndef USB_NONE
     else if (id == SYS_USB_CONNECTED) {
         logf("deq USB %ld", current_tick);
+#ifdef HAVE_ATA_POWER_OFF
+        usb_session = true;
+#endif
         if (ATA_ACTIVE_IN_USB) {
             /* There is no need to force ATA power on */
-            STG_EVENT_ASSERT_ACTIVE(STORAGE_ATA);
+            STG_EVENT_ASSERT_ACTIVE(STORAGE_ATA_BIT);
         }
         else {
             mutex_lock(&ata_mutex);
@@ -1341,8 +1517,12 @@ int ata_event(long id, intptr_t data)
     }
 #endif /* ndef USB_NONE */
     else {
+#ifdef HAVE_ATA_POWER_OFF
+        if (id == SYS_USB_DISCONNECTED)
+            usb_session = false;
+#endif
         rc = storage_event_default_handler(id, data, last_disk_activity,
-                                           STORAGE_ATA);
+                                           STORAGE_ATA_BIT);
     }
 
     return rc;

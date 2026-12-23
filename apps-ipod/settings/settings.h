@@ -20,9 +20,11 @@
 #include "skin/statusbar.h" /* for the statusbar values */
 #include "screens/playback/quick_screen.h"
 #include "skin/theme_options.h" /* THEME_OPTION_KEY_MAX */
+#include "settings/menu_layout.h" /* struct layout_state */
 #include "button.h"
 #include "audio.h"
 #include "dsp_proc_settings.h"
+#include "system/output_sound.h" /* HAVE_OUTPUT_SOUND_* */
 
 struct opt_items {
     unsigned const char* string;
@@ -79,6 +81,13 @@ enum {
     MIX_VARY_PREDICTABLE = 0,   /* the same list until the library changes */
     MIX_VARY_WEEKLY,            /* the same list for a week, then a new one */
     MIX_VARY_VARIABLE,          /* a new list every time */
+};
+
+/* global_settings.on_repeat -- which plays On Repeat counts */
+enum {
+    ON_REPEAT_WEEKLY = 0,       /* last week's, kept all week */
+    ON_REPEAT_MONTHLY,          /* last calendar month's, kept all month */
+    ON_REPEAT_ROLLING,          /* the seven days up to now */
 };
 
 /* global_settings.album_show_year -- where an album list puts the year */
@@ -391,6 +400,8 @@ enum {
     SETTINGS_SAVE_EQPRESET,
     SETTINGS_SAVE_RESUMEINFO,
     SETTINGS_SAVE_THEME_OVERLAY,
+    SETTINGS_SAVE_SOUND_PROFILE,    /* sound and EQ, without the volume */
+    SETTINGS_SAVE_LISTENING,        /* an output's own set */
 };
 bool settings_save_config(int options);
 /* As above, leaving the path written in filename. False if the user
@@ -403,6 +414,33 @@ void reset_setting(const struct settings_list *setting, void *var);
 void reset_setting_by_user(const struct settings_list *setting);
 void settings_reset(void);
 void sound_settings_apply(void);
+/* Every DSP stage and playback setting a sound profile carries, from
+ * global_settings; settings_apply() runs it too. */
+void settings_apply_dsp(void);
+/* The DSP stages that shape the sound for the listener, not the track's
+ * levels or the output's rate; settings_apply_dsp() runs it too. */
+void settings_apply_listening(void);
+/* The Compressor's strength: one of three fitted presets for its six
+ * settings, Off (a threshold of 0 dB), or Custom for a hand-tuned set. */
+enum
+{
+    COMPRESSOR_OFF = 0,
+    COMPRESSOR_LIGHT,
+    COMPRESSOR_MEDIUM,
+    COMPRESSOR_STRONG,
+    COMPRESSOR_CUSTOM,
+};
+/* Set compressor_strength from the six it summarises; Custom stays Custom
+ * while the compressor is on */
+void compressor_strength_sync(void);
+/* Set the six as strength `val` does: Off zeroes the threshold, a preset
+ * copies itself, Custom brings back the last hand-tuned set or, with
+ * none, starts from Medium */
+void compressor_strength_take(int val);
+/* Write a sound profile to `path`, whole; false if the write failed. */
+bool settings_write_sound_profile(const char *path);
+/* Write the listening settings an output's own set holds to `path` */
+bool settings_write_listening(const char *path);
 
 /* call this after loading a .wps/.rwps or other skin files, so that the
  * skin buffer is reset properly
@@ -410,6 +448,9 @@ void sound_settings_apply(void);
 void settings_apply_skins(void);
 
 void settings_apply(bool read_disk);
+#ifdef USB_ENABLE_IAP
+void iap_identity_set(int choice);
+#endif
 void settings_apply_pm_range(void);
 #ifdef HAVE_COMPOSITE_VIDEO_OUT
 void settings_apply_tv_out(void);
@@ -429,6 +470,9 @@ int font_get_ui_bold(void);
 /* The theme's heading font ('font heading'), loaded and owned as the bold
  * one is; -1 when the theme names none or it failed to load */
 int font_get_ui_heading(void);
+/* The theme's small font ('font small') for a second line under a name,
+ * loaded and owned as the bold one is; the regular UI font when unset */
+int font_get_ui_small(void);
 void settings_display(void);
 
 enum optiontype { RB_INT, RB_BOOL };
@@ -549,9 +593,6 @@ struct user_settings
     int stereo_width; /* 0-255% */
 
     int bass_cutoff;
-#ifdef AUDIOHW_HAVE_FILTER_ROLL_OFF
-    int roll_off;
-#endif
     int treble_cutoff;
 
     /* Crossfade */
@@ -572,11 +613,17 @@ struct user_settings
     unsigned int crossfeed_cross_gain;          /* dB x 10 */
     unsigned int crossfeed_hf_attenuation;      /* dB x 10 */
     unsigned int crossfeed_hf_cutoff;           /* Frequency in Hz */
+    int crossfeed_angle;                        /* VSPEAKERS_* */
 
     /* EQ */
     bool eq_enabled;            /* Enable equalizer */
     unsigned int eq_precut;     /* dB */
     bool eq_auto_headroom;      /* precut follows the curve's peak */
+    /* Headphone Correction's file in EQS_DIR/headphones, "" for Off */
+    unsigned char eq_correction[80+1];
+    int eq_correction_overflow; /* If Too Many Bands: 0 keep both */
+    bool eq_fewer_filters;      /* fit the owner's bands with no correction */
+    bool eq_light_rounding;     /* the higher bands drop the carry */
     int eq_editor_mode;         /* EQ_EDITOR_* in eq_editor.h */
     struct eq_band_setting eq_band_settings[EQ_NUM_BANDS]; /* for each band */
 
@@ -608,6 +655,7 @@ struct user_settings
     int show_filename_ext; /* show filename extensions in file browser?
                               0 = no, 1 = yes, 2 = only unknown 0 */
     int default_codepage;   /* set default codepage for tag conversion */
+    bool capitalise_words;  /* typed letters after a word's first in lower case */
     bool hold_lr_for_scroll_in_list; /* hold L/R scrolls the list left/right */
     bool play_selected; /* Plays selected file even in shuffle mode */
     int single_mode;    /* single mode - stop after every track, album, album artist,
@@ -635,6 +683,7 @@ struct user_settings
 
     unsigned char wps_file[MAX_FILENAME+1];  /* last wps */
     unsigned char sbs_file[MAX_FILENAME+1];  /* last statusbar skin */
+    unsigned char fms_file[MAX_FILENAME+1];  /* the radio tuner's skin */
     /* The theme itself, as against the pieces above: the name of the last
      * .cfg loaded that described a look. Nothing reads it as a setting -- it
      * exists so an appearance tweak knows which theme's overlay to be written
@@ -658,6 +707,15 @@ struct user_settings
     bool show_working;
     bool show_icons;   /* 0=hide 1=show */
     int screen_transitions; /* 0=off 1=slide */
+#ifdef HAVE_LCD_COLOUR_MODE
+    int screen_colour; /* LCD_COLOUR_*, lcd-colour.h */
+    int night_warmth;  /* Night's, 10 to 100 % in tens */
+    int night_from;    /* Auto Night's hours, minutes past midnight */
+    int night_until;
+#endif
+#ifdef HAVE_LCD_SHADOW_GREY
+    int art_dithering; /* ART_DITHER_*, draw/grey_art.h */
+#endif
     bool show_debug_menu; /* show the Debug entry in the System menu */
     int settings_mode; /* SETTINGS_MODE_* enum values */
     int statusbar;    /* STATUSBAR_* enum values */
@@ -689,6 +747,7 @@ struct user_settings
      * lists, not the values themselves. */
     int db_search_max_rows;      /* 0..7 -> 25..200 results, in steps of 25 */
     int db_search_min_letters;   /* 0..2 -> 1..3 letters before a scan runs */
+    bool db_search_restrict_letters; /* the wheel offers only what finds */
     int db_search_order;         /* DB_SEARCH_ORDER_*, for music */
     int audiobook_search_order;  /* the same, for Audiobooks' Search */
     int podcast_search_order;    /* PODCAST_SEARCH_*: episodes or shows first */
@@ -712,6 +771,9 @@ struct user_settings
                                        heads, quote */
     bool liner_notes_banners;       /* the picture at the top of a page */
     bool liner_notes_progress;      /* the line along the foot */
+    int liner_notes_subheadings;    /* NOTES_SUB_*, notes_viewer.h */
+    int liner_notes_open_at;        /* NOTES_OPEN_* */
+    int liner_notes_when_playing;   /* NOTES_PLAYING_* */
     /* Which of the rows above a Music list are shown: [All Tracks],
      * [Random] and [Shuffle Albums] */
     bool show_all_tracks_row;
@@ -738,6 +800,12 @@ struct user_settings
     bool continue_playing;    /* extend a playlist that runs out */
     bool mix_starts_with_selected; /* Play Similar/Wind Down lead with it */
 
+    int on_repeat;            /* ON_REPEAT_* */
+    int on_repeat_length;     /* tracks in the On Repeat playlist */
+    int decade_genre_playlist; /* MIX_VARY_* */
+    int decade_genre_length;  /* tracks in a decade's or genre's playlist */
+    int station_memory;       /* Off, 1 day, 3 days, 1 week, 2 weeks, 1 month */
+
     unsigned char backdrop_file[MAX_PATHNAME+1];  /* backdrop bitmap file */
     unsigned char usb_image_file[MAX_PATHNAME+1]; /* the USB screen's image */
 
@@ -762,11 +830,12 @@ struct user_settings
      * dialog_set_default_style(). The metrics always apply; what the colours do
      * depends on dialog_colors, one of DIALOG_COLORS_*. */
     int dialog_box_border_width;
+    int dialog_box_radius;
     int dialog_box_margin;
     /* The drop shadow is chrome, not part of the dialog_colors palette: both
      * of these apply whatever dialog_colors is set to, so a theme can style
      * the shadow without having to take over all nine colours as well. */
-    int dialog_box_shadow;          /* offset in px; 0 == no shadow */
+    int dialog_box_shadow;          /* size in px; 0 == no shadow */
     int dialog_box_shadow_color;
     int dialog_btn_border_width;
     int dialog_btn_border_radius;
@@ -805,8 +874,10 @@ struct user_settings
     int  album_covers_center_margin;
     int  album_covers_slide_tuck;
     bool album_covers_parallel_slides;
+    int  album_covers_reflection;   /* CAROUSEL_REFLECT_*: under the covers */
     int  album_covers_scroll_speed;
     int  album_covers_random_spin;  /* 0..2: covers a held PLAY passes */
+    bool album_covers_wheel_glide;  /* a flick of the wheel coasts on */
     int  album_covers_transition_speed;
     int  album_covers_show_album_name;
     int  album_covers_on_select;  /* ON_SELECT_*: browse the album, or play it */
@@ -838,10 +909,25 @@ struct user_settings
      * whose signature is stored beside it. See browser_db.h. */
     int  music_menu_hidden;
     int  music_menu_sig;
-    /* Rows hidden from each kind of context menu: a bit per row of the kind's
-     * list in screens/context_menu.c, saved by the rows' names. */
+    /* Which rows each kind of context menu shows: a layout per kind, its rows
+     * listed in screens/context_menu.c, saved by the rows' keys. */
 #define CONTEXT_MENU_KINDS 8
-    uint32_t context_hidden[CONTEXT_MENU_KINDS];
+    struct layout_state context_layout[CONTEXT_MENU_KINDS];
+    /* The rows above the playlists in Playlists, and Books' top rows: which
+     * are shown and in what order (screens/browse/browser_disk.c,
+     * ebook_shelf.c) */
+    struct layout_state playlists_layout;
+    struct layout_state books_layout;
+    /* Music's, Audiobooks' and Podcasts' rows, from tagnavi.config and the
+     * built-in menus (screens/browse/browser_db.c) */
+    struct layout_state music_layout;
+    struct layout_state audiobooks_layout;
+    struct layout_state podcasts_layout;
+    /* System's rows, and Playlists > Moods' and Journeys' (main_menu.c,
+     * playlist/mood_screen.c) */
+    struct layout_state system_layout;
+    struct layout_state moods_layout;
+    struct layout_state journeys_layout;
     /* DB_SORT_ALBUMS_*: how the database browser orders its album lists. The
      * year and artist come from the summary index, not the database. Separate
      * from the carousel's own sort, which offers the same choices. */
@@ -850,6 +936,8 @@ struct user_settings
     int  database_sort_artists_by;
     /* PODCAST_SHOWS_*: how the Podcasts list orders its shows */
     int  podcast_sort_shows_by;
+    /* PODCAST_EPISODES_*: how a show's list orders its episodes */
+    int  podcast_sort_episodes_by;
     /* BOOKS_SORT_*: how Audiobooks' and Books' lists order their books */
     int  audiobook_sort_books_by;
     int  book_sort_by;
@@ -878,6 +966,10 @@ struct user_settings
      * instead of the placeholder: on their row, in Artist Portraits and as
      * Now Playing's artist art. Off by default. */
     bool db_artist_cover;
+    /* The same photographs on the Featured Artists list, apart from the
+     * album artists', since few people keep pictures of their guests. Off
+     * by default. */
+    bool db_featuredart;
     /* Art on the book rows of an audiobook browse, overriding the two above
      * for those lists only -- tall rows are a different bargain over a few
      * dozen books than over a few thousand albums. Off by default. */
@@ -960,6 +1052,9 @@ struct user_settings
 #if BATTERY_CAPACITY_INC > 0
     int battery_capacity; /* in mAh */
 #endif
+#ifdef HAVE_IDLE_SLEEP
+    int sleep_poweroff; /* Turn Off After Sleep: Auto, 2 h ... Never */
+#endif
     int usb_charging;
     bool debug_log_battery;     /* the battery log, one line a minute */
     /* device settings */
@@ -980,6 +1075,8 @@ struct user_settings
     unsigned char bold_font_file[MAX_FILENAME+1];
     /* The theme's font for page titles; "-" means none */
     unsigned char heading_font_file[MAX_FILENAME+1];
+    /* The theme's font for a second line under a name; "-" means none */
+    unsigned char small_font_file[MAX_FILENAME+1];
     int glyphs_to_cache; /* default font allocation size in glyphs */
     /* Core text viewer (viewers/text_viewer). */
     int text_viewer_colour_mode;  /* TV_COLOUR_* */
@@ -1032,6 +1129,9 @@ struct user_settings
     int backlight_fade_out; /* backlight fade in timing: 0..7 */
 #endif
     int brightness;
+#ifdef HAVE_LCD_CONTRAST
+    int contrast;
+#endif
 
 
 
@@ -1039,9 +1139,25 @@ struct user_settings
     int iap_browse_size; /* 0=off, else index into 5000,10000,20000,40000 */
     int car_artwork;     /* CAR_ARTWORK_*: the art an iAP2 car is sent */
     int iap2_mode;       /* 0 off, 1 auto, 2 on: answering iAP2 over USB */
-    int iap_identity;    /* USB_IDENTITY_*: the model accessories are told */
+    int iap_identity;    /* the model accessories are told: USB_IDENTITY_*
+                            less USB_IDENTITY_FIRST (iap_identity_set) */
     int serial_bitrate; /* 0=auto 1=9600 2=19200 3=38400 4=57600 */
     bool accessory_supply; /* 0=off 1=on, accessory power supply for iPod */
+#ifdef HAVE_CODEC_SUPPLY_LEVEL
+    bool codec_supply_full; /* codec at 3.0V rather than 2.5V */
+#endif
+#ifdef HAVE_WM8758
+    int codec_reference;    /* 0 VMID on the low-power divider, 1 normal */
+#endif
+#ifdef HAVE_CS42L55
+    int hp_amp_supply;      /* 0 class H adaptive, 1 the full rail */
+#endif
+#ifdef AUDIOHW_HAVE_FILTER_ROLL_OFF
+    int roll_off;           /* the DAC's digital filter */
+#endif
+#ifdef HAVE_EROS_QN_CODEC
+    int hp_lo_select;       /* 0 auto, 1 headphones only, 2 line out only */
+#endif
     bool lineout_active;
 #ifdef HAVE_COMPOSITE_VIDEO_OUT
     int tv_out_size;      /* 0 the LCD pixel for pixel, 1 doubled */
@@ -1071,11 +1187,20 @@ struct user_settings
 #endif
 #ifdef HAVE_USBSTACK
     bool debug_log_usb;         /* keep the USB log's file current */
+#ifdef HAVE_BLUETOOTH
+    bool debug_log_bluetooth;   /* bluetooth.log, and bt_hci.pcap */
+    bool bt_power;              /* on; mirrors the radio, false at boot */
+    bool bt_on_startup;         /* turn on at boot */
+    int bt_auto_off;            /* minutes with no connection, 0 never */
+    int bt_codec;               /* 0 auto, 1 LDAC, 2 aptX HD, 3 aptX, 4 SBC */
+    int bt_ldac_quality;        /* 0 adaptive, 1 990, 2 660, 3 330 kbps */
+#endif
 #endif
 
     unsigned char ui_vp_config[64]; /* viewport string for the lists */
 
     struct compressor_settings compressor_settings;
+    int compressor_strength;    /* COMPRESSOR_*, which sets the six above */
 
     int sleeptimer_duration; /* In minutes; 0=off */
     bool sleeptimer_on_startup;
@@ -1107,6 +1232,9 @@ struct user_settings
     /* Has the root been customized from the .cfg file? false = no, true = loaded from cfg */
     bool root_menu_customized;
     bool shortcuts_replaces_qs;
+    int menu_button;                /* in lists: 0 main menu, 1 back */
+    bool remember_list_positions;   /* lists and menus open where left */
+    bool menu_returns_to_top;       /* Menu lands on the main menu's top */
 
     int play_frequency; /* core audio output frequency selection */
     int volume_limit; /* maximum volume limit */
@@ -1120,6 +1248,32 @@ struct user_settings
     int surround_fx2;
     bool surround_method2;
     int surround_mix;
+
+    int room;                   /* ROOM_OFF.. ROOM_LARGE */
+    int room_level;             /* percent */
+    bool room_tail;
+    int room_reflections;       /* ROOM_REFLECT_* */
+    bool vinyl;
+    int vinyl_noise;            /* VINYL_NOISE_* */
+    bool vinyl_wow;
+    int valve_amp;              /* VALVE_OFF.. VALVE_HOT */
+    int hearing_correction;     /* HEARING_OFF.. HEARING_STRONG */
+    int valve_sag;              /* VALVE_SAG_* */
+    int valve_drive;            /* VALVE_DRIVE_* */
+    bool loudness;              /* Loudness Compensation */
+    int loudness_reference;     /* volume, dB */
+    /* The sound profile last loaded or saved, its name without ".cfg" */
+    char sound_profile[MAX_FILENAME+1];
+    /* Which sound settings reach each external output: OUTPUT_SOUND_* */
+#ifdef HAVE_OUTPUT_SOUND_DAC
+    int usb_dac_sound;
+#endif
+#ifdef HAVE_OUTPUT_SOUND_DOCK
+    int dock_sound;
+#endif
+#ifdef HAVE_OUTPUT_SOUND_BLUETOOTH
+    int bluetooth_sound;
+#endif
 
     int pbe;
     int pbe_precut;

@@ -8,6 +8,7 @@
  * Parts, in order:
  *   - geometry
  *   - the dialog state
+ *   - the letters a name allows
  *   - measure, draw, actions
  *   - the entry point
  ****************************************************************************/
@@ -26,6 +27,7 @@
 #include "system/activity.h"
 #include "system/shutdown.h"      /* default_event_handler */
 #include "settings/settings.h"
+#include "system/text_match.h"
 #include "speech/talk.h"
 #include "search_dialog.h"
 
@@ -38,42 +40,29 @@
 #define POLL_ANIM    (HZ/20)
 #define POLL_IDLE    (HZ/5)
 
-/* The box, as a fraction of the display. Most of the screen, not all of it --
- * enough of the theme stays visible that this reads as something on top of the
- * UI rather than a screen of its own. */
-#define BOX_W_PCT     92
 /* Clearance from the top and bottom of the display. Stated as pixels rather
  * than a percentage because it is the thing being looked at -- the strip of
  * theme left showing around the box -- and a percentage turns whatever the row
  * arithmetic leaves over into extra gap on top of it. */
-#define BOX_MARGIN_Y  10
-#define BOX_PAD       6    /* inside the border, all round */
+/* Spacing in pixels of a 240-row screen, scaled to this one */
+#define VGAP(n)       ((n) * LCD_HEIGHT / 240)
+
+#define BOX_MARGIN_Y  VGAP(10)
 #define MIN_ROWS      3    /* however large the font, show at least this many */
 
-#define ROW_PAD_Y     3
-#define ROW_GAP       2    /* so adjacent rows read as separate buttons */
+#define ROW_PAD_Y     VGAP(3)
+#define ROW_GAP       VGAP(2)   /* so adjacent rows read as separate buttons */
 
 #define SCROLL_STEP  3          /* pixels per poll */
 #define SCROLL_PAUSE (HZ / POLL_ANIM)   /* about a second at each end */
 
 /* ---- geometry ----------------------------------------------------------- */
 
-/* Air above and below the rule, as a fraction of the font. */
-#define RULE_AIR(ch_h) ((ch_h) / 4)
-
-/* Where the rule sits, and where the rows start just under it. Both derived
- * here so measure() and draw() cannot disagree: they did, and the head then
- * reserved a whole character of space around a rule drawn a quarter of one
- * below the query -- a dead band under the rule, and a row's worth of height
- * spent on nothing. */
-static int rule_offset(struct screen *display)
-{
-    return edit_line_height(display) + RULE_AIR(display->getcharheight());
-}
-
+/* Where the rows start: under the query's field and a little air. Derived
+ * here once so measure() and draw() cannot disagree. */
 static int head_height(struct screen *display)
 {
-    return rule_offset(display) + 1 + RULE_AIR(display->getcharheight());
+    return dialog_field_height(display) + VGAP(6);
 }
 
 static int row_height(struct screen *display)
@@ -106,7 +95,44 @@ struct search_dlg {
     int    scroll_wait;         /* polls to hold still at each end */
     int    scroll_row;          /* the row the marquee belongs to */
     int    chosen;              /* the row SELECT accepted, or -1 */
+
+    /* The text around the bar that ed.offer was last worked out for */
+    bool   letters_known;
+    char   before[SEARCH_MAX_QUERY + 1];
+    char   after[SEARCH_MAX_QUERY + 1];
 };
+
+/* ---- the letters a name allows ------------------------------------------ */
+
+static void add_letter(ucschar_t c, void *ctx)
+{
+    *(uint64_t *)ctx |= edit_line_char_bit(c);
+}
+
+uint64_t search_letters_in(const char *text, const char *before,
+                           const char *after)
+{
+    uint64_t bits = 0;
+
+    text_match_next(text, before, after, add_letter, &bits);
+    return bits;
+}
+
+/* Narrow the wheel to the characters that leave the query finding something,
+ * asking the provider again only when the text around the bar has changed */
+static void offer_letters(struct search_dlg *s)
+{
+    char before[sizeof(s->before)], after[sizeof(s->after)];
+
+    edit_line_context(&s->ed, before, after, sizeof(before));
+    if (s->letters_known && !strcmp(before, s->before)
+        && !strcmp(after, s->after))
+        return;
+    strcpy(s->before, before);
+    strcpy(s->after, after);
+    s->ed.offer = s->p->letters(before, after, edit_line_all_bits(), s->ctx);
+    s->letters_known = true;
+}
 
 /* ---- measure, draw, actions --------------------------------------------- */
 
@@ -122,7 +148,8 @@ static void search_measure(struct dialog *d, struct screen *display,
     int chrome, limit, rows, box_h;
 
     dialog_get_insets(&d->style, &in);
-    chrome = in.top + in.bottom + head_height(display);
+    chrome = in.top + in.bottom + dialog_heading_height(d)
+             + head_height(display);
 
     /* One row short of what actually fits: taking every row the margins allow
      * left the box near enough full-screen that it stopped reading as a dialog
@@ -144,7 +171,7 @@ static void search_measure(struct dialog *d, struct screen *display,
      * given, so a rounding difference cannot leave a half row visible. */
     s->visible_rows = rows;
 
-    box->width = display->lcdwidth * BOX_W_PCT / 100;
+    box->width = display->lcdwidth - 2 * DIALOG_EDGE;
     box->height = box_h;
     box->x = (display->lcdwidth - box->width) / 2;
     box->y = (display->lcdheight - box_h) / 2;
@@ -155,19 +182,14 @@ static void search_draw(struct dialog *d, struct screen *display,
 {
     struct search_dlg *s = data;
     int row_h = row_height(display);
-    int line_h = edit_line_height(display);
 
-    /* --- the query, in a clipped sub-viewport so long text can scroll --- */
-    struct viewport tvp = *content;
-    tvp.height = line_h;
+    /* --- the query, in a field, clipped so long text can scroll --- */
+    struct viewport tvp = dialog_draw_field(display, &d->style, 0, 0,
+                                            content->width,
+                                            dialog_field_height(display));
     display->set_viewport(&tvp);
     edit_line_draw(display, &s->ed, tvp.width);
-
-    /* --- a rule between the query and what it found --- */
     display->set_viewport(content);
-    display->set_drawmode(DRMODE_FG);
-    display->hline(0, content->width - 1, rule_offset(display));
-    display->set_drawmode(DRMODE_SOLID);
 
     /* --- the results, each row a button so the selection carries the accent
      * colour the rest of the dialog world uses --- */
@@ -247,6 +269,9 @@ static int search_on_action(struct dialog *d, int action, void *data)
     {
         if (s->selected < 0)
         {
+            if (s->p->letters
+                && (action == ACTION_KBD_UP || action == ACTION_KBD_DOWN))
+                offer_letters(s);
             if (edit_line_action(&s->ed, action))
             {
                 /* Trimmed: a fresh wheel character starts as a space, so a
@@ -398,6 +423,7 @@ int search_dialog_run(const struct search_provider *p, void *ctx,
     s.scroll_dir = 1;
     s.scroll_wait = SCROLL_PAUSE;
     s.chosen = -1;
+    s.letters_known = false;
 
     /* Rows are buttons, but a list of forty outlined boxes reads as clutter.
      * An unselected row is therefore borderless and takes the box's own fill,
@@ -406,7 +432,6 @@ int search_dialog_run(const struct search_provider *p, void *ctx,
      * of "a list of results in a box" rather than of any one provider, so it
      * is the default here. */
     style = *dialog_get_default_style();
-    style.box_margin = BOX_PAD;     /* the default 10 costs a row of height */
     style.button_border_width = 0;
     style.button_bg = DIALOG_COLOR_INHERIT;
     style.button_fg = DIALOG_COLOR_INHERIT;

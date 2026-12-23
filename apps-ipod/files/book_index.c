@@ -56,6 +56,19 @@ struct book_rec
     uint16_t series_len, series_pos;
 };
 
+/* book_index_has_books()'s answer, -1 until read */
+static int has_books = -1;
+
+bool book_index_has_books(void)
+{
+    struct libfile_header h;
+
+    if (has_books < 0)
+        has_books = libfile_peek(BOOK_INDEX_FILE, LIB_BOOK_INDEX_MAGIC,
+                                 LIB_BOOK_INDEX_VERSION, &h) && h.count > 0;
+    return has_books;
+}
+
 bool book_index_stale(void)
 {
     struct libfile_header h;
@@ -155,6 +168,7 @@ static int work_handle;
 static struct book_work *work;
 static int old_count;
 static int old_fd = -1;
+static bool old_capped;         /* the old file holds more than old[] */
 static struct libfile_writer writer;
 static bool writing, changed;
 
@@ -166,6 +180,7 @@ static void load_old(void)
     off_t at;
 
     old_count = 0;
+    old_capped = false;
     old_fd = libfile_open(BOOK_INDEX_FILE, LIB_BOOK_INDEX_MAGIC,
                           LIB_BOOK_INDEX_VERSION, 1, &h, NULL);
     if (old_fd < 0)
@@ -192,6 +207,8 @@ static void load_old(void)
         at += len;
         lseek(old_fd, at, SEEK_SET);
     }
+    old_capped = old_count == BOOK_INDEX_MAX
+                 && read(old_fd, &r, sizeof(r)) == (ssize_t)sizeof(r);
 }
 
 static bool copy_old(struct book_old *o)
@@ -303,6 +320,10 @@ bool book_index_end(bool completed)
 
     if (work_handle <= 0)
         return false;
+    /* A stopped walk carries over only the old books in old[], so past the
+     * cap it would lose the rest: the old file stays instead */
+    if (!completed && old_capped)
+        writing = false;
     for (i = 0; i < old_count && writing; i++)
     {
         if (work->old[i].copied)
@@ -316,6 +337,7 @@ bool book_index_end(bool completed)
         close(old_fd);
     old_fd = -1;
     libfile_finish(&writer, writing);
+    has_books = -1;
     core_unpin(work_handle);
     core_free(work_handle);
     work_handle = 0;

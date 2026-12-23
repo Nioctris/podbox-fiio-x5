@@ -10,13 +10,13 @@
 #define MODEL_NUMBER 5
 
 /* define this if you use an ATA controller */
-#define CONFIG_STORAGE STORAGE_ATA
+#define CONFIG_STORAGE STORAGE(0, ATA)
 
 /* define this if the ATA controller and method of USB access support LBA48 */
 #define HAVE_LBA48
 
 /* Recording support removed for this DAP-only fork. */
-//#define HAVE_RECORDING
+/* #define HAVE_RECORDING */
 
 /* Define bitmask of input sources - recordable bitmask can be defined
    explicitly if different */
@@ -81,16 +81,33 @@
  * bootloader clears its interrupt registers first; rtc_check_alarm_started()
  * falls back to matching the clock against the alarm registers within ten
  * seconds, which a 5G booting off a spinning disk rarely manages. */
-//#define HAVE_RTC_ALARM
+/* #define HAVE_RTC_ALARM */
 
 /* Define this if you can switch on/off the accessory power supply */
 #define HAVE_ACCESSORY_SUPPLY
+
+/* Define this if the codec's supply can be set to more than one level */
+#define HAVE_CODEC_SUPPLY_LEVEL
 
 /* Define this, if you can switch on/off the lineout */
 #define HAVE_LINEOUT_POWEROFF
 
 /* Define this if you have a software controlled poweroff */
 #define HAVE_SW_POWEROFF
+
+#ifndef BOOTLOADER
+/* Idle, a held Play and the Sleep Timer sleep instead of powering off
+   (idle_sleep.c) */
+#define HAVE_IDLE_SLEEP
+#ifndef SIMULATOR
+/* The WM8758's PLL, DAC, mixers and outputs off while asleep with no PCM
+   (wm8758-standby.c) */
+#define HAVE_DAC_STANDBY
+#endif
+/* Battery current asleep, for Turn Off After Sleep's Auto: RockWheel's
+   measurement, at 24 MHz with the codec in standby */
+#define SLEEP_CURRENT_UA 11800
+#endif
 
 /* The number of bytes reserved for loadable codecs */
 #define CODEC_SIZE 0x100000
@@ -116,6 +133,8 @@
 /* Support for LCD sleep/BCM shutdown */
 #define HAVE_LCD_SLEEP
 #define HAVE_LCD_SLEEP_SETTING
+/* Screen Colour: Night and Black and White (lcd-colour.h) */
+#define HAVE_LCD_COLOUR_MODE
 /* The same code may also be used when shutting down the iPod */
 #define HAVE_LCD_SHUTDOWN
 /* Composite TV output through the BCM, PAL or NTSC */
@@ -181,12 +200,12 @@
 #endif
 
 /* Apple remote tuner accessory support -- disabled for this fork (matches
- * ipod6g.h): not something this build targets, and leaving it enabled left
- * a full FM radio UI surface (Radio Screen theme option, Radio Settings
- * menu, main-menu FM item) reachable but pointless. */
-//#define CONFIG_TUNER IPOD_REMOTE_TUNER
-//#define HAVE_RDS_CAP
-//#define CONFIG_RDS RDS_CFG_PUSH
+ * ipod6g.h). Defined, it brings the FM radio's screens with it: the Radio
+ * Screen theme option, the Radio Settings menu and the main menu's FM
+ * item. */
+/* #define CONFIG_TUNER IPOD_REMOTE_TUNER */
+/* #define HAVE_RDS_CAP */
+/* #define CONFIG_RDS RDS_CFG_PUSH */
 
 /* Define this if you have a PortalPlayer PP5022 */
 #define CONFIG_CPU PP5022
@@ -236,10 +255,10 @@
 
 #define HAVE_HARDWARE_CLICK
 
-/* The equalizer's worker on the COP, and one for a codec's run there, which
- * MP3's synthesis thread never runs beside. ROLO stops playback first, so
- * a sync from a screen whose loader holds a slot finds one free. 164 bytes
- * of core IRAM each. */
+/* One for a codec's run on the COP, or MP3's decoding thread there, which
+ * never run together; and one spare. ROLO stops playback first, so a sync
+ * from a screen whose loader holds a slot finds one free. 164 bytes of core
+ * IRAM each. */
 #ifndef BOOTLOADER
 #define TARGET_EXTRA_THREADS 2
 #endif

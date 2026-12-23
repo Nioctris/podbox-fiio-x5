@@ -40,7 +40,7 @@ struct event_queue audio_queue SHAREDBSS_ATTR;
 static struct queue_sender_list audio_queue_sender_list SHAREDBSS_ATTR;
 
 /* Audio thread */
-static long audio_stack[(DEFAULT_STACK_SIZE + 0x1000)/sizeof(long)];
+static long audio_stack[(DEFAULT_STACK_SIZE + 0x1400)/sizeof(long)];
 static const char audio_thread_name[] = "audio";
 unsigned int audio_thread_id = 0;
 
@@ -67,6 +67,9 @@ static void NORETURN_ATTR audio_thread(void)
         /* Playback has to handle these, even if not playing */
         case Q_AUDIO_REMAKE_AUDIO_BUFFER:
         case Q_AUDIO_UPDATE_WATERMARK:
+#ifdef USB_ENABLE_AUDIO
+        case Q_AUDIO_LINE_IN_ART:
+#endif
             audio_playback_handler(&ev);
             break;
 

@@ -8,6 +8,17 @@
  * Paints a list using a skin-defined %Vl viewport instead of the core
  * renderer, including album-art rows. Configured per screen by the skin
  * engine.
+ *
+ * Parts, in order:
+ *   - the row layout per screen: skinlist_set_cfg(), and skinlist_settle()
+ *     for a draw that would come before the bar sets it again
+ *   - the row being drawn, as the skin's %L tags ask after it: text, icon,
+ *     kind, value, range, disc, track position and art
+ *   - the list's geometry: art rows, row heights, columns, line count and
+ *     the scrollbar
+ *   - skinlist_draw(): each visible row through the layout's %Vl viewports,
+ *     the selected row on its own copies so its scrolling lines keep their
+ *     place
  ****************************************************************************/
 
 #include "config.h"
@@ -45,14 +56,14 @@ static struct gui_synclist *current_list;
  * The selected row cannot draw straight from the skin buffer the way the other
  * rows do: its scrolling lines outlive the draw, and the scroll engine keeps a
  * *pointer* to the viewport rather than a snapshot of it. So each viewport that
- * can hold a live line needs its own address -- sharing one made a later
- * viewport's geometry capture an earlier viewport's scrolling line, which then
- * animated at the wrong y.
+ * can hold a live line needs its own address: in a shared one, a later
+ * viewport's geometry captures an earlier viewport's scrolling line, which then
+ * animates at the wrong y.
  *
  * Static rather than per-cfg because only one list draws at a time per screen,
  * and skinlist_set_cfg() retires the lines when that changes. A layout with
- * more viewports than slots reuses the last one, which is the old behaviour for
- * the overflow only. */
+ * more viewports than slots shares the last one among the overflow, which then
+ * has that fault. */
 #define SKINLIST_SEL_VPS 24
 static struct skin_viewport selected_vps[NB_SCREENS][SKINLIST_SEL_VPS];
 
@@ -65,6 +76,9 @@ static void skinlist_stop_selected_scroll(enum screen_type screen)
 static int current_row;
 static int current_column;
 static bool needs_scrollbar[NB_SCREENS];
+/* What %?LB last answered, and whether the skin asks at all: a skin that
+ * lays its rows out by it must hear the answer before the rows draw */
+static bool scrollbar_seen[NB_SCREENS], scrollbar_asked[NB_SCREENS];
 
 /* Times the row layout has been dropped, which skinlist_settle() asks after */
 static unsigned cfg_drops[NB_SCREENS];
@@ -80,8 +94,14 @@ void skinlist_set_cfg(enum screen_type screen,
         if (listcfg[screen])
             skinlist_stop_selected_scroll(screen);
         listcfg[screen] = cfg;
-        /* the old list's scrollbar must go with it */
-        needs_scrollbar[screen] = false;
+        /* The old list's scrollbar, and whether the skin asks after one, go
+         * with the layout, but only when the layout goes: a skin choosing
+         * between two by %?LB swaps them for the same list, and clearing it
+         * then would swap them back. The render that sets a layout again
+         * asks again, before the list draws by it. */
+        if (!cfg)
+            needs_scrollbar[screen] = scrollbar_seen[screen]
+                                    = scrollbar_asked[screen] = false;
         current_list = NULL;
         current_column = -1;
         current_row = -1;
@@ -229,6 +249,30 @@ bool skinlist_item_is_playing(int offset, bool wrap)
     return current_list->callback_item_is_playing(item, current_list->data);
 }
 
+int skinlist_get_item_disc(int offset, bool wrap)
+{
+    int item = offset_to_item(offset, wrap);
+
+    if (item < 0 || !current_list || !current_list->callback_get_item_disc
+        || !current_list->callback_get_item_kind
+        || current_list->callback_get_item_kind(item, current_list->data)
+           != LIST_ROW_TRACK)
+        return -1;
+    return current_list->callback_get_item_disc(item, current_list->data);
+}
+
+long skinlist_get_item_length(int offset, bool wrap)
+{
+    int item = offset_to_item(offset, wrap);
+
+    if (item < 0 || !current_list || !current_list->callback_get_item_length
+        || !current_list->callback_get_item_kind
+        || current_list->callback_get_item_kind(item, current_list->data)
+           != LIST_ROW_TRACK)
+        return 0;
+    return current_list->callback_get_item_length(item, current_list->data);
+}
+
 /* The tracks in rows [0, counted_to) of the list whose generation is
  * counted_generation. The count is kept across draws and walked to each row
  * asked for, so a wheel step costs a few kind() calls, not a recount. */
@@ -249,6 +293,17 @@ int skinlist_get_item_position(int offset, bool wrap)
         return -1;
     if (current_list->count_down)
         return current_list->nb_items - item;
+    if (current_list->callback_get_item_disc)
+    {
+        /* A disc is a few dozen rows at most, so walked back each time */
+        list_get_disc *disc = current_list->callback_get_item_disc;
+        int d = disc(item, data), n = 1;
+
+        while (--item >= 0 && kind(item, data) == LIST_ROW_TRACK
+               && disc(item, data) == d)
+            n++;
+        return n;
+    }
 
     if (counted_generation != current_list->generation
         || counted_nb_items != current_list->nb_items
@@ -292,10 +347,9 @@ const struct bitmap* skinlist_get_item_albumart(int offset, bool wrap,
  *
  * The art height only has to match the skin's own pitch, not beat it. A cover
  * that fills its row exactly is a deliberate layout -- one row's art meets the
- * next's with no gap down the screen -- and requiring a taller row refused it
- * silently: the theme lost its art rows altogether and nothing said why.
- * Shorter than the pitch still is not an art row; a height that small named
- * nothing to lay out. */
+ * next's with no gap down the screen -- and requiring a taller row would take
+ * the theme's art rows away with nothing to say why. Shorter than the pitch is
+ * not an art row; a height that small names nothing to lay out. */
 bool skinlist_item_is_art_row(enum screen_type screen, int offset, bool wrap)
 {
     (void)offset; (void)wrap;
@@ -372,8 +426,11 @@ int skinlist_get_line_count(enum screen_type screen, struct gui_synclist *list)
 
 static int current_item;
 static int current_nbitems;
+static int current_first, current_shown;
 bool skinlist_needs_scrollbar(enum screen_type screen)
 {
+    scrollbar_asked[screen] = true;
+    scrollbar_seen[screen] = needs_scrollbar[screen];
     return needs_scrollbar[screen];
 }
 
@@ -393,20 +450,13 @@ void skinlist_get_scrollbar(int* nb_item, int* first_shown, int* last_shown)
     }
 }
 
-bool skinlist_get_item(struct screen *display, struct gui_synclist *list, int x, int y, int *item)
+void skinlist_get_scrollbar_page(int *nb_items, int *first, int *shown)
 {
-    const int screen = display->screen_type;
-    if (!skinlist_is_configured(screen, list))
-        return false;
+    bool live = skinlist_is_configured(0, NULL);
 
-    int rh = listcfg[screen]->tile ? listcfg[screen]->height
-                                   : list_item_height(list, screen);
-    int row = y / rh;
-    int column = x / listcfg[screen]->width;
-    struct viewport *parent = (list->parent[screen]);
-    int cols = (parent->width / listcfg[screen]->width);
-    *item = row * cols + column;
-    return true;
+    *nb_items = live ? current_nbitems : 0;
+    *first = live ? current_first : 0;
+    *shown = live ? current_shown : 0;
 }
 
 #ifdef HAVE_LIST_ANIMATION
@@ -567,9 +617,9 @@ bool skinlist_draw(struct screen *display, struct gui_synclist *list)
     display_lines = skinlist_get_line_count(screen, list);
     /* No room for even one row -- a %Vi shorter than the skin's %Lb pitch. Give
      * the list back to the core renderer (gui_synclist_draw falls through to
-     * list_draw when this returns false), which clips a row instead. Drawing an
-     * empty box was the old outcome and is no better than the fault that comes
-     * of forcing a row through a config with no room for it. */
+     * list_draw when this returns false), which clips a row instead. An empty
+     * box would be no better than the fault that comes of forcing a row
+     * through a config with no room for it. */
     if (display_lines < 1)
         return false;
     label = (char *)SKINOFFSETTOPTR(get_skin_buffer(wps.data), listcfg[screen]->label);
@@ -597,10 +647,32 @@ bool skinlist_draw(struct screen *display, struct gui_synclist *list)
     }
     display->set_foreground(parent->fg_pattern);
     display->set_background(parent->bg_pattern);
-    display->clear_viewport();
     current_item = list->selected_item;
     current_nbitems = list->nb_items;
+    current_first = list_start_item;
+    current_shown = display_lines;
     needs_scrollbar[screen] = list->nb_items > display_lines;
+    /* The bar chose this layout before the list knew whether it overflows:
+     * render the bar again with the answer, and draw by what it chooses */
+    static bool resettling;
+    if (scrollbar_asked[screen] && !resettling
+        && scrollbar_seen[screen] != needs_scrollbar[screen])
+    {
+        bool drawn;
+        resettling = true;
+        sb_skin_settle(screen);
+        drawn = skinlist_draw(display, list);
+        resettling = false;
+        return drawn;
+    }
+    /* A skin's scroll bar beside rows narrower than the list is the skin's to
+     * draw: clearing it here would flush a frame without it on every move */
+    if (scrollbar_asked[screen] && needs_scrollbar[screen]
+        && !listcfg[screen]->tile && listcfg[screen]->width < parent->width)
+        screen_clear_area(display, 0, 0, listcfg[screen]->width,
+                          parent->height);
+    else
+        display->clear_viewport();
 
     const int row_height = list_item_height(list, screen);  /* uniform */
     int row_top = 0;    /* top of the current row, relative to parent */

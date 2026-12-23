@@ -58,6 +58,7 @@
 
 #define LIB_COVERS_FILE     LIB_CACHE_DIR "/covers.cfg"
 #define LIB_NAMES_FILE      LIB_CACHE_DIR "/names.dat"
+#define LIB_SOUND_POOLS_FILE LIB_CACHE_DIR "/sound_pools.dat"
 #define LIB_REPORT_INDEX_FILE LIB_CACHE_DIR "/report_index.dat"
 #define LIB_REPORT_MOVES_FILE LIB_CACHE_DIR "/report_moves.dat"
 #define LIB_DOCUMENTS_FILE  LIB_CACHE_DIR "/documents.dat"
@@ -90,14 +91,16 @@
 #define LIB_BADGES_MAGIC    0x53474442u     /* "BDGS" */
 #define LIB_BADGES_VERSION  1
 #define LIB_MOVES_MAGIC     0x45564f4du     /* "MOVE" */
-#define LIB_MOVES_VERSION   4       /* 1: no unplaced count; 2: no key;
-                                       3: no renamed files */
+#define LIB_MOVES_VERSION   5       /* 1: no unplaced count; 2: no key;
+                                       3: no renamed files; 4: ties taken,
+                                       prefixes stripped once */
 #define LIB_PLAYS_MAGIC     0x53594c50u     /* "PLYS" */
 #define LIB_PLAYS_VERSION   1
 #define LIB_BOOKS_MAGIC     0x4b4f4f42u     /* "BOOK" */
 #define LIB_BOOKS_VERSION   2       /* 1: books keyed by album alone */
 #define LIB_BOOK_INDEX_MAGIC 0x58444e49u    /* "INDX" */
-#define LIB_BOOK_INDEX_VERSION 3   /* 2: no series; 1: no subjects */
+#define LIB_BOOK_INDEX_VERSION 4   /* 3: no first-page cover; 2: no series;
+                                      1: no subjects */
 #define LIB_MARKS_MAGIC     0x4b52414du     /* "MARK" */
 #define LIB_MARKS_VERSION   1
 #define LIB_READING_MAGIC   0x44414552u     /* "READ" */

@@ -9,6 +9,7 @@
 // the owner's queue is set aside for the game and put back after it.
 //
 // A pause -- Play, the pause menu or the hold switch -- loses the round.
+// The wheel picks the answer, so Prev and Next turn the volume, at any time.
 //
 // With speech on the quiz can be played by ear: the question and the five
 // answers are read before the clip starts -- the clip waits for the
@@ -23,6 +24,9 @@ const HZ = 25;                      // the rate, in cart.json
 const ROUND_TICKS = 12 * HZ;        // what a round takes to drain
 const REVEAL_TICKS = HZ * 3 / 2;    // the answer on screen
 const START_TIMEOUT = 6 * HZ;       // a clip not heard by now starts anyway
+const SCROLL_HOLD = HZ;             // a long answer stands still at each end
+const VOLUME_SHOWN = HZ;            // the volume on screen after a change
+const ROW_W = 144, ROW_W_MARKED = 134; // an answer's text, without and with its mark
 
 const S_TITLE = 0, S_DEAL = 1, S_FAILED = 2, S_ROUND = 3, S_RESULT = 4;
 const M_LISTENING = 0, M_PLAYING = 1, M_ANSWER = 2;
@@ -42,6 +46,14 @@ var colours = [0x111217, 0xe8eaf0, 0xd9dce4, 0x8a8f9c, 0x6b7080, 0x23252e,
                0x191a20, 0x3d6fd6, 0x26375c, 0x9aa6c4, 0x2e9d5a, 0x4cc27f,
                0x9e3a31, 0xc4493e, 0xe8796f, 0x4a2522, 0x2c2e37, 0xf0aa28,
                0x6e5a33, 0xffffff];
+
+// The same, on a screen of greys: only the four it draws without
+// dithering, dark on light. The selection and a right answer are black, a
+// wrong pick dark grey, the troughs and rounds to come light grey.
+var greys = [0xffffff, 0x000000, 0x000000, 0x555555, 0x555555, 0xffffff,
+             0xffffff, 0x000000, 0x555555, 0xffffff, 0x000000, 0x000000,
+             0x555555, 0x555555, 0x000000, 0xaaaaaa, 0xaaaaaa, 0x000000,
+             0x555555, 0xffffff];
 
 // What each kind of round asks
 var asks = ["Name the Track", "Name the Artist", "Name the Album",
@@ -63,13 +75,21 @@ var earned = [], was_right = [];
 var mode = M_LISTENING, points = 0, sel = 0, picked = -1;
 var paused = false, reading = false, clip_on = false, started = false;
 var waited = 0, spent = 0, revealed = 0;
-var fits = [], fits_marked = [];
+var fits = [], fits_marked = [], widths = [];
+
+// The row whose answer scrolls when too long -- the chosen one, and once the
+// round is over the right one -- and how long it has been that row
+var scroll_row = -1, scroll_ticks = 0;
 
 // The results
 var record = false, best = 0;
 
+// The volume as last turned, 0 to 100, and how much longer it is shown
+var volume = 0, volume_ticks = 0;
+
 function init() {
-    for (var i = 0; i < colours.length; i++) setpal(C_BACK + i, colours[i]);
+    var set = color.greys() ? greys : colours;
+    for (var i = 0; i < set.length; i++) setpal(C_BACK + i, set[i]);
     to_title();
 }
 
@@ -99,6 +119,13 @@ function new_game() {
 function update() {
     // asked every tick, so a pause is only ever this tick's
     var was_paused = resumed();
+    var turn = (btnp(1) ? 1 : 0) - (btnp(0) ? 1 : 0);
+    if (turn != 0) {
+        volume = playback.adjust(turn);
+        volume_ticks = VOLUME_SHOWN;
+    } else if (volume_ticks > 0) {
+        volume_ticks--;
+    }
     if (state == S_TITLE) {
         title.update();
         if (btnp(4)) from_title();
@@ -120,6 +147,8 @@ function update() {
         if (btnp(4)) to_title();
     } else if (state == S_ROUND) {
         round_update(was_paused);
+        // the last reveal ends the game, and with it the rounds to scroll
+        if (state == S_ROUND) scroll_update();
     } else if (btnp(4)) {
         new_game();
     }
@@ -154,9 +183,11 @@ function begin_round() {
     spent = 0;
     font(FONT.WORLD);
     for (var i = 0; i < deal.CHOICES; i++) {
-        fits[i] = textfit(r.choice[i], 144);
-        fits_marked[i] = textfit(r.choice[i], 134);
+        fits[i] = textfit(r.choice[i], ROW_W);
+        fits_marked[i] = textfit(r.choice[i], ROW_W_MARKED);
+        widths[i] = textw(r.choice[i]);
     }
+    scroll_row = -1;
     font(FONT.CAPS);
 
     // the clip waits while the answers are read
@@ -227,6 +258,26 @@ function round_update(was_paused) {
     }
 }
 
+function scroll_update() {
+    var row;
+    if (mode == M_ANSWER) row = deal.rounds[rd].right;
+    else if (paused) row = -1;
+    else row = sel;
+    if (row != scroll_row) {
+        scroll_row = row;
+        scroll_ticks = 0;
+    } else {
+        scroll_ticks++;
+    }
+}
+
+// How far a row's text has moved left: still, along a pixel a tick, still,
+// and back to the start
+function scroll_offset(over) {
+    var t = scroll_ticks % (over + 2 * SCROLL_HOLD);
+    return mid(0, t - SCROLL_HOLD, over);
+}
+
 function answered_right() {
     return mode == M_ANSWER && picked == deal.rounds[rd].right;
 }
@@ -238,6 +289,7 @@ function answer(row) {
     picked = row;
     paused = false;
     revealed = 0;
+    scroll_ticks = 0;       // the right answer's row scrolls from its start
     was_right[rd] = answered_right();
     earned[rd] = was_right[rd] ? points : 0;
     points_total += earned[rd];
@@ -276,6 +328,17 @@ function draw() {
     else if (state == S_FAILED) draw_failed();
     else if (state == S_ROUND) draw_round();
     else draw_result();
+    if (volume_ticks > 0) draw_volume();
+}
+
+// Over whatever is showing, at the foot
+function draw_volume() {
+    rectfill(20, 103, 139, 116, C_SEL);
+    rectfill(21, 104, 138, 115, C_ROW);
+    print("VOL", 26, 107, C_TEXT);
+    rectfill(44, 108, 133, 110, C_TROUGH);
+    if (volume > 0)
+        rectfill(44, 108, 44 + flr(90 * volume / 100) - 1, 110, C_BAR);
 }
 
 function draw_title() {
@@ -381,7 +444,14 @@ function draw_rows() {
         rectfill(4, y, 155, y + 16, bg);
         if (mark == 1) draw_tick(146, y + 5);
         if (mark == 2) draw_cross(146, y + 5);
-        print(mark ? fits_marked[i] : fits[i], 8, y + 3, fg);
+        var w = mark ? ROW_W_MARKED : ROW_W;
+        if (i == scroll_row && widths[i] > w) {
+            clip(8, y, 8 + w - 1, y + 16);
+            print(r.choice[i], 8 - scroll_offset(widths[i] - w), y + 3, fg);
+            clip();
+        } else {
+            print(mark ? fits_marked[i] : fits[i], 8, y + 3, fg);
+        }
     }
     font(FONT.CAPS);
 }

@@ -37,6 +37,14 @@
 #include "rolo.h"
 
 #include "loader_strerror.h"
+#ifdef IPOD_6G
+#include "lcd-s5l8702.h"
+#endif
+#if defined(IPOD_6G) && defined(IPOD_ACCESSORY_PROTOCOL)
+#include "serial.h"
+#include "powermgmt.h"
+#define ROLO_ACCESSORY_OFF (2*HZ)
+#endif
 #if defined(MI4_FORMAT)
 #include "mi4-loader.h"
 #define LOAD_FIRMWARE(a,b,c) load_mi4(a,b,c)
@@ -118,9 +126,42 @@ void rolo_restart_cop(void)
 #endif /* NUM_CORES > 1 */
 #endif /* CPU_PP */
 
-static void rolo_error(const char *text)
+void __attribute__((weak)) rolo_show_stage(enum rolo_stage stage)
 {
-    rolo_handle = core_free(rolo_handle);
+    switch (stage)
+    {
+    case ROLO_LOADING:
+        lcd_clear_display();
+        lcd_puts(0, 0, "ROLO");
+        lcd_puts(0, 1, "Loading...");
+#ifdef HAVE_REMOTE_LCD
+        lcd_remote_clear_display();
+        lcd_remote_puts(0, 0, "ROLO");
+        lcd_remote_puts(0, 1, "Loading...");
+        lcd_remote_update();
+#endif
+        break;
+    case ROLO_WAITING_COP:
+        lcd_puts(0, 2, "Waiting for coprocessor...");
+        break;
+    case ROLO_FLUSHING:
+        lcd_puts(0, 1, "Flushing storage buffers...");
+        break;
+    case ROLO_EXECUTING:
+        lcd_clear_display();
+        lcd_puts(0, 0, "ROLO");
+        lcd_puts(0, 1, "Executing...");
+#ifdef HAVE_REMOTE_LCD
+        lcd_remote_puts(0, 1, "Executing...");
+        lcd_remote_update();
+#endif
+        break;
+    }
+    lcd_update();
+}
+
+void __attribute__((weak)) rolo_show_error(const char *text)
+{
     lcd_clear_display();
     lcd_puts(0, 0, "ROLO error:");
     lcd_puts_scroll(0, 1, text);
@@ -129,6 +170,12 @@ static void rolo_error(const char *text)
     button_get(true);
     button_get(true);
     lcd_scroll_stop();
+}
+
+static void rolo_error(const char *text)
+{
+    rolo_handle = core_free(rolo_handle);
+    rolo_show_error(text);
 }
 
 #if CONFIG_CPU == IMX31L || CONFIG_CPU == RK27XX || CONFIG_CPU == X1000 \
@@ -203,6 +250,11 @@ void rolo_restart(const unsigned char* source, unsigned char* dest,
     );
 #elif defined(CPU_MIPS)
     commit_discard_idcache();
+#if CONFIG_CPU == ATJ213X
+    /* crt0 rewrites the TLB that maps dest: start it from the unmapped
+     * alias, as the bootloader does, it relocates itself */
+    dest = (unsigned char *)(((uintptr_t)dest & 0x1fffffff) | 0xa0000000);
+#endif
     asm volatile(
         "jr     %0               \n"
         "nop\n"
@@ -229,16 +281,7 @@ int rolo_load(const char* filename)
     size_t filebuf_size;
     int err, length;
 
-    lcd_clear_display();
-    lcd_puts(0, 0, "ROLO");
-    lcd_puts(0, 1, "Loading...");
-    lcd_update();
-#ifdef HAVE_REMOTE_LCD
-    lcd_remote_clear_display();
-    lcd_remote_puts(0, 0, "ROLO");
-    lcd_remote_puts(0, 1, "Loading...");
-    lcd_remote_update();
-#endif
+    rolo_show_stage(ROLO_LOADING);
 
     /* get the system buffer. release only in case of error, otherwise
      * we don't return anyway */
@@ -290,32 +333,27 @@ int rolo_load(const char* filename)
         length = err;
 
 #if defined(CPU_PP) && NUM_CORES > 1
-    lcd_puts(0, 2, "Waiting for coprocessor...");
-    lcd_update();
+    rolo_show_stage(ROLO_WAITING_COP);
     rolo_restart_cop();
     /* Wait for COP to be in safe code */
     while(cpu_reply != 1);
-    lcd_clear_display();
-    lcd_puts(0, 0, "ROLO");
-    lcd_puts(0, 1, "Loading...");
-    lcd_update();
+#endif
+
+#if defined(IPOD_6G) && defined(IPOD_ACCESSORY_PROTOCOL)
+    /* The dock connector as a reset leaves it, for about as long as the
+     * bootloader would, so a seated dock identifies to the new image. Ahead
+     * of the flush: other threads write during the sleep. */
+    serial_accessory_release();
+    accessory_supply_set(false);
+    sleep(ROLO_ACCESSORY_OFF);
 #endif
 
 #ifdef HAVE_STORAGE_FLUSH
-    lcd_puts(0, 1, "Flushing storage buffers...");
-    lcd_update();
+    rolo_show_stage(ROLO_FLUSHING);
     storage_flush();
-    lcd_clear_display();
-    lcd_puts(0, 0, "ROLO");
-    lcd_update();
 #endif
 
-    lcd_puts(0, 1, "Executing...");
-    lcd_update();
-#ifdef HAVE_REMOTE_LCD
-    lcd_remote_puts(0, 1, "Executing...");
-    lcd_remote_update();
-#endif
+    rolo_show_stage(ROLO_EXECUTING);
 
 #if defined(FIIO_M3K) || defined(SONY_NWZE370)
     /* Avoids the LCD backlight ramping down & up weirdly */
@@ -333,6 +371,11 @@ int rolo_load(const char* filename)
      * variant detection, but can be changed if we switch SD card. */
     if (amsv2_variant == 1)
         GPIOB_PIN(5) = 1 << 5;
+#endif
+
+#ifdef HAVE_LCD_TE_SYNC
+    /* the image started may have no handler for the TE interrupt */
+    lcd_te_rolo();
 #endif
 
 #if CONFIG_CPU != IMX31L /* We're not finished yet */

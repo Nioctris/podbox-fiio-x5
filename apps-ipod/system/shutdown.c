@@ -21,6 +21,7 @@
 #include "lang.h"
 #include "power.h"
 #include "powermgmt.h"
+#include "idle_sleep.h"
 #include "backlight.h"
 #include "audio.h"
 #include "audio/playback.h" /* add_playbacklog */
@@ -49,7 +50,10 @@
 #ifdef FIIO_X5_USB_MODE_SELECTOR
 #include "screens/system/fiiox5_usb_ui.h"
 #endif
+#include "input/pad.h"
+#ifdef HAVE_ARCADE
 #include "games/arcade/shell.h"   /* shell_power_off */
+#endif
 #include "metadata/book_resume.h"
 #include "screens/playback/wps.h"      /* pause_action, unpause_action */
 #include "screens/browse/browser.h"  /* browser_flush, browser_restore */
@@ -59,6 +63,13 @@
 #include "app_util.h"
 #include "shutdown.h"
 #include "output_pause.h"
+#include "output_sound.h"
+#ifdef HAVE_HOTSWAP_STORAGE_AS_MAIN
+#include "storage.h"
+#include "screens/system/card_screen.h"
+#endif
+#include "disk_commit.h"
+#include "system/debug_log.h"
 
 /* Long enough for a background pass to finish the file it is writing: the
  * slowest step between its checks is one cover decode. */
@@ -76,6 +87,7 @@ static bool session_checks_done = true;
 /* A reload the owner or a host asked for that could not start yet: tried
  * again from later events, no sooner than restart_next_try */
 static bool restart_owed = false;
+static const char *restart_reason = ""; /* for the log's line */
 static long restart_next_try;
 #define RESTART_RETRY (HZ * 5)
 #endif
@@ -101,6 +113,31 @@ static void system_restore(void)
     browser_restore();
 }
 
+#ifdef HAVE_IDLE_SLEEP
+/* Falling asleep (idle_sleep.c): what a power-off writes, so that a reset
+ * while asleep loses nothing, unless the screen showing then drops the event
+ * (the USB screen). Not on a battery too low to write safely, as the
+ * power-off does not either. */
+static void sleep_flush(void)
+{
+    if (!battery_level_safe())
+        return;
+    if (audio_status() == (AUDIO_STATUS_PLAY | AUDIO_STATUS_PAUSE))
+    {
+        struct mp3entry *id3 = audio_current_track();
+        if (id3)
+            playlist_update_resume_info(id3);
+    }
+    status_save(true);
+    output_sound_save();
+    book_resume_save();
+    add_playbacklog(NULL);
+    debug_log(DEBUG_LOG_TASKS, "sleep: going to sleep");
+    call_storage_idle_notifys(true);
+    disk_commit_all();
+}
+#endif
+
 static bool clean_shutdown(enum shutdown_type sd_type,
                            void (*callback)(void *), void *parameter)
 {
@@ -123,11 +160,16 @@ static bool clean_shutdown(enum shutdown_type sd_type,
             screens[i].update();
         }
 
+        /* The passes first, as restart_firmware() does: one holds a database
+         * search open, and the database waits for every search to close */
+        bool halted = bg_task_halt(BG_HALT_TIMEOUT);
+
         if (batt_safe)
         {
             int level;
             if (!tagcache_prepare_shutdown())
             {
+                bg_task_resume();
                 cancel_shutdown();
                 splash(HZ, ID2P(LANG_TAGCACHE_BUSY));
                 return false;
@@ -152,16 +194,17 @@ static bool clean_shutdown(enum shutdown_type sd_type,
                                 str(LANG_SHUTTINGDOWN));
         }
 
-        bg_task_halt(BG_HALT_TIMEOUT);
-
         /* A USB dock is told now, while the saves below give the USB
          * thread time to send it */
         iap_on_power_off();
 
         if (batt_safe) /* do not save on critical battery */
         {
+            output_sound_save();
             book_resume_save();
+#ifdef HAVE_ARCADE
             shell_power_off();
+#endif
 
             /* audio_stop_recording == audio_stop for HWCODEC */
             audio_stop();
@@ -205,6 +248,17 @@ static bool clean_shutdown(enum shutdown_type sd_type,
             voice_wait();
         }
 
+        /* Not on an empty battery unless the disk is already awake, as the
+         * saves above */
+        if (batt_safe || storage_disk_is_active())
+        {
+            debug_log_sync(DEBUG_LOG_TASKS, "power: %s%s%s",
+                           sd_type == SHUTDOWN_REBOOT ? "restarting"
+                                                      : "switching off",
+                           halted ? "" : ", a background pass not stopped",
+                           batt_safe ? "" : ", battery empty");
+            disk_commit_all();
+        }
         shutdown_hw(sd_type);
     }
     return false;
@@ -341,6 +395,11 @@ static bool restart_firmware(void)
     }
     audio_hard_stop();
     usb_enable(false);
+    /* The held log lines, the line saying why, then the disk cache: a reload
+     * drops all three */
+    call_storage_idle_notifys(true);
+    debug_log_sync(DEBUG_LOG_TASKS, "reload: %s", restart_reason);
+    disk_commit_all();
     rolo_load(BOOTDIR "/" BOOTFILE);
     bg_task_resume();
     if (usb_inserted())
@@ -372,6 +431,7 @@ static void restart_if_database_replaced(void)
     {
         seen = true;
         restart_owed = true;
+        restart_reason = "the computer changed the database";
     }
 }
 
@@ -413,6 +473,14 @@ long default_event_handler_ex(long event, void (*callback)(void *), void *parame
                 talk_force_enqueue_next();
             }
             break;
+#ifdef HAVE_HOTSWAP_STORAGE_AS_MAIN
+        /* The card the player runs from was taken out */
+        case SYS_HOTSWAP_EXTRACTED:
+        case SYS_FS_CHANGED:
+            if (!storage_present(0) && !card_screen_showing())
+                card_screen_run();
+            return event;
+#endif
         case SYS_USB_CONNECTED:
         {
             intptr_t seqnum = button_get_data();
@@ -470,6 +538,11 @@ long default_event_handler_ex(long event, void (*callback)(void *), void *parame
                 return event;
         }
             break;
+#ifdef HAVE_IDLE_SLEEP
+        case SYS_SLEEP_FLUSH:
+            sleep_flush();
+            return 0;
+#endif
         case SYS_CHARGER_CONNECTED:
             car_adapter_mode_processing(true);
             return SYS_CHARGER_CONNECTED;
@@ -494,6 +567,10 @@ long default_event_handler_ex(long event, void (*callback)(void *), void *parame
             output_pause_resume();
             return SYS_OUTPUT_RESUME;
 
+        case SYS_OUTPUT_CHANGED:
+            output_sound_changed();
+            return SYS_OUTPUT_CHANGED;
+
         case SYS_ANNOUNCE_TRACK:
         case SYS_ANNOUNCE_DONE:
             announce_event(event, button_get_data());
@@ -506,6 +583,12 @@ long default_event_handler_ex(long event, void (*callback)(void *), void *parame
         case SYS_USB_DAC_OFF:
             splash(HZ*2, ID2P(LANG_USB_DAC_OFF));
             return SYS_USB_DAC_OFF;
+#endif
+#ifdef __EMSCRIPTEN__
+        /* A theme, settings or folder from the Theme IDE; sim/theme_ide.c */
+        case SYS_THEME_IDE:
+            theme_ide_event(button_get_data());
+            return SYS_THEME_IDE;
 #endif
         /* An iAP accessory -- a dock, a car kit -- has identified itself */
         case SYS_ACCESSORY_CONNECTED:
@@ -536,6 +619,18 @@ long default_event_handler_ex(long event, void (*callback)(void *), void *parame
             }
             return event;
         }
+        /* Explicit, never a toggle: Bluetooth headphones' in-ear
+         * detection sends these */
+        case BUTTON_MULTIMEDIA_PLAY:
+            if ((audio_status() & (AUDIO_STATUS_PLAY|AUDIO_STATUS_PAUSE))
+                == (AUDIO_STATUS_PLAY|AUDIO_STATUS_PAUSE))
+                unpause_action(true);
+            return event;
+        case BUTTON_MULTIMEDIA_PAUSE:
+            if ((audio_status() & (AUDIO_STATUS_PLAY|AUDIO_STATUS_PAUSE))
+                == AUDIO_STATUS_PLAY)
+                pause_action(true);
+            return event;
         case BUTTON_MULTIMEDIA_NEXT:
             audio_next();
             return event;
@@ -601,7 +696,15 @@ void check_bootfile(bool do_rolo)
                     static const struct text_message message={ lines, 2 };
                     button_clear_queue(); /* Empty the keyboard buffer */
                     if(gui_syncyesno_run(&message, NULL, NULL) == YESNO_YES)
+                    {
                         restart = true;
+                        /* or the prompt's box shows past the restart card */
+                        FOR_NB_SCREENS(i)
+                        {
+                            screens[i].clear_viewport();
+                            screens[i].update_viewport();
+                        }
+                    }
                 }
             }
             mtime = info.mtime;
@@ -613,6 +716,7 @@ void check_bootfile(bool do_rolo)
     if (restart)
     {
         restart_owed = true;
+        restart_reason = "the firmware file changed";
         restart_next_try = current_tick;
         restart_when_ready();
         if (restart_owed)               /* it reloads once the database is */

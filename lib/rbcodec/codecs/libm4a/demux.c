@@ -66,23 +66,10 @@ typedef struct
 /* chunk handlers */
 static void read_chunk_ftyp(qtmovie_t *qtmovie, size_t chunk_len)
 {
-    size_t size_remaining = chunk_len - 8;
-
-    // filetype (supported ignore case values: m4a, m4b, mp42, 3gp6, qt, isom)
-    char filetype[4];
-    stream_read(qtmovie->stream, 4, filetype);
-    size_remaining-=4;
-
-    /* minor_ver = */ stream_read_uint32(qtmovie->stream);
-    size_remaining-=4;
-
-    /* compatible brands */
-    while (size_remaining)
-    {
-        /* unused */
-        /*fourcc_t cbrand =*/ stream_read_uint32(qtmovie->stream);
-        size_remaining-=4;
-    }
+    /* The file type, its minor version and the compatible brands are
+       not used, and stepping over them copes with a size that is not
+       a whole number of brands. */
+    stream_skip(qtmovie->stream, chunk_len - 8);
 }
 
 static uint32_t mp4ff_read_mp4_descr_length(stream_t* stream)
@@ -283,7 +270,11 @@ static bool read_chunk_stsd(qtmovie_t *qtmovie, size_t chunk_len)
           if (read_chunk_esds(qtmovie,sub_chunk_len)) {
              if (j!=qtmovie->stream->ci->curpos) {
                DEBUGF("curpos=%ld, j=%d - Skipping %ld bytes\n",qtmovie->stream->ci->curpos,j,j-qtmovie->stream->ci->curpos);
-               stream_skip(qtmovie->stream,j-qtmovie->stream->ci->curpos);
+               /* back to the atom's end if the descriptors ran past it */
+               if (j < qtmovie->stream->ci->curpos)
+                   stream_seek(qtmovie->stream, j);
+               else
+                   stream_skip(qtmovie->stream,j-qtmovie->stream->ci->curpos);
              }
              got_codec_data = true;
              entry_remaining-=sub_chunk_len;
@@ -1308,8 +1299,11 @@ static bool read_chunk_stbl(qtmovie_t *qtmovie, size_t chunk_len)
 }
 
 /* The rest of a minf, or of its stbl, that is not the audio: note where the
- * track's chunks lie, from its stco or co64.  Leaves the stream after it. */
-static void read_other_minf(qtmovie_t *qtmovie, size_t size_remaining)
+ * track's chunks lie, from its stco or co64.  Leaves the stream after it.
+ * A minf has one stbl: one within it is skipped, as a file nesting them
+ * would run the codec's stack out. */
+static void read_other_minf(qtmovie_t *qtmovie, size_t size_remaining,
+                            bool in_stbl)
 {
     while (size_remaining >= 8)
     {
@@ -1328,7 +1322,10 @@ static void read_other_minf(qtmovie_t *qtmovie, size_t size_remaining)
         switch (sub_chunk_id)
         {
         case MAKEFOURCC('s','t','b','l'):
-            read_other_minf(qtmovie, sub_chunk_len - 8);
+            if (in_stbl)
+                stream_skip(qtmovie->stream, sub_chunk_len - 8);
+            else
+                read_other_minf(qtmovie, sub_chunk_len - 8, true);
             break;
         case MAKEFOURCC('s','t','c','o'):
         case MAKEFOURCC('c','o','6','4'):
@@ -1377,7 +1374,7 @@ static bool read_chunk_minf(qtmovie_t *qtmovie, size_t chunk_len)
     if (header != MAKEFOURCC('s','m','h','d'))
     {
         stream_skip(qtmovie->stream, i - 8);
-        read_other_minf(qtmovie, size_remaining - i);
+        read_other_minf(qtmovie, size_remaining - i, false);
         return true;
     }
     if (i != 16)
@@ -1591,6 +1588,18 @@ int qtmovie_read(stream_t *file, demux_res_t *demux_res)
         }
         else
             chunk_id = stream_read_uint32(qtmovie.stream);
+
+        /* A size of 0 is the rest of the file, and one too small for the
+           header cannot be stepped over: either way it is the last atom. */
+        if (chunk_len < 8)
+        {
+            if (chunk_id == MAKEFOURCC('m','d','a','t'))
+                qtmovie.res->mdat_offset = stream_tell(qtmovie.stream);
+            if (qtmovie.res->mdat_offset == 0 || qtmovie.res->format == 0)
+                return 0;
+            stream_seek(qtmovie.stream, qtmovie.res->mdat_offset);
+            return 1;
+        }
 
         //DEBUGF("Found a chunk %c%c%c%c, length=%d\n",SPLITFOURCC(chunk_id),chunk_len);
         switch (chunk_id)

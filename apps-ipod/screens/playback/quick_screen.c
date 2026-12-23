@@ -45,9 +45,9 @@
 #define CENTER_ICONAREA_SIZE (MARGIN+8*2)
 
 /* The viewports live here rather than on gui_syncquickscreen_run's stack so
- * that the redraw callback can paint from them directly. Deferring the redraw
- * to the main loop instead left the screen showing a stale frame until the
- * next pass, which is visible as a flicker. */
+ * that the redraw callback can paint from them directly. Trap: a redraw
+ * deferred to the main loop shows a stale frame until the next pass, visible
+ * as a flicker. */
 struct gui_quickscreen
 {
     const struct settings_list *items[QUICKSCREEN_ITEM_COUNT];
@@ -555,4 +555,22 @@ bool is_setting_quickscreenable(const struct settings_list *setting)
         default:
             return false;
     }
+}
+
+/* As the keymap's button_context_quickscreen binds the sides */
+enum quickscreen_button quickscreen_side_button(enum quickscreen_item side)
+{
+#if CONFIG_KEYPAD == EROSQ_PAD
+    switch (side)
+    {
+        case QUICKSCREEN_TOP:    return QS_BUTTON_BACK;
+        case QUICKSCREEN_BOTTOM: return QS_BUTTON_MENU;
+        case QUICKSCREEN_LEFT:   return QS_BUTTON_PREVIOUS;
+        case QUICKSCREEN_RIGHT:  return QS_BUTTON_NEXT;
+        default:                 return QS_BUTTON_NONE;
+    }
+#else
+    (void)side;
+    return QS_BUTTON_NONE;
+#endif
 }

@@ -9,11 +9,12 @@
  ****************************************************************************/
 
 #include <string.h>
-#include "string-extra.h"    /* strcasecmp */
+#include "string-extra.h"    /* strmemccpy */
 #include "config.h"
 #include "system.h"          /* ALIGN_BUFFER */
 #include "settings/settings.h"        /* global_settings */
 #include "database/tagcache.h"   /* UNTAGGED */
+#include "system/collate.h"
 #include "metadata.h"        /* struct mp3entry */
 #include "audio.h"           /* audio_status, audio_current_track */
 #include "draw/screen_access.h"   /* screens[], SCREEN_MAIN */
@@ -31,11 +32,11 @@
 #include "database/db_names.h"
 
 /* "Resume to this slide on next open", set by artist_enter() and consumed by
- * artist_set_initial(). The album model's pf_resume_* pair is deliberately not
- * reused: the two indices address different arrays (albums here, artists
- * there), nothing in the shared pair records which model wrote it, and either
- * model's set_initial() consumes whatever is pending -- so an album index left
- * behind by Album Covers used to open this screen on an unrelated artist. */
+ * artist_set_initial(). Trap: the album model's pf_resume_* pair cannot be
+ * shared. The indices address different arrays, nothing records which model
+ * wrote one, and either model's set_initial() consumes whatever is pending, so
+ * an album index left by Album Covers would open this screen on an unrelated
+ * artist. */
 static int  artist_resume_index;
 static bool artist_resume_valid = false;
 
@@ -93,8 +94,8 @@ static int compare_artists_by_name(const void *a_v, const void *b_v)
 {
     char an[TAGCACHE_BUFSZ], bn[TAGCACHE_BUFSZ];
 
-    return strcasecmp(carousel_sort_name(entry_name(a_v, an, sizeof(an))),
-                      carousel_sort_name(entry_name(b_v, bn, sizeof(bn))));
+    return collate_cmp(carousel_sort_name(entry_name(a_v, an, sizeof(an))),
+                       carousel_sort_name(entry_name(b_v, bn, sizeof(bn))));
 }
 
 /* Most played first, ties by name, so a library where nothing has been
@@ -178,17 +179,18 @@ static int artist_enter(int index)
 
 /* The first letter of the name an artist sorts by, which is what the letter
  * jumps compare. */
-static char artist_initial(int index)
+static int artist_initial(int index)
 {
     char name[TAGCACHE_BUFSZ];
 
-    return carousel_sort_name(artist_name(index, name, sizeof(name)))[0];
+    return collate_initial(carousel_sort_name(artist_name(index, name,
+                                                          sizeof(name))));
 }
 
 /* Jump to the next/previous artist whose name starts with a different letter. */
 static int artist_jump_next(void)
 {
-    char current = artist_initial(center_index);
+    int current = artist_initial(center_index);
     for (int i = center_index + 1; i < carousel_idx.artist_ct; i++)
         if (artist_initial(i) != current)
             return i;
@@ -201,7 +203,7 @@ static int artist_jump_next(void)
 static int artist_jump_prev(void)
 {
     int i = center_index - 1;
-    char current;
+    int current;
 
     if (i <= 0)
         return 0;
@@ -260,6 +262,7 @@ static int artist_on_menu(void)
 {
     int old_show_name = global_settings.album_covers_show_album_name;
     bool old_statusbar = global_settings.album_covers_statusbar;
+    int old_reflection = global_settings.album_covers_reflection;
     int old_sort = carousel_artist_order();
     bool old_articles = carousel_skips_articles();
     int old_filter[CAROUSEL_FILTER_SLOTS];
@@ -275,12 +278,13 @@ static int artist_on_menu(void)
     if (carousel_settings_menu() == MENU_ATTACHED_USB)
         return GO_TO_ROOT;
 
-    /* The caption layout decides the text margin and the status bar decides
-     * the viewport, both computed during init(), and init() sorts the index
-     * -- so a change to any of them needs a full rebuild, not just a redraw.
-     * The artist on screen stays on screen. */
+    /* The caption layout and the reflection decide the text margin and the
+     * status bar decides the viewport, all computed during init(), and init()
+     * sorts the index -- so a change to any of them needs a full rebuild, not
+     * just a redraw. The artist on screen stays on screen. */
     if (global_settings.album_covers_show_album_name != old_show_name
         || global_settings.album_covers_statusbar != old_statusbar
+        || global_settings.album_covers_reflection != old_reflection
         || carousel_artist_order() != old_sort
         || carousel_skips_articles() != old_articles)
     {

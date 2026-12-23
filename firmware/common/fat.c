@@ -35,6 +35,7 @@
 #include "debug.h"
 #include "panic.h"
 #include "disk.h"
+#include "fat_report.h"
 /*#define LOGF_ENABLE*/
 #include "logf.h"
 
@@ -267,6 +268,9 @@ static struct bpb
     uint8_t volume;   /* on which volume is this located (shortcut) */
 #endif
     uint8_t mounted;  /* true if volume is mounted, false otherwise */
+    /* a search read the whole FAT and found no free cluster: none is looked
+       for again until one is freed or the volume is mounted again */
+    uint8_t full;
 #ifdef HAVE_FAT16SUPPORT
     /* some functions are different for different FAT types */
     long BPB_FN_DECL(get_next_cluster, long);
@@ -289,12 +293,23 @@ static struct bpb
 #else
 #define BOUNCE_SECTOR_SIZE SECTOR_SIZE
 #endif
-#ifndef FAT_BOUNCE_SECTORS
-#define FAT_BOUNCE_SECTORS 10
+
+/* Default 4K bounce buffer for 512b sectors */
+#ifndef STORAGE_BOUNCE_SECTORS
+# define STORAGE_BOUNCE_SECTORS 8
 #endif
-static uint8_t fat_bounce_buffers[NUM_VOLUMES][BOUNCE_SECTOR_SIZE*FAT_BOUNCE_SECTORS] STORAGE_ALIGN_ATTR;
-#define FAT_BOUNCE_BUFFER(bpb) \
-    (fat_bounce_buffers[IF_MV_VOL((bpb)->volume)])
+
+#ifndef STORAGE_BOUNCE_READALIGN_SIZE
+# define STORAGE_BOUNCE_READALIGN_SIZE CACHEALIGN_SIZE
+#endif
+
+#ifndef STORAGE_BOUNCE_WRITEALIGN_SIZE
+# define STORAGE_BOUNCE_WRITEALIGN_SIZE CACHEALIGN_SIZE
+#endif
+
+/* Single buffer for all drives */
+static uint8_t fat_bounce_buffer[BOUNCE_SECTOR_SIZE*STORAGE_BOUNCE_SECTORS] STORAGE_ALIGN_ATTR;
+static struct mutex fat_bounce_mutex;
 #endif
 
 #define IS_FAT_SECTOR(bpb, sector) \
@@ -325,6 +340,7 @@ enum add_dir_entry_flags
     DIRENT_TEMPL_WRT   = 0x04, /* use template wrttime */
     DIRENT_TEMPL_ACC   = 0x08, /* use template lstacc time */
     DIRENT_TEMPL_TIMES = 0x0e, /* keep all time fields */
+    DIRENT_RENAME      = 0x10, /* frees file's old entries first */
 };
 
 struct fatlong_parse_state
@@ -352,6 +368,39 @@ static void cache_discard(IF_MV_NONVOID(struct bpb *fat_bpb))
     dc_unlock_cache();
 }
 
+/*
+ * Optional read-ahead through the disk cache pool (HAVE_DC_READAHEAD, defined
+ * by a target's config header). Costs DC_RA_STAGE sectors of static RAM for
+ * the staging buffer (6 KiB with 512 byte sectors); the pool itself is
+ * unchanged.
+ */
+#ifdef HAVE_DC_READAHEAD
+/* sectors fetched beyond a request that continues a sequential stream;
+   0 disables read-ahead for file data and directories */
+#ifndef DC_RA_SECTORS
+#define DC_RA_SECTORS 8
+#endif
+/* FAT sectors fetched beyond a FAT miss that is just ahead of the previous one
+   (walking a cluster chain); 0 disables */
+#ifndef DC_FAT_RA
+#define DC_FAT_RA 8
+#endif
+/* prefetched sectors enter the pool at the LRU end, so unused speculation is
+   evicted first instead of pushing out FAT and directory sectors */
+#ifndef DC_RA_LRU
+#define DC_RA_LRU 1
+#endif
+/* requests of more sectors than this bypass the pool */
+#define DC_RA_MAXREQ  4
+#define DC_RA_STREAMS 4
+#define DC_RA_STAGE_A (DC_RA_MAXREQ + DC_RA_SECTORS)
+#define DC_RA_STAGE_B (1 + DC_FAT_RA)
+#define DC_RA_STAGE   (DC_RA_STAGE_A > DC_RA_STAGE_B ? DC_RA_STAGE_A \
+                                                     : DC_RA_STAGE_B)
+
+static uint8_t ra_stage[DC_RA_STAGE * DC_CACHE_BUFSIZE] CACHEALIGN_ATTR;
+#endif /* HAVE_DC_READAHEAD */
+
 /* caches a FAT or data area sector */
 static void * cache_sector(struct bpb *fat_bpb, sector_t secnum)
 {
@@ -360,12 +409,68 @@ static void * cache_sector(struct bpb *fat_bpb, sector_t secnum)
 
     if (!flags)
     {
+#ifdef HAVE_DC_READAHEAD
+        if (DC_FAT_RA > 0 && IS_FAT_SECTOR(fat_bpb, secnum)
+            && LOG_SECTOR_SIZE(fat_bpb) == DC_CACHE_BUFSIZE)
+        {
+            /* Walking a cluster chain reads the FAT sequentially, one sector
+             * at a time: when this miss is just ahead of the previous one,
+             * fetch the next few FAT sectors in the same read. */
+            static sector_t last_fat_miss = (sector_t)-1;
+            dc_lock_cache();
+            bool seq = last_fat_miss != (sector_t)-1 && secnum > last_fat_miss
+                       && secnum - last_fat_miss <= DC_FAT_RA + 1;
+            last_fat_miss = secnum;
+            long n = 1;
+            void *ents[1 + DC_FAT_RA];
+            ents[0] = buf;
+            if (seq)
+            {
+                unsigned int f2;
+                while (n < 1 + DC_FAT_RA && secnum + n < fat_bpb->fatrgnend)
+                {
+                    ents[n] = dc_cache_probe(IF_MV(fat_bpb->volume,)
+                                             secnum + n, &f2);
+                    if (f2)
+                        break;
+                    n++;
+                }
+            }
+            int rc2 = storage_read_sectors(IF_MD(fat_bpb->drive,)
+                                           secnum + fat_bpb->startsector, n,
+                                           n > 1 ? (void *)ra_stage : buf);
+            if (rc2 >= 0 && n > 1)
+            {
+                for (long k = 0; k < n; k++)
+                    memcpy(ents[k], ra_stage + k * DC_CACHE_BUFSIZE,
+                           DC_CACHE_BUFSIZE);
+                for (long k = 1; k < n; k++)
+                    dc_demote_buf(ents[k]);
+            }
+            else if (rc2 < 0)
+            {
+                for (long k = 1; k < n; k++)
+                    dc_discard_buf(ents[k]);
+            }
+            dc_unlock_cache();
+            if (UNLIKELY(rc2 < 0))
+            {
+                DEBUGF("%s() - Could not read sector %llu"
+                       " (error %d)\n", __func__, (uint64_t)secnum, rc2);
+                fat_report(FAT_REPORT_READ, secnum, rc2);
+                dc_discard_buf(buf);
+                return NULL;
+            }
+            return buf;
+        }
+#endif
         int rc = storage_read_sectors(IF_MD(fat_bpb->drive,)
                                       secnum + fat_bpb->startsector, 1, buf);
         if (UNLIKELY(rc < 0))
         {
             DEBUGF("%s() - Could not read sector %llu"
                    " (error %d)\n", __func__, (uint64_t)secnum, rc);
+            fat_report(FAT_REPORT_READ, secnum, rc);
             dc_discard_buf(buf);
             return NULL;
         }
@@ -398,6 +503,12 @@ void dc_writeback_callback(IF_MV(int volume,) sector_t sector, void *buf)
         int rc = storage_write_sectors(IF_MD(fat_bpb->drive,) sector, 1, buf);
         if (rc < 0)
         {
+#ifdef HAVE_HOTSWAP
+            /* The card was pulled with a file open for writing, and its
+             * unmount is closing it: there is nothing left to write to */
+            if (!storage_present(IF_MD_DRV(fat_bpb->drive)))
+                return;
+#endif
             panicf("%s() - Could not write sector %llu"
                    " (error %d)\n", __func__, (uint64_t)sector, rc);
         }
@@ -408,6 +519,17 @@ void dc_writeback_callback(IF_MV(int volume,) sector_t sector, void *buf)
         /* Update next FAT */
         sector += fat_bpb->fatsize;
     }
+}
+
+/* The FAT goes to the disk ahead of the folders, so that a cut between them
+   leaves a new cluster taken that no entry points to, not an entry on a
+   cluster the FAT still has free for the next file. An entry lets go of its
+   first cluster in a commit before the one that frees it (remove(),
+   fat_closewrite()). Ordered write-back from ProkBox5g (prokopto-dev),
+   GPLv2+. */
+bool dc_writeback_first(IF_MV(int volume,) sector_t sector)
+{
+    return IS_FAT_SECTOR(&fat_bpbs[IF_MV_VOL(volume)], sector);
 }
 
 static void raw_dirent_set_fstclus(union raw_dirent *ent, long fstclus)
@@ -828,6 +950,13 @@ static bool fatlong_parse_finish(struct fatlong_parse_state *lnparse,
     return true;
 }
 
+/* A data cluster of the volume: 2 to dataclusters + 1. 0 and 1, which
+   cluster2sec() lets through, are not, nor is a FAT16 root's negative one. */
+static inline bool cluster_in_volume(const struct bpb *fat_bpb, long cluster)
+{
+    return (unsigned long)cluster - 2 < fat_bpb->dataclusters;
+}
+
 static unsigned long cluster2sec(struct bpb *fat_bpb, long cluster)
 {
     long zerocluster = 2;
@@ -925,7 +1054,7 @@ static long find_free_cluster16(struct bpb *fat_bpb, long startcluster)
         unsigned long nr = (i + sector) % fat_bpb->fatsize;
         uint16_t *sec = cache_sector(fat_bpb, nr + fat_bpb->fatrgnstart);
         if (!sec)
-            break;
+            return -1; /* an error, not a full volume */
 
         for (unsigned long j = 0; j < CLUSTERS_PER_FAT16_SECTOR; j++)
         {
@@ -991,7 +1120,10 @@ static int update_fat_entry16(struct bpb *fat_bpb, unsigned long entry,
     {
         /* being freed */
         if (curval != 0x0000)
+        {
             fat_bpb->fsinfo.freecount++;
+            fat_bpb->full = false;
+        }
     }
 
     DEBUGF("%lu free clusters\n", fat_bpb->fsinfo.freecount);
@@ -1050,10 +1182,22 @@ static void update_fsinfo32(struct bpb *fat_bpb)
         BYTES2INT32(fsinfo, FSINFO_SIGNATURE_T) != FSINFO_SIGNATURE_T_VAL)
         return;
 
+    /* dirtied only for a change, or every commit writes it again */
+    if (BYTES2INT32(fsinfo, FSINFO_FREECOUNT) == fat_bpb->fsinfo.freecount &&
+        BYTES2INT32(fsinfo, FSINFO_NEXTFREE) == fat_bpb->fsinfo.nextfree)
+        return;
+
     /* Update FSINFO */
     INT322BYTES(fsinfo, FSINFO_FREECOUNT, fat_bpb->fsinfo.freecount);
     INT322BYTES(fsinfo, FSINFO_NEXTFREE, fat_bpb->fsinfo.nextfree);
     dc_dirty_buf(fsinfo);
+}
+
+/* The cluster a FAT32 entry links to, or 0 at the end of the chain */
+static inline long fat32_link(uint32_t entry)
+{
+    long next = letoh32(entry) & 0x0fffffff;
+    return next >= FAT_EOF_MARK ? 0 : next;
 }
 
 static long get_next_cluster32(struct bpb *fat_bpb, long startcluster)
@@ -1072,11 +1216,7 @@ static long get_next_cluster32(struct bpb *fat_bpb, long startcluster)
         return -1;
     }
 
-    long next = letoh32(sec[offset]) & 0x0fffffff;
-
-    /* is this last cluster in chain? */
-    if (next >= FAT_EOF_MARK)
-        next = 0;
+    long next = fat32_link(sec[offset]);
 
     dc_unlock_cache();
     return next;
@@ -1085,6 +1225,10 @@ static long get_next_cluster32(struct bpb *fat_bpb, long startcluster)
 static long find_free_cluster32(struct bpb *fat_bpb, long startcluster)
 {
     unsigned long entry = startcluster;
+    /* no hint (0xffffffff), or one that is not a cluster of the volume:
+       from the first, as FAT32's specification says */
+    if (entry < 2 || entry > fat_bpb->dataclusters + 1)
+        entry = 2;
     unsigned long sector = entry / CLUSTERS_PER_FAT_SECTOR;
     unsigned long offset = entry % CLUSTERS_PER_FAT_SECTOR;
 
@@ -1093,7 +1237,7 @@ static long find_free_cluster32(struct bpb *fat_bpb, long startcluster)
         unsigned long nr = (i + sector) % fat_bpb->fatsize;
         uint32_t *sec = cache_sector(fat_bpb, nr + fat_bpb->fatrgnstart);
         if (!sec)
-            break;
+            return -1; /* an error, not a full volume */
 
         for (unsigned long j = 0; j < CLUSTERS_PER_FAT_SECTOR; j++)
         {
@@ -1115,6 +1259,12 @@ static long find_free_cluster32(struct bpb *fat_bpb, long startcluster)
         }
 
         offset = 0;
+#ifndef BOOTLOADER
+        /* a long search, with no disk wait while the cache holds the FAT,
+           would otherwise keep every other thread from running */
+        if ((i & 31) == 31)
+            yield();
+#endif
     }
 
     DEBUGF("%s(%lx) == 0\n", __func__, startcluster);
@@ -1157,7 +1307,10 @@ static int update_fat_entry32(struct bpb *fat_bpb, unsigned long entry,
     {
         /* being freed */
         if (curval & 0x0fffffff)
+        {
             fat_bpb->fsinfo.freecount++;
+            fat_bpb->full = false;
+        }
     }
 
     DEBUGF("%lu free clusters\n", fat_bpb->fsinfo.freecount);
@@ -1438,6 +1591,59 @@ static union raw_dirent * cache_direntry(struct bpb *fat_bpb,
     return ent;
 }
 
+/* finds a free cluster after oldcluster (0: from nextfree) without taking
+   it */
+static long find_write_cluster(struct bpb *fat_bpb, long oldcluster)
+{
+#ifdef HAVE_FAT16SUPPORT
+    if (UNLIKELY(oldcluster < 0))
+        return 0; /* negative, pseudo-cluster of the root dir */
+                  /* impossible to append something to the root */
+#endif /* HAVE_FAT16SUPPORT */
+
+    /* else each write to a full volume reads the whole FAT again */
+    if (fat_bpb->full)
+        return 0;
+
+    long findstart = oldcluster > 0 ?
+        oldcluster + 1 : (long)fat_bpb->fsinfo.nextfree;
+
+    long cluster = find_free_cluster(fat_bpb, findstart);
+
+    if (cluster <= 0)
+    {
+        if (!cluster) /* the whole FAT read, not an error of reading it */
+        {
+        #ifdef TEST_FAT
+            if (fat_bpb->fsinfo.freecount > 0)
+                panicf("There is free space, but find_free_cluster() "
+                       "didn't find it!\n");
+        #endif
+            fat_bpb->full = true;
+            fat_bpb->fsinfo.freecount = 0;
+        }
+        DEBUGF("Disk full!\n");
+        cluster = 0;
+    }
+
+    return cluster;
+}
+
+/* the new end first: a dirty FAT sector evicted between the two then leaves
+   a cluster taken, never a link to a free one. Below zero when either FAT
+   write fails: the cluster is then not to be used. */
+static int link_write_cluster(struct bpb *fat_bpb, long oldcluster,
+                              long cluster)
+{
+    if (update_fat_entry(fat_bpb, cluster, FAT_EOF_MARK) < 0)
+        return -1;
+
+    if (oldcluster && update_fat_entry(fat_bpb, oldcluster, cluster) < 0)
+        return -2;
+
+    return 0;
+}
+
 static long next_write_cluster(struct bpb *fat_bpb, long oldcluster)
 {
     DEBUGF("%s(old:%lx)\n", __func__, oldcluster);
@@ -1451,36 +1657,11 @@ static long next_write_cluster(struct bpb *fat_bpb, long oldcluster)
     if (!cluster)
     {
         /* passed end of existing entries and now need to append */
-    #ifdef HAVE_FAT16SUPPORT
-        if (UNLIKELY(oldcluster < 0))
-            return 0; /* negative, pseudo-cluster of the root dir */
-                      /* impossible to append something to the root */
-    #endif /* HAVE_FAT16SUPPORT */
-
         dc_lock_cache();
 
-        long findstart = oldcluster > 0 ?
-            oldcluster + 1 : (long)fat_bpb->fsinfo.nextfree;
-
-        cluster = find_free_cluster(fat_bpb, findstart);
-
-        if (cluster)
-        {
-            /* create the cluster chain */
-            if (oldcluster)
-                update_fat_entry(fat_bpb, oldcluster, cluster);
-
-            update_fat_entry(fat_bpb, cluster, FAT_EOF_MARK);
-        }
-        else
-        {
-        #ifdef TEST_FAT
-            if (fat_bpb->fsinfo.freecount > 0)
-                panicf("There is free space, but find_free_cluster() "
-                       "didn't find it!\n");
-        #endif
-            DEBUGF("Disk full!\n");
-        }
+        cluster = find_write_cluster(fat_bpb, oldcluster);
+        if (cluster && link_write_cluster(fat_bpb, oldcluster, cluster) < 0)
+            cluster = 0;
 
         dc_unlock_cache();
     }
@@ -1497,7 +1678,15 @@ static int fat_extend_dir(struct bpb *fat_bpb, struct fat_filestr *dirstr)
     int rc;
 
     long cluster    = dirstr->lastcluster;
-    long newcluster = next_write_cluster(fat_bpb, cluster);
+    long newcluster = cluster ? get_next_cluster(fat_bpb, cluster) : 0;
+    const bool add  = !newcluster;
+
+    if (add)
+    {
+        dc_lock_cache();
+        newcluster = find_write_cluster(fat_bpb, cluster);
+        dc_unlock_cache();
+    }
 
     if (!newcluster)
     {
@@ -1522,13 +1711,22 @@ static int fat_extend_dir(struct bpb *fat_bpb, struct fat_filestr *dirstr)
         {
             dc_unlock_cache();
             DEBUGF("Cannot clear cluster %ld\n", newcluster);
-            update_fat_entry(fat_bpb, newcluster, 0);
             FAT_ERROR(-2);
         }
 
         memset(sec, 0, LOG_SECTOR_SIZE(fat_bpb));
-        dc_dirty_buf(sec);
+        dc_writeback_callback(IF_MV(fat_bpb->volume,) sector, sec);
         dc_unlock_cache();
+    }
+
+    /* linked in only once cleared on the disk: an eviction while clearing
+       writes the FAT, and a cut then would leave old data read as entries.
+       Callers hold the writer lock, so no write takes the cluster first. */
+    if (add)
+    {
+        rc = link_write_cluster(fat_bpb, cluster, newcluster);
+        if (rc < 0)
+            FAT_ERROR(rc * 10 - 3);
     }
 
     if (!dirstr->fatfilep->firstcluster)
@@ -1580,8 +1778,14 @@ static void fat_time(uint16_t *date, uint16_t *time, int16_t *tenth)
         *tenth = (tm->tm_sec & 1) * 100;
 }
 
-#else /* !CONFIG_RTC */
-
+#elif defined(BOOTLOADER) /* !CONFIG_RTC && BOOTLOADER */
+static void fat_time(uint16_t *date, uint16_t *time, int16_t *tenth)
+{ /* DUMMY */
+    (void)date;
+    (void)time;
+    (void)tenth;
+} /* DUMMY */
+#else  /* !CONFIG_RTC */
 static void fat_time(uint16_t *date, uint16_t *time, int16_t *tenth)
 {
     /* non-RTC version returns an increment from the supplied time, or a
@@ -1666,7 +1870,7 @@ static int write_longname(struct bpb *fat_bpb, struct fat_filestr *parentstr,
                           struct fat_file *file, const unsigned char *name,
                           unsigned long ucslen, const unsigned char *shortname,
                           union raw_dirent *srcent, uint8_t attr,
-                          unsigned int flags)
+                          unsigned int flags, bool inorder)
 {
     DEBUGF("%s(file:0x%lx, first:%d, num:%d, name:%s)\n", __func__,
            file->firstcluster, file->e.entry - file->e.entries + 1,
@@ -1718,22 +1922,23 @@ static int write_longname(struct bpb *fat_bpb, struct fat_filestr *parentstr,
     const unsigned int longentries = file->e.entries - 1;
     const unsigned int firstentry  = file->e.entry - longentries;
 
+    /* The entries are free (ready_run()). Unless a rename keeps both short
+       entries in one sector (add_dir_entry(); inorder false), the run's
+       sectors reach the disk in the folder's order, a commit before each
+       next one: a cut leaves long entries without their short one, never the
+       end mark (0x00) ahead of the run's later entries. Where such a
+       rename's run crosses a sector, it ends before the old short entry, so
+       before the end mark; its sectors go in the caller's one commit. */
+
     /* longame entries */
     for (unsigned int i = 0; i < longentries; i++)
     {
+        if (inorder && i && (firstentry + i) % DIR_ENTRIES_PER_SECTOR == 0)
+            cache_commit(fat_bpb);
+
         ent = cache_direntry(fat_bpb, parentstr, firstentry + i);
         if (!ent)
             FAT_ERROR(-2);
-
-        /* verify this entry is free */
-        if (ent->name[0] && ent->name[0] != 0xe5)
-        {
-            panicf("Dir entry %d in sector %x is not free! "
-                   "%02x %02x %02x %02x",
-                   i + firstentry, (unsigned)parentstr->lastsector,
-                   (unsigned)ent->data[0], (unsigned)ent->data[1],
-                   (unsigned)ent->data[2], (unsigned)ent->data[3]);
-        }
 
         memset(ent->data, 0, DIR_ENTRY_SIZE);
 
@@ -1757,6 +1962,9 @@ static int write_longname(struct bpb *fat_bpb, struct fat_filestr *parentstr,
 
     /* shortname entry */
     DEBUGF("Shortname '%s'\n", shortname);
+
+    if (inorder && longentries && file->e.entry % DIR_ENTRIES_PER_SECTOR == 0)
+        cache_commit(fat_bpb);
 
     ent = cache_direntry(fat_bpb, parentstr, file->e.entry);
     if (!ent)
@@ -1801,6 +2009,66 @@ static int write_longname(struct bpb *fat_bpb, struct fat_filestr *parentstr,
 
     rc = 0;
 fat_error:
+    dc_unlock_cache();
+    return rc;
+}
+
+static int free_direntries(struct bpb *fat_bpb, struct fat_file *file,
+                           bool shortfirst);
+
+/* Readies the count entries from first for a new run, before any entry is
+   written: each must be free. By the FAT spec the entries from the folder's
+   end mark (0x00) on, at end (-1: none found), are free and no reader shows
+   them, but a cut may have left live ones there, from any writer that puts
+   a run's sectors out of order (write_longname() keeps them in order). Those
+   the run takes, and the entry after it, which becomes the end mark, are
+   cleared and committed first, so that once the run replaces the end mark,
+   even cut between its sectors, no hidden entry shows after it. */
+static int ready_run(struct bpb *fat_bpb, struct fat_filestr *dirstr,
+                     int first, int count, int end)
+{
+    int rc = 0;
+    bool cleared = false;
+
+    dc_lock_cache();
+
+    for (int entry = first; entry <= first + count; entry++)
+    {
+        const bool past = end >= 0 && entry >= end;
+        if (entry == first + count && !past)
+            break;
+
+        union raw_dirent *ent = cache_direntry(fat_bpb, dirstr, entry);
+        if (!ent)
+        {
+            if (entry == first + count &&
+                (dirstr->eof || entry >= MAX_DIRENTRIES))
+                break; /* the folder ends with the run */
+
+            FAT_ERROR(-1);
+        }
+
+        if (!past)
+        {
+            if (ent->name[0] && ent->name[0] != 0xe5)
+            {
+                DEBUGF("Dir entry %d is not free\n", entry);
+                FAT_ERROR(-2);
+            }
+        }
+        else if (ent->name[0])
+        {
+            DEBUGF("Clearing dir entry %d past the end\n", entry);
+            memset(ent->data, 0, DIR_ENTRY_SIZE);
+            dc_dirty_buf(ent);
+            cleared = true;
+        }
+    }
+
+fat_error:
+    if (cleared)
+        cache_commit(fat_bpb);
+
     dc_unlock_cache();
     return rc;
 }
@@ -1850,7 +2118,7 @@ static int add_dir_entry(struct bpb *fat_bpb, struct fat_filestr *parentstr,
                             / FATLONG_NAME_CHARS + 1;
     }
 
-    int entry = 0, entries_found = 0, firstentry = -1;
+    int entry = 0, entries_found = 0, firstentry = -1, endentry = -1;
     const int entperclus = DIR_ENTRIES_PER_SECTOR*fat_bpb->bpb_secperclus;
 
     /* step 1: search for a sufficiently-long run of free entries and check
@@ -1878,6 +2146,7 @@ static int add_dir_entry(struct bpb *fat_bpb, struct fat_filestr *parentstr,
         {
         case 0:    /* all remaining entries in cluster are free */
             DEBUGF("Found end of dir %d\n", entry);
+            endentry = entry;
             int found = entperclus - (entry % entperclus);
             entries_found += found;
             entry += found; /* move entry passed end of cluster */
@@ -1950,6 +2219,32 @@ static int add_dir_entry(struct bpb *fat_bpb, struct fat_filestr *parentstr,
         firstentry = entry - entries_found;
     }
 
+    rc = ready_run(fat_bpb, parentstr, firstentry, entries_needed, endentry);
+    if (rc < 0)
+        FAT_ERROR(rc * 10 - 8);
+
+    bool apart = true;
+
+    if (flags & DIRENT_RENAME)
+    {
+        /* the old entries go in a commit before the new ones, unless both
+           short entries are in one sector, written at once: no cut leaves
+           two entries on one chain, which a remove() of either would free
+           under the other */
+        apart =
+            file->dircluster != parentstr->fatfilep->firstcluster ||
+            file->e.entry / DIR_ENTRIES_PER_SECTOR !=
+            (unsigned int)(firstentry + entries_needed - 1) /
+            DIR_ENTRIES_PER_SECTOR;
+
+        rc = free_direntries(fat_bpb, file, false);
+        if (rc <= 0)
+            FAT_ERROR(rc * 10 - 7);
+
+        if (apart)
+            cache_commit(fat_bpb);
+    }
+
     /* remember the parent directory entry information */
 #ifdef HAVE_MULTIVOLUME
     file->volume     = parentstr->fatfilep->volume;
@@ -1961,7 +2256,7 @@ static int add_dir_entry(struct bpb *fat_bpb, struct fat_filestr *parentstr,
     /* step 3: add entry */
     DEBUGF("Adding longname to entry %d\n", firstentry);
     rc = write_longname(fat_bpb, parentstr, file, name, ucslen,
-                        shortname, srcent, attr, flags);
+                        shortname, srcent, attr, flags, apart);
     if (rc < 0)
         FAT_ERROR(rc * 10 - 6);
 
@@ -1986,8 +2281,8 @@ static int update_short_entry(struct bpb *fat_bpb, struct fat_file *file,
     uint16_t date = 0;
 #else
     /* get old time to increment from */
-    uint16_t time = letoh16(fatent->wrttime);
-    uint16_t date = letoh16(fatent->wrtdate);
+    uint16_t time = fatent ? letoh16(fatent->wrttime) : 0;
+    uint16_t date = fatent ? letoh16(fatent->wrtdate) : 0;
 #endif
     fat_time(&date, &time, NULL);
     date = htole16(date);
@@ -2032,7 +2327,15 @@ fat_error:
     return rc;
 }
 
-static int free_direntries(struct bpb *fat_bpb, struct fat_file *file)
+/* A remove (shortfirst) frees the short entry first, with a commit before
+   each earlier sector of the run: a cut leaves long entries without their
+   short one, which no reader shows, never the file under its 8.3 name alone.
+   Once the short entry is freed, a sector of long entries that can't be read
+   still counts as success: the file is gone either way. A rename frees them
+   in the folder's order, in one commit: there a cut that leaves the 8.3 name
+   keeps a file the other order would lose. */
+static int free_direntries(struct bpb *fat_bpb, struct fat_file *file,
+                           bool shortfirst)
 {
     /* open the parent directory */
     struct fat_file parent;
@@ -2041,13 +2344,16 @@ static int free_direntries(struct bpb *fat_bpb, struct fat_file *file)
     struct fat_filestr parentstr;
     fat_filestr_init(&parentstr, &parent);
 
-    for (unsigned int entries = file->e.entries,
-                      entry = file->e.entry - entries + 1;
-         entries; entries--, entry++)
+    for (unsigned int i = 0; i < file->e.entries; i++)
     {
-        DEBUGF("Clearing dir entry %d (%d/%d)\n",
-               entry, entries - file->e.entries + 1, file->e.entries);
+        unsigned int entry = shortfirst ? file->e.entry - i :
+                             file->e.entry - file->e.entries + 1 + i;
 
+        DEBUGF("Clearing dir entry %d (%d/%d)\n",
+               entry, i + 1, file->e.entries);
+
+        if (shortfirst && i && (entry + 1) % DIR_ENTRIES_PER_SECTOR == 0)
+            cache_commit(fat_bpb);
 
         dc_lock_cache();
 
@@ -2055,9 +2361,13 @@ static int free_direntries(struct bpb *fat_bpb, struct fat_file *file)
         if (!ent)
         {
             dc_unlock_cache();
+            fat_report(FAT_REPORT_DIRENTRIES, file->dircluster, entry);
 
-            if (entries == file->e.entries)
+            if (!i)
                 return -1; /* nothing at all freed */
+
+            if (shortfirst)
+                break; /* the short entry is free: the file is gone */
 
             /* longname already destroyed; revert to shortname */
             file->e.entries = 1;
@@ -2078,19 +2388,52 @@ static int free_direntries(struct bpb *fat_bpb, struct fat_file *file)
     return 1;
 }
 
+/* undoes free_direntries(), which overwrote only each entry's first byte:
+   the long entries' ordinals, the short entry's shortfirst */
+static void NO_INLINE restore_direntries(struct bpb *fat_bpb,
+                                         const struct fat_file *file,
+                                         uint8_t shortfirst)
+{
+    struct fat_file parent;
+    fat_open_internal(IF_MV(file->volume,) file->dircluster, &parent);
+
+    struct fat_filestr parentstr;
+    fat_filestr_init(&parentstr, &parent);
+
+    for (unsigned int ord = file->e.entries; ord-- > 0;)
+    {
+        dc_lock_cache();
+
+        union raw_dirent *ent =
+            cache_direntry(fat_bpb, &parentstr, file->e.entry - ord);
+        if (ent)
+        {
+            ent->data[0] = !ord ? shortfirst :
+                ord | (ord == file->e.entries - 1u ? FATLONG_ORD_F_LAST : 0);
+            dc_dirty_buf(ent);
+        }
+
+        dc_unlock_cache();
+    }
+}
+
+/* 1 if the chain ended or reached a link outside the volume, 0 if reading or
+   writing the FAT failed after some clusters were freed, -1 if before. A
+   damaged link ends the walk: the clusters past it stay taken until a disk
+   check, rather than another file's being freed or a reserved entry
+   panicking. */
 static int free_cluster_chain(struct bpb *fat_bpb, long startcluster)
 {
-    for (long last = startcluster, next; last; last = next)
+    bool first = true;
+
+    for (long last = startcluster, next; last; last = next, first = false)
     {
+        if (!cluster_in_volume(fat_bpb, last))
+            break;
+
         next = get_next_cluster(fat_bpb, last);
-        int rc = update_fat_entry(fat_bpb, last, 0);
-        if (LIKELY(rc >= 0 && !startcluster))
-            continue;
-
-        if (rc < 0)
-            return startcluster ? -1 : 0;
-
-        startcluster = 0;
+        if (next < 0 || update_fat_entry(fat_bpb, last, 0) < 0)
+            return first ? -1 : 0;
     }
 
     return 1;
@@ -2162,6 +2505,9 @@ int fat_create_file(struct fat_file *parent, const char *name,
                            attr, DIRENT_TEMPL_TIMES);
         if (rc < 0)
             FAT_ERROR(rc * 10 - 4);
+
+        /* '.' and '..' on the disk before the parent's entry to the folder */
+        cache_commit(fat_bpb);
 
         addflags |= DIRENT_TEMPL_TIMES;
     }
@@ -2263,7 +2609,7 @@ int fat_remove(struct fat_file *file, enum fat_remove_op what)
     {
         /* free everything in the parent directory */
         DEBUGF("Removing dir entries: %lX\n", file->dircluster);
-        rc = free_direntries(fat_bpb, file);
+        rc = free_direntries(fat_bpb, file, true);
         if (rc <= 0)
             FAT_ERROR(rc * 10 - 3);
     }
@@ -2289,6 +2635,43 @@ fat_error:
     return rc;
 }
 
+/* points the '..' entry of directory dirfile at parentcluster, or, with -1,
+   only checks that there is one */
+static int set_dotdot(struct bpb *fat_bpb, const struct fat_file *dirfile,
+                      long parentcluster)
+{
+    int rc = 0;
+
+    struct fat_file dir;
+    fat_open_internal(IF_MV(dirfile->volume,) dirfile->firstcluster, &dir);
+
+    struct fat_filestr dirstr;
+    fat_filestr_init(&dirstr, &dir);
+
+    dc_lock_cache();
+
+    union raw_dirent *ent = cache_direntry(fat_bpb, &dirstr, 1);
+    if (!ent)
+        FAT_ERROR(-1);
+
+    if (strncmp("..         ", ent->name, 11))
+    {
+        /* .. entry must be second entry according to FAT spec (p.29) */
+        DEBUGF("Second dir entry is not double-dot!\n");
+        FAT_ERROR(-2);
+    }
+
+    if (parentcluster >= 0)
+    {
+        raw_dirent_set_fstclus(ent, parentcluster);
+        dc_dirty_buf(ent);
+    }
+
+fat_error:
+    dc_unlock_cache();
+    return rc;
+}
+
 int fat_rename(struct fat_file *parent, struct fat_file *file,
                const unsigned char *newname)
 {
@@ -2299,6 +2682,7 @@ int fat_rename(struct fat_file *parent, struct fat_file *file,
     int rc;
     /* save old file; don't change it unless everything succeeds */
     struct fat_file newfile = *file;
+    union raw_dirent rawent;
 
 #ifdef HAVE_MULTIVOLUME
     /* rename only works on the same volume */
@@ -2341,59 +2725,41 @@ int fat_rename(struct fat_file *parent, struct fat_file *file,
         FAT_ERROR(-5);
     }
 
-    union raw_dirent rawent = *ent;
+    rawent = *ent;
 
     dc_unlock_cache();
 
-    /* create new name in new parent directory */
+    /* a moved folder's '..': checked before the old name goes, set after the
+       new one is written */
+    const bool movedir = (rawent.attr & ATTR_DIRECTORY) &&
+                         parent->firstcluster != file->dircluster;
+
+    if (movedir)
+    {
+        rc = set_dotdot(fat_bpb, file, -1);
+        if (rc < 0)
+            FAT_ERROR(rc * 10 - 6);
+    }
+
     fat_filestr_init(&dirstr, parent);
-    rc = add_dir_entry(fat_bpb, &dirstr, &newfile, newname, &rawent,
-                       0, DIRENT_TEMPL_CRT | DIRENT_TEMPL_WRT);
+    rc = add_dir_entry(fat_bpb, &dirstr, &newfile, newname, &rawent, 0,
+                       DIRENT_TEMPL_CRT | DIRENT_TEMPL_WRT | DIRENT_RENAME);
     if (rc == FAT_RC_ENOSPC)
         FAT_ERROR(RC);
     else if (rc < 0)
-        FAT_ERROR(rc * 10 - 6);
+        FAT_ERROR(rc * 10 - 7);
 
-    /* if renaming a directory and it was a move, update the '..' entry to
-       keep it pointing to its parent directory */
-    if ((rawent.attr & ATTR_DIRECTORY) && newfile.dircluster != file->dircluster)
+    if (movedir)
     {
-        /* open the dir that was renamed */
-        fat_open_internal(IF_MV(newfile.volume,) newfile.firstcluster, &dir);
-        fat_filestr_init(&dirstr, &dir);
-
-        /* obtain dot-dot directory entry */
-        dc_lock_cache();
-        ent = cache_direntry(fat_bpb, &dirstr, 1);
-        if (!ent)
-        {
-            dc_unlock_cache();
-            FAT_ERROR(-7);
-        }
-
-        if (strncmp("..         ", ent->name, 11))
-        {
-            /* .. entry must be second entry according to FAT spec (p.29) */
-            DEBUGF("Second dir entry is not double-dot!\n");
-            dc_unlock_cache();
-            FAT_ERROR(-8);
-        }
-
         /* parent cluster is 0 if parent dir is the root - FAT spec (p.29) */
         long parentcluster = 0;
         if (parent->firstcluster != fat_bpb->bpb_rootclus)
             parentcluster = parent->firstcluster;
 
-        raw_dirent_set_fstclus(ent, parentcluster);
-
-        dc_dirty_buf(ent);
-        dc_unlock_cache();
+        rc = set_dotdot(fat_bpb, file, parentcluster);
+        if (rc < 0)
+            FAT_ERROR(rc * 10 - 8);
     }
-
-    /* remove old name */
-    rc = free_direntries(fat_bpb, file);
-    if (rc <= 0)
-        FAT_ERROR(rc * 10 - 9);
 
     /* finally, update old file with new directory entry info */
     *file = newfile;
@@ -2401,7 +2767,17 @@ int fat_rename(struct fat_file *parent, struct fat_file *file,
     rc = 0;
 fat_error:
     if (rc < 0 && !fat_file_is_same(&newfile, file))
-        free_direntries(fat_bpb, &newfile);
+    {
+        /* the new entries off the disk before the old ones are back */
+        free_direntries(fat_bpb, &newfile, false);
+        cache_commit(fat_bpb);
+        restore_direntries(fat_bpb, file, rawent.name[0]);
+    }
+    else if (rc < 0 && newfile.e.entries != file->e.entries)
+    {
+        /* a read failed partway through freeing the old ones */
+        restore_direntries(fat_bpb, file, rawent.name[0]);
+    }
 
     cache_commit(fat_bpb);
     return rc;
@@ -2455,14 +2831,13 @@ int fat_closewrite(struct fat_filestr *filestr, uint32_t size,
         return -1;
 
     int rc;
+    long freed = 0;
 
     if (!size && file->firstcluster)
     {
-        /* empty file */
-        rc = update_fat_entry(fat_bpb, file->firstcluster, 0);
-        if (rc < 0)
-            FAT_ERROR(rc * 10 - 2);
-
+        /* empty file: the entry lets go of the cluster a commit before the
+           FAT frees it */
+        freed = file->firstcluster;
         file->firstcluster = 0;
         fat_rewind(filestr);
     }
@@ -2471,11 +2846,28 @@ int fat_closewrite(struct fat_filestr *filestr, uint32_t size,
     {
         rc = update_short_entry(fat_bpb, file, size, fatentp);
         if (rc < 0)
+        {
+            /* its entry, not written, still names the cluster, still taken:
+               the file names it again, for a later close to free */
+            if (freed)
+            {
+                file->firstcluster = freed;
+                fat_rewind(filestr);
+            }
             FAT_ERROR(rc * 10 - 3);
+        }
     }
     else if (fatentp)
     {
         fat_empty_fat_direntry(fatentp);
+    }
+
+    if (freed)
+    {
+        cache_commit(fat_bpb);
+        rc = update_fat_entry(fat_bpb, freed, 0);
+        if (rc < 0)
+            FAT_ERROR(rc * 10 - 2);
     }
 
 #ifdef TEST_FAT
@@ -2523,6 +2915,144 @@ sector_t fat_query_sectornum(const struct fat_filestr *filestr)
     return fat_bpb->bpb_secperclus*filestr->clusternum + filestr->sectornum + 1;
 }
 
+
+#ifdef HAVE_DC_READAHEAD
+/*
+ * Reads of a few sectors go through the disk cache pool, with read-ahead.
+ * The pool's entries are the sector buffers the FAT layer already keeps for
+ * FAT/directory sectors; file data and directory scans now share them.
+ *
+ *  - every requested sector is looked up; a miss fetches the rest of the
+ *    request plus, if the request continued a sequential stream, up to
+ *    DC_RA_SECTORS more sectors in one device read, stopping at the end of
+ *    the cluster (the next cluster is not known without a FAT lookup);
+ *  - everything fetched is inserted into the pool.
+ * Writes update the cached copy of any sector they cover.
+ */
+static sector_t ra_next[DC_RA_STREAMS];
+static unsigned ra_age[DC_RA_STREAMS], ra_clock;
+
+static bool ra_stream(sector_t start, long count)
+{
+    int oldest = 0;
+
+    for (int i = 0; i < DC_RA_STREAMS; i++)
+    {
+        if (ra_age[i] && ra_next[i] == start)
+        {
+            ra_next[i] = start + count;
+            ra_age[i] = ++ra_clock;
+            return true;
+        }
+        if (ra_age[i] < ra_age[oldest])
+            oldest = i;
+    }
+    ra_next[oldest] = start + count;
+    ra_age[oldest] = ++ra_clock;
+    return false;
+}
+
+static long transfer_pool_read(struct bpb *fat_bpb, sector_t start, long count,
+                               char *buf)
+{
+    long rc = 0;
+
+    /* The pool mutex covers the half-filled entries and the staging buffer
+     * (file reads may run on several threads at once). It is recursive. */
+    dc_lock_cache();
+    const bool seq = ra_stream(start, count);
+
+    for (long i = 0; i < count && rc >= 0; )
+    {
+        unsigned int flags;
+        sector_t s = start + i;
+        void *ents[DC_RA_STAGE];
+        void *p = dc_cache_probe(IF_MV(fat_bpb->volume,) s, &flags);
+
+        if (flags)
+        {
+            memcpy(buf + i * DC_CACHE_BUFSIZE, p, DC_CACHE_BUFSIZE);
+            i++;
+            continue;
+        }
+
+        /* miss: the rest of the request, plus read-ahead if streaming */
+        long need = count - i, n = need, ra = 0;
+
+        if (seq)
+        {
+            ra = DC_RA_SECTORS;
+            if (s >= fat_bpb->firstdatasector)
+            {
+                /* stay within the current cluster */
+                unsigned long e = (s + n - fat_bpb->firstdatasector)
+                                  % fat_bpb->bpb_secperclus;
+                unsigned long left = e ? fat_bpb->bpb_secperclus - e : 0;
+                if (ra > (long)left)
+                    ra = left;
+            }
+            if (s + n + ra > fat_bpb->totalsectors)
+                ra = fat_bpb->totalsectors > s + n
+                     ? fat_bpb->totalsectors - s - n : 0;
+            n += ra;
+        }
+
+        ents[0] = p;
+        for (long k = 1; k < n; k++)
+        {
+            ents[k] = dc_cache_probe(IF_MV(fat_bpb->volume,) s + k, &flags);
+            if (flags)          /* cached already: stop the run before it */
+            {
+                n = k;
+                break;
+            }
+        }
+
+        rc = storage_read_sectors(IF_MD(fat_bpb->drive,)
+                                  s + fat_bpb->startsector, n, ra_stage);
+        if (rc < 0)
+        {
+            for (long k = 0; k < n; k++)
+                dc_discard_buf(ents[k]);
+            break;
+        }
+        for (long k = 0; k < n; k++)
+        {
+            memcpy(ents[k], ra_stage + k * DC_CACHE_BUFSIZE, DC_CACHE_BUFSIZE);
+            if (i + k < count)
+                memcpy(buf + (i + k) * DC_CACHE_BUFSIZE,
+                       ra_stage + k * DC_CACHE_BUFSIZE, DC_CACHE_BUFSIZE);
+        }
+#if DC_RA_LRU
+        /* Speculative sectors must not push out what is known to be useful:
+         * make them the next to be evicted, the farthest-ahead first (they
+         * become MRU again if they are actually read). */
+        for (long k = need; k < n; k++)
+            dc_demote_buf(ents[k]);
+#endif
+        i += n < need ? n : need;
+    }
+
+    dc_unlock_cache();
+    return rc;
+}
+
+/* a write went straight to the device: keep any cached copy in step */
+static void transfer_pool_write(struct bpb *fat_bpb, sector_t start, long count,
+                                const char *buf)
+{
+    (void)fat_bpb; /* only used with HAVE_MULTIVOLUME */
+    dc_lock_cache();
+    for (long i = 0; i < count; i++)
+    {
+        void *p = dc_cache_find(IF_MV(fat_bpb->volume,) start + i);
+        if (p)
+            memcpy(p, buf + i * DC_CACHE_BUFSIZE, DC_CACHE_BUFSIZE);
+    }
+    dc_unlock_cache();
+}
+#endif /* HAVE_DC_READAHEAD */
+
 /* helper for fat_readwrite */
 static long transfer(struct bpb *fat_bpb, sector_t start, long count,
                      char *buf, bool write)
@@ -2531,6 +3061,17 @@ static long transfer(struct bpb *fat_bpb, sector_t start, long count,
 
     DEBUGF("%s(s=%llx, c=%lx, wr=%u)\n", __func__,
            (uint64_t)(start + fat_bpb->startsector), count, write ? 1 : 0);
+
+#ifdef HAVE_DC_READAHEAD
+    const bool pool_ra = DC_RA_SECTORS > 0 &&
+                         LOG_SECTOR_SIZE(fat_bpb) == DC_CACHE_BUFSIZE;
+    const sector_t first_sector = start;
+    const long total_count = count;
+    const char *const first_buf = buf;
+
+    if (pool_ra && !write && count <= DC_RA_MAXREQ)
+        return transfer_pool_read(fat_bpb, start, count, buf);
+#endif
 
     if (write)
     {
@@ -2553,40 +3094,56 @@ static long transfer(struct bpb *fat_bpb, sector_t start, long count,
     }
 
 #ifdef STORAGE_NEEDS_BOUNCE_BUFFER
-    if(UNLIKELY(STORAGE_OVERLAP((uintptr_t)buf))) {
-        void* xfer_buf = FAT_BOUNCE_BUFFER(fat_bpb);
-        while(count > 0) {
-            int xfer_count = MIN(count*LOG_SECTOR_SIZE(fat_bpb), (FAT_BOUNCE_SECTORS * BOUNCE_SECTOR_SIZE)) / LOG_SECTOR_SIZE(fat_bpb);
+    if ((write && ((uintptr_t)buf & (STORAGE_BOUNCE_WRITEALIGN_SIZE - 1))) ||
+        (!write && ((uintptr_t)buf & (STORAGE_BOUNCE_READALIGN_SIZE - 1))))
+    {
+        long max_xfer_count = sizeof(fat_bounce_buffer) / LOG_SECTOR_SIZE(fat_bpb);
+        void *xfer_buf = fat_bounce_buffer;
 
-            if(write) {
-                memcpy(xfer_buf, buf, xfer_count * LOG_SECTOR_SIZE(fat_bpb));
+        while (count > 0)
+        {
+            long xfer_count = MIN(count, max_xfer_count);
+            size_t xfer_numbytes = xfer_count * LOG_SECTOR_SIZE(fat_bpb);
+
+            mutex_lock(&fat_bounce_mutex);
+
+            if (write)
+            {
+                memcpy(xfer_buf, buf, xfer_numbytes);
                 rc = storage_write_sectors(IF_MD(fat_bpb->drive,)
                                            start + fat_bpb->startsector, xfer_count, xfer_buf);
-            } else {
+            }
+            else
+            {
                 rc = storage_read_sectors(IF_MD(fat_bpb->drive,)
                                           start + fat_bpb->startsector, xfer_count, xfer_buf);
-                memcpy(buf, xfer_buf, xfer_count * LOG_SECTOR_SIZE(fat_bpb));
+                memcpy(buf, xfer_buf, xfer_numbytes);
             }
 
-            if(rc < 0)
+            mutex_unlock(&fat_bounce_mutex);
+
+            if (rc < 0)
                 break;
 
-            buf += xfer_count * LOG_SECTOR_SIZE(fat_bpb);
+            buf += xfer_numbytes;
             start += xfer_count;
             count -= xfer_count;
         }
-    } else {
+    }
+    else
 #endif
-        if(write) {
+    {
+        if (write)
+        {
             rc = storage_write_sectors(IF_MD(fat_bpb->drive,)
                                        start + fat_bpb->startsector, count, buf);
-        } else {
+        }
+        else
+        {
             rc = storage_read_sectors(IF_MD(fat_bpb->drive,)
                                       start + fat_bpb->startsector, count, buf);
         }
-#ifdef STORAGE_NEEDS_BOUNCE_BUFFER
     }
-#endif
 
     if (rc < 0)
     {
@@ -2594,6 +3151,11 @@ static long transfer(struct bpb *fat_bpb, sector_t start, long count,
                write ? "write":"read", (uint64_t)start, rc);
         return rc;
     }
+
+#ifdef HAVE_DC_READAHEAD
+    if (pool_ra && write)
+        transfer_pool_write(fat_bpb, first_sector, total_count, first_buf);
+#endif
 
     return 0;
 }
@@ -2752,7 +3314,10 @@ void fat_seek_to_stream(struct fat_filestr *filestr,
 
 /* The cluster count clusters on from this one, or 0 past the end of the
    chain. Each FAT sector is looked up once for all the steps that stay in
-   it, and the steps do no division, which ARM does in software. */
+   it, and the steps do no division, which ARM does in software. A number on
+   the way that is no cluster of the volume, a damaged link, is given back as
+   it is for the caller to refuse: walked on, its entry would be read from
+   the second FAT or the data. */
 static long skip_clusters(struct bpb *fat_bpb, long cluster, long count)
 {
 #ifdef HAVE_FAT16SUPPORT
@@ -2767,6 +3332,9 @@ static long skip_clusters(struct bpb *fat_bpb, long cluster, long count)
     const unsigned long per_sector = CLUSTERS_PER_FAT_SECTOR;
     while (count > 0)
     {
+        if (!cluster_in_volume(fat_bpb, cluster))
+            return cluster;
+
         unsigned long sector = (unsigned long)cluster / per_sector;
         unsigned long first = sector * per_sector;
 
@@ -2782,12 +3350,9 @@ static long skip_clusters(struct bpb *fat_bpb, long cluster, long count)
 
         do
         {
-            cluster = letoh32(sec[cluster - first]) & 0x0fffffff;
-            /* is this last cluster in chain? */
-            if (cluster >= FAT_EOF_MARK)
-                cluster = 0;
+            cluster = fat32_link(sec[cluster - first]);
         }
-        while (--count > 0 && cluster &&
+        while (--count > 0 && cluster_in_volume(fat_bpb, cluster) &&
                (unsigned long)cluster - first < per_sector);
 
         dc_unlock_cache();
@@ -2800,7 +3365,8 @@ static long skip_clusters(struct bpb *fat_bpb, long cluster, long count)
 }
 
 /* The cluster at number to of the file's chain, from cluster, which is at
-   number from; 0 past the end */
+   number from; 0 past the end, or a number that is no cluster (as
+   skip_clusters()) */
 static long seek_chain(struct bpb *fat_bpb, const struct fat_file *file,
                        long cluster, long from, long to)
 {
@@ -2855,7 +3421,8 @@ static long seek_chain(struct bpb *fat_bpb, const struct fat_file *file,
         long mark = (long)m->count << SEEK_MARK_SHIFT;
         long stop = mark > from && mark < to ? mark : to;
         cluster = skip_clusters(fat_bpb, cluster, stop - from);
-        if (!cluster)
+        /* the end, or a damaged link: no mark of it */
+        if (!cluster_in_volume(fat_bpb, cluster))
             break;
         from = stop;
     }
@@ -2920,6 +3487,20 @@ int fat_seek(struct fat_filestr *filestr, unsigned long seeksector)
             }
         }
 
+        /* a damaged FAT's link to a number that is no cluster of the volume
+           (cluster2sec() lets 0 and 1 through): its sector would be one of
+           the reserved area or the FATs, read as the file's or written over */
+        if (!cluster_in_volume(fat_bpb, cluster)
+#ifdef HAVE_FAT16SUPPORT
+            && !(fat_bpb->is_fat16 && cluster < 0) /* FAT16 root dir */
+#endif
+           )
+        {
+            DEBUGF("Seeking to a cluster outside the volume! "
+                   "(sector %lu, cluster %ld)\n", seeksector, cluster);
+            FAT_ERROR(-2);
+        }
+
         sector = cluster2sec(fat_bpb, cluster) + sectornum;
     }
 
@@ -2957,6 +3538,10 @@ int fat_truncate(const struct fat_filestr *filestr)
         forget_seek_marks();
         if (rc2 < 0)
             FAT_ERROR(rc2 * 10 - 2);
+
+        /* the new end reaches the disk a commit before the tail is freed */
+        if (next)
+            cache_commit(fat_bpb);
     }
 
     int rc2 = free_cluster_chain(fat_bpb, next);
@@ -3032,6 +3617,9 @@ int fat_readdir(struct fat_filestr *dirstr, struct fat_dirscan_info *scan,
 
         if (ent->name[0] == 0xe5)
         {
+            /* long entries are right before their short one: any before a
+               free entry have none, and name nothing after it */
+            lnparse.ord_max = 0;
             scan->entries = 0;
             continue; /* free entry */
         }
@@ -3142,6 +3730,7 @@ int fat_mount(IF_MV(int volume,) IF_MD(int drive,) unsigned long startsector)
 
     /* it worked */
     forget_seek_marks();
+    fat_bpb->full = false;
     fat_bpb->mounted = true;
 
     /* calculate freecount if unset */
@@ -3157,6 +3746,18 @@ int fat_mount(IF_MV(int volume,) IF_MD(int drive,) unsigned long startsector)
     rc = 0;
 fat_error:
     return rc;
+}
+
+/* Writes the volume's cached FAT, FSInfo and directory sectors, as a close
+   does for its own (disk_commit.c) */
+int fat_commit(IF_MV_NONVOID(int volume))
+{
+    struct bpb * const fat_bpb = FAT_BPB(volume);
+    if (!fat_bpb)
+        return -1; /* not mounted */
+
+    cache_commit(fat_bpb);
+    return 0;
 }
 
 int fat_unmount(IF_MV_NONVOID(int volume))
@@ -3261,6 +3862,10 @@ void fat_empty_fat_direntry(struct fat_direntry *entry)
 
 void fat_init(void)
 {
+#ifdef STORAGE_NEEDS_BOUNCE_BUFFER
+    mutex_init(&fat_bounce_mutex);
+#endif
+
     dc_lock_cache();
 
     /* mark the possible volumes as not mounted */

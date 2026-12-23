@@ -44,6 +44,7 @@
 #include "config.h"
 #include "system/hash.h"
 #include "kernel.h"      /* current_tick, HZ */
+#include "timefuncs.h"   /* get_time: where the year before is cut */
 #include "database/tagcache.h"   /* the library's size, for the table caps */
 #include "database/path_key.h"
 #include "system.h"      /* cpu_boost */
@@ -88,6 +89,10 @@ static unsigned long redis_cutoff;
  * range wide open, which is how a caller asks for the whole log. */
 static int  cur_year;
 static unsigned long year_lo, year_hi;
+/* The year before, as Year vs Year counts it: all of it, or with the year
+ * shown still running, up to the end of today's date in it. Both 0 with
+ * every year shown, which leaves no entry in it. */
+static unsigned long prev_lo, prev_hi;
 
 /* The whole log's figures, whatever year is being shown. The badge engine is
  * scored against these and the year switch offers from them. */
@@ -102,6 +107,14 @@ static bool in_year(const struct pv_entry *e)
     if (!e->valid_ts)
         return false;
     return e->ts >= year_lo && e->ts < year_hi;
+}
+
+/* One more of a 16-bit figure, which stops at its most (pv_stats.h) */
+#define PV_COUNT16(v) do { if ((v) < PV_COUNT16_MAX) (v)++; } while (0)
+
+static bool in_prev_year(const struct pv_entry *e)
+{
+    return e->valid_ts && e->ts >= prev_lo && e->ts < prev_hi;
 }
 
 static bool day_in_year(long day)
@@ -235,14 +248,16 @@ static bool htable_init(struct pv_htable *t, int cap)
     return true;
 }
 
-/* A row's identity: its stored name and the artist it belongs to.
+/* A row's identity: its stored name and both of its links. Only a title has
+ * an album, so the other tables are keyed on name and artist alone.
  *
- * One function because three places need the same answer -- insert, lookup,
- * and the rebuild after an index load -- and a scope mixed into two of them
- * would file rows where the third cannot find them. */
-static unsigned int agg_hash(const char *stored, int artist)
+ * One function because two places need the same answer -- insert and the
+ * rebuild after an index load -- and a scope mixed into one of them would
+ * file rows where the other cannot find them. */
+static unsigned int agg_hash(const char *stored, int artist, int album)
 {
-    return fnv1a_str(stored) ^ ((unsigned)artist * 0x9E3779B9u);
+    return fnv1a_str(stored) ^ ((unsigned)artist * 0x9E3779B9u)
+                             ^ ((unsigned)album * 0x85EBCA6Bu);
 }
 
 /* Which of a row's two links names a row of 'parent'. */
@@ -256,17 +271,18 @@ static int row_index(const struct pv_htable *t, const struct pv_agg *a)
     return a ? (int)(a - t->items) : PV_ROW_NONE;
 }
 
-/* The row stored as 'key' within 'artist', or NULL with *slot set to the
- * empty slot it would take. */
+/* The row stored as 'key' within 'artist' and 'album', or NULL with *slot set
+ * to the empty slot it would take. */
 static struct pv_agg *htable_probe(const struct pv_htable *t, const char *key,
-                                   int artist, int *slot)
+                                   int artist, int album, int *slot)
 {
-    int i = (int)(agg_hash(key, artist) & (unsigned)t->mask);
+    int i = (int)(agg_hash(key, artist, album) & (unsigned)t->mask);
 
     while (t->slots[i])
     {
         struct pv_agg *a = &t->items[t->slots[i] - 1];
-        if (a->artist == artist && strcmp(a->name, key) == 0)
+        if (a->artist == artist && a->album == album
+            && strcmp(a->name, key) == 0)
             return a;
         i = (i + 1) & t->mask;
     }
@@ -275,24 +291,25 @@ static struct pv_agg *htable_probe(const struct pv_htable *t, const char *key,
     return NULL;
 }
 
-/* Find or create, within an artist. NULL only when the table is full --
- * which is a real outcome, not an impossible one: the caller records it so an
- * undercount is visible rather than silent.
+/* Find or create, within an artist and, for a title, an album. NULL only when
+ * the table is full -- which is a real outcome, not an impossible one: the
+ * caller records it so an undercount is visible rather than silent.
  *
  * 'artist' is PV_ROW_NONE for the artist table itself, and for a title or an
- * album whose artist row could not be made. */
+ * album whose artist row could not be made. 'album' is PV_ROW_NONE for
+ * everything but a title. */
 static struct pv_agg *htable_get(struct pv_htable *t, const char *name,
-                                 int artist)
+                                 int artist, int album)
 {
     /* Hash and compare the STORED form. A longer name hashed in full would
      * never match its own truncated entry, and would make a new row on every
      * single play. */
     char key[PV_NAME_MAX];
     struct pv_agg *a;
-    int i;
+    int i = 0;
 
     strlcpy(key, name, sizeof(key));
-    a = htable_probe(t, key, artist, &i);
+    a = htable_probe(t, key, artist, album, &i);
     if (a)
         return a;
 
@@ -307,7 +324,7 @@ static struct pv_agg *htable_get(struct pv_htable *t, const char *name,
     /* The buffer arrives zeroed, so both links have to be set: zero is row 0,
      * not "no row". */
     a->artist = artist;
-    a->album  = PV_ROW_NONE;
+    a->album  = album;
     t->slots[i] = t->n + 1;
     t->n++;
     return a;
@@ -401,8 +418,8 @@ static void htable_reindex(struct pv_htable *t)
     memset(t->slots, 0, (size_t)(t->mask + 1) * sizeof(int));
     for (int i = 0; i < t->n; i++)
     {
-        int s = (int)(agg_hash(t->items[i].name, t->items[i].artist)
-                      & (unsigned)t->mask);
+        int s = (int)(agg_hash(t->items[i].name, t->items[i].artist,
+                               t->items[i].album) & (unsigned)t->mask);
         while (t->slots[s])
             s = (s + 1) & t->mask;
         t->slots[s] = i + 1;
@@ -419,6 +436,7 @@ static void index_identity(struct pv_index_id *id, enum pv_source src,
     id->state_size  = sizeof(struct pv_badge_state);
     id->year        = (unsigned long)year;
     id->names       = pv_names_identity();
+    id->prev_end    = prev_hi / 86400UL;
 }
 
 /* Whether the database has said what it holds. While it is still loading, or
@@ -537,7 +555,9 @@ static bool index_load(struct pv_totals *out, unsigned long log_size,
      * what fits would silently drop the rest. */
     if (n_artist > t_artist.cap || n_title > t_title.cap
         || n_album > t_album.cap || n_days > day_cap
-        || n_artist < 0 || n_title < 0 || n_album < 0 || n_days < 0)
+        || n_artist < 0 || n_title < 0 || n_album < 0 || n_days < 0
+        || badge_state.daytrk_n < 0
+        || badge_state.daytrk_n > PV_BADGE_DAYTRK)
         goto fail;
 
     if (!pv_index_read(t_artist.items, (size_t)n_artist * sizeof(struct pv_agg))
@@ -674,15 +694,21 @@ static void entry_cb(const struct pv_entry *e, void *ctx)
     const char *path;
     enum pv_name_src src;
     unsigned elapsed;
-    bool night, year;
+    bool night, year, prev;
     struct pv_agg *ar = NULL, *al = NULL, *ti = NULL;
     int ar_idx = PV_ROW_NONE, al_idx = PV_ROW_NONE;
 
     replay_progress(e->offset);
 
     path = pv_names_locate(e->path);
+    /* Left out of every figure, the badges and the lifetime included */
+    if (pv_names_kept_apart(path))
+        return;
     if (tagcache_find_key(key) < 0)
         logged_add(key, path == e->path ? key : path_key(path));
+    /* After logged_add(), so the index is rebuilt when the file comes back */
+    if (pv_names_gone(path))
+        return;
     src = pv_names_resolve(path, artist, title, album, album_artist);
     if (src == PV_NAME_DB)
         t->from_db++;
@@ -691,6 +717,7 @@ static void entry_cb(const struct pv_entry *e, void *ctx)
 
     elapsed = (unsigned)(e->elapsed_ms / 1000);
     year = in_year(e);
+    prev = in_prev_year(e);
 
     /* Counted here rather than from the reader's return value, so that a pass
      * over only the new tail of the log adds to what was loaded instead of
@@ -730,7 +757,7 @@ static void entry_cb(const struct pv_entry *e, void *ctx)
          * header already means by "the artist could not be recorded". */
         if (artist[0])
         {
-            ar = htable_get(&t_artist, artist, PV_ROW_NONE);
+            ar = htable_get(&t_artist, artist, PV_ROW_NONE, PV_ROW_NONE);
             ar_idx = row_index(&t_artist, ar);
         }
         if (album[0] || artist[0])
@@ -742,16 +769,13 @@ static void entry_cb(const struct pv_entry *e, void *ctx)
             if (album[0] && album_artist[0] && strcmp(album_artist, artist))
                 owner = row_index(&t_artist,
                                   htable_get(&t_artist, album_artist,
-                                             PV_ROW_NONE));
-            al = htable_get(&t_album, album[0] ? album : artist, owner);
+                                             PV_ROW_NONE, PV_ROW_NONE));
+            al = htable_get(&t_album, album[0] ? album : artist, owner,
+                            PV_ROW_NONE);
             al_idx = row_index(&t_album, al);
         }
         if (title[0])
-        {
-            ti = htable_get(&t_title, title, ar_idx);
-            if (ti)
-                ti->album = al_idx;
-        }
+            ti = htable_get(&t_title, title, ar_idx, al_idx);
     }
 
     if (e->listened)
@@ -776,11 +800,16 @@ static void entry_cb(const struct pv_entry *e, void *ctx)
             ar->count++;
             ar->seconds += elapsed;
             if (night)
-                ar->night++;
+                PV_COUNT16(ar->night);
             if (year)
             {
                 ar->y_count++;
                 ar->y_seconds += elapsed;
+            }
+            if (prev)
+            {
+                ar->p_count++;
+                ar->p_seconds += elapsed;
             }
 #ifdef HAVE_ALBUMART
             if (ar->art_hash == 0)
@@ -793,14 +822,26 @@ static void entry_cb(const struct pv_entry *e, void *ctx)
             ti->count++;
             ti->seconds += elapsed;
             if (night)
-                ti->night++;
+                PV_COUNT16(ti->night);
             if (year)
             {
                 ti->y_count++;
                 ti->y_seconds += elapsed;
             }
+            if (prev)
+            {
+                ti->p_count++;
+                ti->p_seconds += elapsed;
+            }
             if (e->valid_ts && e->ts > ti->last_ts)
                 ti->last_ts = e->ts;
+            if (!pv_agg_file_key(ti) || e->ts >= ti->last_ts)
+            {
+                uint64_t fk = path == e->path ? key : path_key(path);
+
+                ti->file_key_lo = (uint32_t)fk;
+                ti->file_key_hi = (uint32_t)(fk >> 32);
+            }
 #ifdef HAVE_ALBUMART
             /* A song's picture is its album's -- the same key the album row
              * takes. */
@@ -817,6 +858,11 @@ static void entry_cb(const struct pv_entry *e, void *ctx)
             {
                 al->y_count++;
                 al->y_seconds += elapsed;
+            }
+            if (prev)
+            {
+                al->p_count++;
+                al->p_seconds += elapsed;
             }
 #ifdef HAVE_ALBUMART
             if (al->art_hash == 0 && path && path[0])
@@ -859,21 +905,23 @@ static void entry_cb(const struct pv_entry *e, void *ctx)
             t->skips++;
         if (ti)
         {
-            ti->skips++;
+            PV_COUNT16(ti->skips);
             if (year)
-                ti->y_skips++;
+                PV_COUNT16(ti->y_skips);
+            if (prev)
+                PV_COUNT16(ti->p_skips);
         }
         if (ar)
         {
-            ar->skips++;
+            PV_COUNT16(ar->skips);
             if (year)
-                ar->y_skips++;
+                PV_COUNT16(ar->y_skips);
         }
         if (al)
         {
-            al->skips++;
+            PV_COUNT16(al->skips);
             if (year)
-                al->y_skips++;
+                PV_COUNT16(al->y_skips);
         }
         if (e->valid_ts)
             day_skip((long)(e->ts / 86400UL));
@@ -890,7 +938,7 @@ static void entry_cb(const struct pv_entry *e, void *ctx)
      * running figures it keeps are about what you listened to, and it reads
      * the tables above to see where this play left its artist and title. */
     pv_badges_feed(&badge_state, e->ts, e->valid_ts, e->listened, elapsed,
-                   artist, title);
+                   ar, ti);
 }
 
 /* Days arrive in log order, which is nearly sorted but not guaranteed to be
@@ -1175,26 +1223,6 @@ const struct pv_agg *pv_stats_rows(enum pv_table which, int *count)
     return t->items;
 }
 
-const struct pv_agg *pv_stats_find(enum pv_table which, const char *name,
-                                   int artist)
-{
-    struct pv_htable *t = table_of(which);
-    char key[PV_NAME_MAX];
-
-    if (!t->items || !t->slots)
-        return NULL;
-
-    /* An artist row is scoped to nothing, so asking for one with a scope
-     * would look in the wrong place rather than simply miss. */
-    if (which == PV_T_ARTIST)
-        artist = PV_ROW_NONE;
-
-    /* The stored form, as htable_get() uses -- a longer name would hash
-     * differently from its own truncated row and never be found. */
-    strlcpy(key, name, sizeof(key));
-    return htable_probe(t, key, artist, NULL);
-}
-
 int pv_stats_index(enum pv_table which, const struct pv_agg *row)
 {
     struct pv_htable *t = table_of(which);
@@ -1407,6 +1435,25 @@ const struct pv_day *pv_stats_days(int *count)
     return days;
 }
 
+/* What the tables take at these sizes, their hash slots included */
+static size_t tables_need(int cap_title, int cap_artist, int cap_album,
+                          int cap_logged)
+{
+    size_t need;
+
+    need  = (size_t)cap_title * sizeof(struct pv_agg)
+          + (size_t)next_pow2(cap_title * 2) * sizeof(int);
+    if (cap_logged)
+        need += (size_t)cap_logged * sizeof(struct pv_logged) + 8
+              + (size_t)next_pow2(cap_logged * 2) * sizeof(int);
+    need += (size_t)cap_artist * sizeof(struct pv_agg)
+          + (size_t)next_pow2(cap_artist * 2) * sizeof(int);
+    need += (size_t)cap_album * sizeof(struct pv_agg)
+          + (size_t)next_pow2(cap_album * 2) * sizeof(int);
+    need += (size_t)day_cap * sizeof(struct pv_day);
+    return need;
+}
+
 static enum pv_build_result build_body(void *buf, size_t bufsz,
                                        struct pv_totals *out)
 {
@@ -1458,6 +1505,11 @@ static enum pv_build_result build_body(void *buf, size_t bufsz,
         cap_artist = 200;
     if (cap_album < 200)
         cap_album = 200;
+    /* A title's links to these are 16 bits (pv_stats.h) */
+    if (cap_artist > PV_ROW_MAX)
+        cap_artist = PV_ROW_MAX;
+    if (cap_album > PV_ROW_MAX)
+        cap_album = PV_ROW_MAX;
 
     /* Give ground in order of what is least missed. The 5G has 512 KB of
      * scratch against the 6G's 3 MB, so on a large library what gets
@@ -1470,9 +1522,11 @@ static enum pv_build_result build_body(void *buf, size_t bufsz,
      * nearly three years of daily listening, and they feed only the heatmap
      * and the streak), then albums down to 200 rows, then artists down to
      * 200. The track table is cut last and only
-     * when nothing else is left. A table that then fills up stops counting,
-     * and the day table drops its oldest days; either sets out->overflowed,
-     * which nothing on screen shows.
+     * when nothing else is left, and then to the most rows that fit: halving
+     * it instead lands anywhere up to half below that, so a row a few bytes
+     * bigger could cost half the songs counted. A table that then fills up
+     * stops counting, and the day table drops its oldest days; either sets
+     * out->overflowed, which nothing on screen shows.
      *
      * Trap: halving albums and artists once each is not enough. At 16,000
      * tracks they are still 300 KB between them, and on a 5G no size of track
@@ -1481,20 +1535,8 @@ static enum pv_build_result build_body(void *buf, size_t bufsz,
     day_cap = 1500;
     for (;;)
     {
-        size_t need;
-
-        need  = (size_t)cap_title * sizeof(struct pv_agg)
-              + (size_t)next_pow2(cap_title * 2) * sizeof(int);
-        if (cap_logged)
-            need += (size_t)cap_logged * sizeof(struct pv_logged) + 8
-                  + (size_t)next_pow2(cap_logged * 2) * sizeof(int);
-        need += (size_t)cap_artist * sizeof(struct pv_agg)
-              + (size_t)next_pow2(cap_artist * 2) * sizeof(int);
-        need += (size_t)cap_album * sizeof(struct pv_agg)
-              + (size_t)next_pow2(cap_album * 2) * sizeof(int);
-        need += (size_t)day_cap * sizeof(struct pv_day);
-
-        if (need <= abuf_sz)
+        if (tables_need(cap_title, cap_artist, cap_album, cap_logged)
+            <= abuf_sz)
             break;
 
         if (cap_logged)
@@ -1507,10 +1549,25 @@ static enum pv_build_result build_body(void *buf, size_t bufsz,
             cap_album = cap_album / 2 > 200 ? cap_album / 2 : 200;
         else if (cap_artist > 200)
             cap_artist = cap_artist / 2 > 200 ? cap_artist / 2 : 200;
-        else if (cap_title > 200)
-            cap_title /= 2;
         else
-            break;      /* as small as it goes; overflowed records it */
+        {
+            /* The most that fit, from 200 up: a search, because the hash
+             * slots grow in steps of a power of two */
+            int lo = 200, hi = cap_title;
+
+            while (lo < hi)
+            {
+                int mid = lo + (hi - lo + 1) / 2;
+
+                if (tables_need(mid, cap_artist, cap_album, cap_logged)
+                    <= abuf_sz)
+                    lo = mid;
+                else
+                    hi = mid - 1;
+            }
+            cap_title = lo;     /* 200 may still not fit: overflowed says */
+            break;
+        }
     }
 
     long t_alloc = current_tick;
@@ -1680,6 +1737,63 @@ int pv_stats_year(void)
     return cur_year;
 }
 
+static long prev_weight(const struct pv_agg *a, bool skips)
+{
+    if (skips)
+        return a->p_skips;
+    return rank_time ? (long)a->p_seconds : a->p_count;
+}
+
+/* The row of 't' the year before ranks first, by plays or by skips, or NULL;
+ * with 'played', how many rows it played */
+static const struct pv_agg *prev_best(const struct pv_htable *t, bool skips,
+                                      int *played)
+{
+    const struct pv_agg *best = NULL;
+
+    for (int i = 0; i < t->n; i++)
+    {
+        const struct pv_agg *a = &t->items[i];
+
+        if (a->p_count > 0 && played)
+            (*played)++;
+        if (prev_weight(a, skips) <= 0 || !a->name[0])
+            continue;
+        if (!best || prev_weight(a, skips) > prev_weight(best, skips))
+            best = a;
+    }
+    return best;
+}
+
+bool pv_stats_prev_year(struct pv_prev_year *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (cur_year == PV_YEAR_ALL)
+        return false;
+
+    /* Minutes and plays from the day array, which is the whole log */
+    for (int i = 0; i < day_n; i++)
+    {
+        unsigned long ts = (unsigned long)days[i].day * 86400UL;
+
+        if (ts >= prev_lo && ts < prev_hi)
+        {
+            out->seconds += days[i].secs;
+            out->plays   += days[i].count;
+        }
+    }
+    if (out->plays <= 0)
+        return false;
+
+    out->year    = cur_year - 1;
+    out->so_far  = prev_hi < year_lo;
+    out->artist  = prev_best(&t_artist, false, NULL);
+    out->album   = prev_best(&t_album, false, NULL);
+    out->title   = prev_best(&t_title, false, &out->titles);
+    out->skipped = prev_best(&t_title, true, NULL);
+    return true;
+}
+
 void pv_stats_year_span(int *first, int *last)
 {
     int y, m, d;
@@ -1715,6 +1829,19 @@ enum pv_build_result pv_stats_build(void *buf, size_t bufsz,
     {
         year_lo = (unsigned long)pv_days_from_civil(year, 1, 1) * 86400UL;
         year_hi = (unsigned long)pv_days_from_civil(year + 1, 1, 1) * 86400UL;
+    }
+    prev_lo = prev_hi = 0;
+    if (year != PV_YEAR_ALL)
+    {
+        struct tm *tm = get_time();
+
+        prev_lo = (unsigned long)pv_days_from_civil(year - 1, 1, 1) * 86400UL;
+        prev_hi = year_lo;
+        if (valid_time(tm) && tm->tm_year + 1900 == year)
+            prev_hi = (unsigned long)(pv_days_from_civil(year - 1,
+                                                         tm->tm_mon + 1,
+                                                         tm->tm_mday) + 1)
+                      * 86400UL;
     }
 
     memset(&lifetime, 0, sizeof(lifetime));

@@ -33,6 +33,7 @@
 #include "settings.h"
 #include "settings_list.h"
 #include "settings_tags.h"
+#include "system/text_match.h"
 
 /* ---- the topic names ---------------------------------------------------- */
 
@@ -78,41 +79,85 @@ static const struct tag_row tag_rows[] = {
 { "bass cutoff",         TAG_ADVANCED|TAG_SOUND,                 "base corner frequency" },
 { "treble",              TAG_SOUND,                              "high" },
 { "treble cutoff",       TAG_ADVANCED|TAG_SOUND,                 "corner frequency" },
+{ "loudness",            TAG_SOUND,                              "bass quiet low volume contour" },
+{ "loudness reference",  TAG_SOUND,                              "loudness bass volume" },
 { "balance",             TAG_SOUND,                              "left right" },
-{ "channels",            TAG_SOUND,                              "mono stereo karaoke swap" },
+{ "channels",            TAG_SOUND,                              "mono stereo karaoke swap configuration" },
 { "stereo_width",        TAG_SOUND,                              "stereo width" },
 { "volume fade",         TAG_SOUND|TAG_PLAYBACK,                 "fade stop pause" },
 { "dithering enabled",   TAG_ADVANCED|TAG_SOUND,                 "dither noise" },
-{ "afr enabled",         TAG_SOUND,                              "fatigue harsh listening" },
+#ifdef HAVE_CODEC_SUPPLY_LEVEL
+{ "codec supply full",   TAG_ADVANCED|TAG_SOUND,                 "voltage noise headroom" },
+#endif
+#ifdef HAVE_WM8758
+{ "codec reference",     TAG_ADVANCED|TAG_SOUND,                 "vmid noise hiss" },
+#endif
+#ifdef HAVE_CS42L55
+{ "headphone amp supply", TAG_ADVANCED|TAG_SOUND|TAG_BATTERY,    "class h rail distortion" },
+#endif
+#ifdef AUDIOHW_HAVE_SHORT_ROLL_OFF
+{ "roll_off",            TAG_ADVANCED|TAG_SOUND,                 "dac filter ringing" },
+#endif
+#ifdef HAVE_EROS_QN_CODEC
+{ "headphone lineout select", TAG_ADVANCED|TAG_SOUND,            "line out jack socket" },
+#endif
+{ "afr enabled",         TAG_SOUND,                              "auditory fatigue harsh listening" },
+#ifdef HAVE_OUTPUT_SOUND_DAC
+{ "usb dac sound",      TAG_SOUND|TAG_USB,                      "usb dac output eq equalizer flat" },
+#endif
+#ifdef HAVE_OUTPUT_SOUND_DOCK
+{ "dock and car sound",  TAG_SOUND|TAG_USB,                      "dock car amplifier receiver output eq equalizer flat" },
+#endif
+#ifdef HAVE_OUTPUT_SOUND_BLUETOOTH
+{ "bluetooth sound",     TAG_SOUND,                              "bluetooth headphones speaker output eq equalizer flat" },
+#endif
 { "volume adjustment mode",     TAG_ADVANCED|TAG_SOUND|TAG_SYSTEM, "perceptual steps" },
 { "perceptual volume step count", TAG_ADVANCED|TAG_SOUND|TAG_SYSTEM, "steps" },
 
 /* crossfeed: the first row turns it on, the rest shape it */
-{ "crossfeed",               TAG_SOUND,                          "headphone meier" },
+{ "crossfeed",               TAG_SOUND,                          "headphone meier virtual speakers spatial hrtf" },
+{ "crossfeed angle",         TAG_SOUND,                          "crossfeed virtual speakers" },
 { "crossfeed direct gain",   TAG_ADVANCED|TAG_SOUND,             "crossfeed" },
 { "crossfeed cross gain",    TAG_ADVANCED|TAG_SOUND,             "crossfeed" },
 { "crossfeed hf attenuation",TAG_ADVANCED|TAG_SOUND,             "crossfeed" },
 { "crossfeed hf cutoff",     TAG_ADVANCED|TAG_SOUND,             "crossfeed" },
+
+/* room: the first row turns it on */
+{ "room",                TAG_SOUND,                              "spatial reverb reflections speakers front" },
+{ "room level",          TAG_SOUND,                              "room reflections" },
+{ "room tail",           TAG_SOUND|TAG_BATTERY,                  "room reverb echo decay" },
+{ "room reflections",    TAG_ADVANCED|TAG_SOUND|TAG_BATTERY,     "room cpu" },
+{ "vinyl",               TAG_SOUND,                              "record turntable lp analogue crackle" },
+{ "vinyl noise",         TAG_SOUND,                              "vinyl record crackle hiss surface" },
+{ "vinyl wow",           TAG_SOUND,                              "vinyl record turntable pitch flutter" },
+{ "hearing correction",  TAG_SOUND,                              "hearing test ear ears loss boost audiogram" },
+{ "valve amp",           TAG_SOUND,                              "valve tube amplifier warm warmth harmonic distortion" },
+{ "valve sag",           TAG_SOUND,                              "valve tube amplifier power supply dynamics" },
+{ "valve drive",         TAG_SOUND,                              "valve tube amplifier volume overdrive" },
 
 /* equalizer. The per-band filters carry no lang_id, so they are not here:
  * search would have no name to show for them. */
 { "eq enabled",          TAG_SOUND,                              "eq equalizer equaliser" },
 { "eq precut",           TAG_ADVANCED|TAG_SOUND,                 "eq equalizer headroom clipping" },
 { "eq auto headroom",    TAG_ADVANCED|TAG_SOUND,                 "eq equalizer precut clipping" },
+{ "eq correction overflow", TAG_ADVANCED|TAG_SOUND,              "headphone correction autoeq bands battery" },
+{ "eq fewer filters",    TAG_ADVANCED|TAG_SOUND,                 "eq equalizer bands fit cpu battery" },
+{ "eq light rounding",   TAG_ADVANCED|TAG_SOUND,                 "eq equalizer cpu battery precision" },
 
 /* haas surround */
 { "surround enabled",    TAG_SOUND,                              "haas surround" },
 { "surround balance",    TAG_ADVANCED|TAG_SOUND,                 "haas surround" },
-{ "surround_fx1",        TAG_ADVANCED|TAG_SOUND,                 "haas surround band" },
-{ "surround_fx2",        TAG_ADVANCED|TAG_SOUND,                 "haas surround band" },
+{ "surround_fx1",        TAG_ADVANCED|TAG_SOUND,                 "haas surround band fx1" },
+{ "surround_fx2",        TAG_ADVANCED|TAG_SOUND,                 "haas surround band fx2" },
 { "side only",           TAG_ADVANCED|TAG_SOUND,                 "haas surround" },
-{ "surround mix",        TAG_ADVANCED|TAG_SOUND,                 "haas surround dry wet" },
+{ "surround mix",        TAG_SOUND,                              "haas surround dry wet mix" },
 
 /* perceptual bass enhancement */
 { "pbe",                 TAG_SOUND,                              "perceptual bass base" },
 { "pbe precut",          TAG_ADVANCED|TAG_SOUND,                 "perceptual bass clipping" },
 
-/* compressor: threshold is the on/off, the rest shape it */
+/* compressor: the strength turns it on and sets the rest */
+{ "compressor",              TAG_SOUND,                          "compressor dynamic range quiet loud night light medium strong" },
 { "compressor threshold",    TAG_ADVANCED|TAG_SOUND,                          "compressor dynamic range" },
 { "compressor makeup gain",  TAG_ADVANCED|TAG_SOUND,             "compressor" },
 { "compressor ratio",        TAG_ADVANCED|TAG_SOUND,             "compressor limit" },
@@ -151,7 +196,7 @@ static const struct tag_row tag_rows[] = {
 { "seek acceleration",   TAG_ADVANCED|TAG_PLAYBACK,              "fast forward rewind" },
 { "pause on headphone unplug", TAG_PLAYBACK,                     "headphone unplug" },
 { "disable autoresume if phones not present", TAG_ADVANCED|TAG_PLAYBACK, "headphone resume" },
-{ "album art",           TAG_PLAYBACK|TAG_ARTWORK|TAG_APPEARANCE, "cover art artwork" },
+{ "album art",           TAG_ADVANCED|TAG_PLAYBACK|TAG_ARTWORK|TAG_APPEARANCE, "cover art artwork" },
 
 /* crossfade: the first row turns it on, the rest shape it */
 { "crossfade",                     TAG_PLAYBACK,                 "overlap gapless" },
@@ -168,6 +213,11 @@ static const struct tag_row tag_rows[] = {
 /* --- playlists ----------------------------------------------------------- */
 { "sort playlists",      TAG_PLAYLIST|TAG_LIBRARY,               NULL },
 { "recursive directory insert", TAG_PLAYLIST,                    "subfolder insert" },
+{ "on repeat",           TAG_PLAYLIST|TAG_LIBRARY,               "most played week month rolling" },
+{ "on repeat length",    TAG_ADVANCED|TAG_PLAYLIST,              "tracks how many most played" },
+{ "decade genre playlist", TAG_PLAYLIST|TAG_LIBRARY,            "decade genre year random varied repeatable weekly" },
+{ "decade genre length", TAG_ADVANCED|TAG_PLAYLIST,              "tracks how many decade genre year" },
+{ "station memory",      TAG_PLAYLIST|TAG_LIBRARY,               "radio station repeat fresh played week" },
 { "warn when erasing dynamic playlist", TAG_PLAYLIST,            "warn erase" },
 { "keep current track when replacing playlist", TAG_ADVANCED|TAG_PLAYLIST, NULL },
 { "show shuffled adding options", TAG_ADVANCED|TAG_PLAYLIST,     "shuffle add" },
@@ -177,20 +227,20 @@ static const struct tag_row tag_rows[] = {
 { "playlist viewer track display", TAG_PLAYLIST|TAG_APPEARANCE,  "playlist viewer" },
 
 /* --- files and the browser ----------------------------------------------- */
-{ "sort case",           TAG_LIBRARY,                            "sorting uppercase" },
+{ "sort case",           TAG_ADVANCED|TAG_LIBRARY,               "sorting uppercase" },
 { "sort dirs",           TAG_LIBRARY,                            "sorting directories folders" },
 { "book sort by",        TAG_ADVANCED|TAG_LIBRARY,               "sorting books ebooks order author title" },
 { "sort documents",      TAG_ADVANCED|TAG_LIBRARY,               "sorting documents books order date newest" },
 { "sort images",         TAG_ADVANCED|TAG_LIBRARY,               "sorting images pictures order date newest" },
 { "sort files",          TAG_LIBRARY,                            "sorting" },
-{ "sort interpret number", TAG_LIBRARY,                          "sorting numbers" },
+{ "sort interpret number", TAG_ADVANCED|TAG_LIBRARY,             "sorting numbers" },
 { "show files",          TAG_LIBRARY,                            "filter hide" },
 { "show filename exts",  TAG_LIBRARY,                            "extension" },
 { "follow playlist",     TAG_LIBRARY,                            NULL },
 { "show path in browser",TAG_LIBRARY|TAG_APPEARANCE,             "path title" },
 { "hotkey tree",         TAG_ADVANCED|TAG_LIBRARY,               "hotkey button" },
 { "max files in dir",    TAG_ADVANCED|TAG_LIBRARY|TAG_SYSTEM,    "limit maximum entries" },
-{ "dircache",            TAG_LIBRARY|TAG_SYSTEM,                 "directory cache speed" },
+{ "dircache",            TAG_ADVANCED|TAG_LIBRARY|TAG_SYSTEM,    "directory cache speed" },
 
 /* --- the database -------------------------------------------------------- */
 { "tagcache_scan_on_startup",  TAG_ADVANCED|TAG_LIBRARY|TAG_DATABASE,         "database scan boot" },
@@ -202,21 +252,23 @@ static const struct tag_row tag_rows[] = {
 { "database sort artists by",  TAG_LIBRARY,                      "sorting artists most played" },
 { "audiobook sort books by", TAG_ADVANCED|TAG_LIBRARY,           "sorting audiobooks books order author title" },
 { "podcast sort shows by",  TAG_ADVANCED|TAG_LIBRARY,            "sorting podcasts shows newest episode latest" },
+{ "podcast sort episodes by", TAG_ADVANCED|TAG_LIBRARY,          "sorting podcasts episodes oldest newest first order" },
 { "sort ignoring articles",    TAG_LIBRARY,                      "sorting ignore the a an artists albums" },
 { "album show year",           TAG_LIBRARY,                      "albums release date" },
 { "show all tracks row",       TAG_LIBRARY,                      "extra rows hide all tracks list top" },
 { "show random row",           TAG_LIBRARY,                      "extra rows hide random list top" },
 { "show shuffle albums row",   TAG_LIBRARY,                      "extra rows hide shuffle albums list top" },
 { "playlist engine",           TAG_LIBRARY|TAG_PLAYLIST,         "similar genius sound analysis mix" },
-{ "track playlist",            TAG_LIBRARY|TAG_PLAYLIST,         "similar random varied repeatable" },
-{ "analysis depth",            TAG_LIBRARY|TAG_PLAYLIST,         "scan speed accuracy quick thorough" },
-{ "mood playlist",             TAG_LIBRARY|TAG_PLAYLIST,         "mood journey random varied repeatable" },
+{ "track playlist",            TAG_ADVANCED|TAG_LIBRARY|TAG_PLAYLIST, "similar random varied repeatable" },
+{ "analysis depth",            TAG_ADVANCED|TAG_LIBRARY|TAG_PLAYLIST, "scan speed accuracy quick thorough" },
+{ "mood playlist",             TAG_ADVANCED|TAG_LIBRARY|TAG_PLAYLIST, "mood journey random varied repeatable" },
 { "generated playlist length", TAG_LIBRARY|TAG_PLAYLIST,         "tracks how many size mood similar" },
 { "mix starts with selected",  TAG_LIBRARY|TAG_PLAYLIST,         "similar wind down first seed" },
 { "continue playing",          TAG_LIBRARY|TAG_PLAYLIST,         "keep going endless extend never stop" },
 { "debug log tagcache",        TAG_ADVANCED|TAG_LIBRARY|TAG_DATABASE|TAG_SYSTEM, "log debug scan" },
-{ "search max rows",     TAG_LIBRARY,                            "search find results" },
-{ "search min letters",  TAG_LIBRARY,                            "search find letters" },
+{ "search max rows",     TAG_ADVANCED|TAG_LIBRARY,               "search find results" },
+{ "search min letters",  TAG_ADVANCED|TAG_LIBRARY,               "search find letters" },
+{ "search restrict letters", TAG_ADVANCED|TAG_LIBRARY,           "search find letters wheel skip only matching" },
 { "search order",        TAG_ADVANCED|TAG_LIBRARY,               "search find order music" },
 { "search order audiobooks", TAG_ADVANCED|TAG_LIBRARY,           "search find order audiobook chapters authors" },
 { "search order podcasts", TAG_ADVANCED|TAG_LIBRARY,             "search find order podcast episodes shows" },
@@ -233,6 +285,9 @@ static const struct tag_row tag_rows[] = {
 { "liner notes pull line colour", TAG_LIBRARY|TAG_APPEARANCE,    "notes custom colour color quote rule" },
 { "liner notes banners", TAG_LIBRARY|TAG_APPEARANCE,             "notes page picture banner image" },
 { "liner notes progress line", TAG_LIBRARY|TAG_APPEARANCE,       "notes page progress bar playing position" },
+{ "liner notes subheadings", TAG_LIBRARY|TAG_APPEARANCE,         "notes headings bold underline" },
+{ "liner notes open at",  TAG_LIBRARY|TAG_PLAYBACK,               "notes now playing track album page land" },
+{ "liner notes when playing", TAG_LIBRARY|TAG_PLAYBACK,           "notes play stay page now playing" },
 { "trim titles",         TAG_LIBRARY|TAG_APPEARANCE,             "tidy shorten feat remaster version" },
 { "segregate audiobooks", TAG_LIBRARY,                           "audiobook books spoken word" },
 { "segregate podcasts",  TAG_LIBRARY,                            "podcast show episode spoken word" },
@@ -243,13 +298,14 @@ static const struct tag_row tag_rows[] = {
 { "debug log artcache",  TAG_ADVANCED|TAG_ARTWORK|TAG_SYSTEM,    "log debug thumbnail cover" },
 { "database album art",  TAG_ARTWORK|TAG_APPEARANCE|TAG_LIBRARY, "art rows cover thumbnail" },
 { "database artist art", TAG_ARTWORK|TAG_APPEARANCE|TAG_LIBRARY, "art rows photo thumbnail" },
-{ "database artist cover", TAG_ARTWORK|TAG_LIBRARY,            "art rows portraits now playing photo album cover missing placeholder" },
+{ "database artist cover", TAG_ADVANCED|TAG_ARTWORK|TAG_LIBRARY, "art rows portraits now playing photo album cover missing placeholder" },
+{ "database featured artist art", TAG_ADVANCED|TAG_ARTWORK|TAG_APPEARANCE|TAG_LIBRARY, "art rows featured guest photo thumbnail" },
 { "database audiobook art", TAG_ARTWORK|TAG_APPEARANCE|TAG_LIBRARY, "art rows book cover thumbnail" },
-{ "database author art", TAG_ARTWORK|TAG_APPEARANCE|TAG_LIBRARY, "art rows audiobook author photo thumbnail" },
-{ "database author cover", TAG_ARTWORK|TAG_LIBRARY,            "art rows audiobook author photo book cover missing placeholder" },
+{ "database author art", TAG_ADVANCED|TAG_ARTWORK|TAG_APPEARANCE|TAG_LIBRARY, "art rows audiobook author photo thumbnail" },
+{ "database author cover", TAG_ADVANCED|TAG_ARTWORK|TAG_LIBRARY, "art rows audiobook author photo book cover missing placeholder" },
 { "database book art", TAG_ARTWORK|TAG_APPEARANCE|TAG_LIBRARY, "art rows ebook book cover thumbnail reading" },
 { "database podcast art", TAG_ARTWORK|TAG_APPEARANCE|TAG_LIBRARY, "art rows podcast show cover thumbnail" },
-{ "database book author art", TAG_ARTWORK|TAG_APPEARANCE|TAG_LIBRARY, "art rows ebook book author photo thumbnail reading" },
+{ "database book author art", TAG_ADVANCED|TAG_ARTWORK|TAG_APPEARANCE|TAG_LIBRARY, "art rows ebook book author photo thumbnail reading" },
 { "database art row height", TAG_ADVANCED|TAG_ARTWORK|TAG_THEMEAUTHOR, "art rows" },
 { "wps art source",      TAG_ARTWORK|TAG_APPEARANCE,             "cover art artist photo" },
 { "dynamic colors",      TAG_APPEARANCE|TAG_ARTWORK,             "dynamic colours album" },
@@ -267,8 +323,10 @@ static const struct tag_row tag_rows[] = {
 { "album covers sort ignoring articles", TAG_LIBRARY,            "carousel sorting ignore the a an" },
 { "album covers sort same as music", TAG_LIBRARY,                "carousel sorting music" },
 { "album covers view mode",       TAG_APPEARANCE,                "carousel 3d flat" },
+{ "album covers reflection",      TAG_APPEARANCE,                "carousel cover flow mirror" },
 { "album covers scroll speed",    TAG_APPEARANCE,                "carousel speed" },
-{ "album covers random spin",     TAG_LIBRARY,                   "carousel shuffle play hold" },
+{ "album covers random spin",     TAG_ADVANCED|TAG_LIBRARY,      "carousel shuffle play hold" },
+{ "album covers wheel glide",     TAG_LIBRARY,                   "carousel flick momentum coast" },
 { "album covers center margin",   TAG_ADVANCED|TAG_APPEARANCE|TAG_THEMEAUTHOR, "carousel 3d" },
 { "album covers slide tuck",      TAG_ADVANCED|TAG_APPEARANCE|TAG_THEMEAUTHOR, "carousel 3d" },
 { "album covers parallel slides", TAG_ADVANCED|TAG_APPEARANCE|TAG_THEMEAUTHOR, "carousel 3d" },
@@ -285,6 +343,7 @@ static const struct tag_row tag_rows[] = {
 { "font",                TAG_APPEARANCE,                         "theme typeface" },
 { "font bold",           TAG_ADVANCED|TAG_APPEARANCE|TAG_THEMEAUTHOR, "theme typeface" },
 { "font heading",        TAG_ADVANCED|TAG_APPEARANCE|TAG_THEMEAUTHOR, "theme typeface title liner notes" },
+{ "font small",          TAG_ADVANCED|TAG_APPEARANCE|TAG_THEMEAUTHOR, "theme typeface artist caption album covers" },
 { "backdrop",            TAG_APPEARANCE|TAG_THEMEAUTHOR,         "theme background image wallpaper" },
 { "iconset",             TAG_ADVANCED|TAG_APPEARANCE|TAG_THEMEAUTHOR, "icons theme" },
 { "viewers iconset",     TAG_ADVANCED|TAG_APPEARANCE|TAG_THEMEAUTHOR, "icons theme" },
@@ -293,6 +352,11 @@ static const struct tag_row tag_rows[] = {
 { "progress bar radius", TAG_ADVANCED|TAG_THEMEAUTHOR,           "progress bar corner" },
 { "show icons",          TAG_APPEARANCE,                         "icons list" },
 { "screen transitions",  TAG_APPEARANCE,                         "animation slide" },
+{ "screen colour",       TAG_APPEARANCE,                         "night mode warm blue light black white grey greyscale monochrome" },
+{ "night warmth",        TAG_APPEARANCE,                         "night shift colour temperature kelvin warm blue light" },
+{ "night from",          TAG_APPEARANCE,                         "auto night shift schedule evening time" },
+{ "night until",         TAG_APPEARANCE,                         "auto night shift schedule morning time" },
+{ "art dithering",       TAG_ARTWORK|TAG_APPEARANCE,             "grey greyscale cover picture smooth pattern classic" },
 { "foreground color",    TAG_APPEARANCE,                         "colour text" },
 { "background color",    TAG_APPEARANCE,                         "colour" },
 { "selector type",       TAG_APPEARANCE,                         "line selector cursor highlight" },
@@ -306,16 +370,17 @@ static const struct tag_row tag_rows[] = {
 { "scrollbar width",     TAG_ADVANCED|TAG_APPEARANCE,            "scroll bar" },
 { "volume display",      TAG_APPEARANCE,                         "status bar volume" },
 { "battery display",     TAG_APPEARANCE|TAG_BATTERY,             "status bar battery" },
-{ "show disk activity",  TAG_APPEARANCE,                         "busy spinner" },
-{ "show background tasks", TAG_APPEARANCE|TAG_DATABASE,          "busy spinner" },
-{ "show working",        TAG_APPEARANCE,                         "busy spinner" },
+{ "show disk activity",  TAG_ADVANCED|TAG_APPEARANCE,            "busy spinner" },
+{ "show background tasks", TAG_ADVANCED|TAG_APPEARANCE|TAG_DATABASE, "busy spinner" },
+{ "show working",        TAG_ADVANCED|TAG_APPEARANCE,            "busy spinner" },
 
 /* dialogs: the first row picks how they are coloured, the rest are geometry
  * and the nine colours behind it */
 { "dialog colours",              TAG_APPEARANCE,                 "dialog colors box" },
 { "dialog box border width",     TAG_ADVANCED|TAG_APPEARANCE|TAG_THEMEAUTHOR, "dialog box" },
+{ "dialog box radius",           TAG_ADVANCED|TAG_APPEARANCE|TAG_THEMEAUTHOR, "dialog box corner rounded" },
 { "dialog box margin",           TAG_ADVANCED|TAG_APPEARANCE|TAG_THEMEAUTHOR, "dialog box" },
-{ "dialog box shadow",           TAG_ADVANCED|TAG_APPEARANCE|TAG_THEMEAUTHOR, "dialog box drop shadow" },
+{ "dialog box shadow",           TAG_ADVANCED|TAG_APPEARANCE|TAG_THEMEAUTHOR, "dialog box soft drop shadow" },
 { "dialog box shadow colour",    TAG_ADVANCED|TAG_APPEARANCE|TAG_THEMEAUTHOR, "dialog box shadow color" },
 { "dialog box foreground",       TAG_ADVANCED|TAG_APPEARANCE|TAG_THEMEAUTHOR, "dialog colour text" },
 { "dialog box background",       TAG_ADVANCED|TAG_APPEARANCE|TAG_THEMEAUTHOR, "dialog colour" },
@@ -389,7 +454,9 @@ static const struct tag_row tag_rows[] = {
 { "No Backlight On Selected Actions", TAG_ADVANCED|TAG_BATTERY,  "backlight exemptions selective play seek skip volume" },
 { "lcd sleep after backlight off", TAG_ADVANCED|TAG_BATTERY,     "screen sleep panel" },
 { "brightness",          TAG_BATTERY|TAG_APPEARANCE,             "screen bright" },
-{ "idle poweroff",       TAG_BATTERY|TAG_SYSTEM,                 "idle power off shutdown" },
+{ "contrast",            TAG_APPEARANCE,                         "screen panel dark light smear" },
+{ "idle poweroff",       TAG_BATTERY|TAG_SYSTEM,                 "idle sleep power off shutdown" },
+{ "sleep poweroff",      TAG_ADVANCED|TAG_BATTERY|TAG_SYSTEM,    "sleep power off shutdown turn" },
 { "sleeptimer duration", TAG_BATTERY|TAG_SYSTEM,                 "sleep timer" },
 { "sleeptimer on startup", TAG_ADVANCED|TAG_BATTERY|TAG_SYSTEM,  "sleep timer boot" },
 { "keypress restarts sleeptimer", TAG_ADVANCED|TAG_BATTERY|TAG_SYSTEM, "sleep timer" },
@@ -413,13 +480,17 @@ static const struct tag_row tag_rows[] = {
 { "time format",         TAG_SYSTEM,                             "clock 12 24 hour" },
 { "lang",                TAG_SYSTEM,                             "language" },
 { "default codepage",    TAG_ADVANCED|TAG_SYSTEM,                "codepage character set encoding" },
+{ "capitalise words",    TAG_SYSTEM,                             "capitalize keyboard text entry upper lower case letters names" },
 { "glyphs",              TAG_ADVANCED|TAG_SYSTEM|TAG_APPEARANCE, "glyph cache font limit" },
 { "default browser",     TAG_LIBRARY|TAG_APPEARANCE,             "browser default" },
-{ "wps select action",   TAG_ADVANCED|TAG_APPEARANCE,            "select action" },
+{ "wps select action",   TAG_APPEARANCE,                         "select action" },
 { "wps menu action",     TAG_APPEARANCE,                         "menu button back previous screen" },
 { "wps long press play action", TAG_APPEARANCE,                  "play button long press hold album covers stop" },
-{ "go to album via",     TAG_LIBRARY|TAG_APPEARANCE,             "go to album artist genre path" },
+{ "go to album via",     TAG_ADVANCED|TAG_LIBRARY|TAG_APPEARANCE, "go to album artist genre path" },
 { "shortcuts instead of quickscreen", TAG_SYSTEM|TAG_APPEARANCE, "quickscreen shortcuts" },
+{ "menu button",         TAG_SYSTEM,                             "menu button back up level main menu root buttons" },
+{ "remember list positions", TAG_APPEARANCE, "remember list position cursor selection menu" },
+{ "menu returns to top", TAG_APPEARANCE, "menu button main menu top first row" },
 { "keyclick",            TAG_ADVANCED|TAG_SYSTEM,                "keyclick click" },
 { "hardware keyclick",   TAG_ADVANCED|TAG_SYSTEM,                "keyclick click speaker" },
 { "keyclick repeats",    TAG_ADVANCED|TAG_SYSTEM,                "keyclick click" },
@@ -437,9 +508,15 @@ static const struct tag_row tag_rows[] = {
 { "usb mode",            TAG_USB|TAG_SYSTEM,                     "usb mass storage" },
 { "usb hid",             TAG_ADVANCED|TAG_USB|TAG_SYSTEM,        "usb hid keyboard remote" },
 { "usb keypad mode",     TAG_ADVANCED|TAG_USB|TAG_SYSTEM,        "usb hid keypad" },
-{ "usb-dac",             TAG_ADVANCED|TAG_USB|TAG_SYSTEM|TAG_SOUND, "usb dac audio sound card computer" },
+{ "usb-dac",             TAG_USB|TAG_SYSTEM|TAG_SOUND,              "usb dac audio sound card computer" },
 { "usb dac output",      TAG_USB|TAG_SYSTEM|TAG_PLAYBACK,        "usb dac audio dongle amp headphone output start automatically" },
 { "debug log usb",       TAG_ADVANCED|TAG_USB|TAG_SYSTEM,        "log debug usb car accessory" },
+{ "bluetooth",           TAG_SYSTEM|TAG_PLAYBACK,                "bluetooth wireless headphones speaker airpods on off" },
+{ "bluetooth on startup", TAG_SYSTEM,                             "bluetooth wireless startup boot automatically" },
+{ "bluetooth auto off",  TAG_SYSTEM|TAG_BATTERY,                 "bluetooth wireless idle off battery" },
+{ "bluetooth codec",     TAG_ADVANCED|TAG_SYSTEM|TAG_SOUND,      "bluetooth wireless codec sbc aptx ldac quality" },
+{ "bluetooth ldac quality", TAG_ADVANCED|TAG_SYSTEM|TAG_SOUND,   "bluetooth wireless ldac bit rate quality kbps" },
+{ "debug log bluetooth", TAG_ADVANCED|TAG_SYSTEM,                "log debug bluetooth wireless pair connect" },
 { "debug log expiry",    TAG_ADVANCED|TAG_SYSTEM,                "log debug switch off expire hours" },
 { "debug log playback",  TAG_ADVANCED|TAG_SYSTEM|TAG_PLAYBACK,   "log debug skip codec error track" },
 { "debug log theme",     TAG_ADVANCED|TAG_SYSTEM|TAG_APPEARANCE, "log debug theme skin font bitmap memory" },
@@ -520,16 +597,6 @@ const char *settings_tag_name(uint16_t tag)
     return NULL;
 }
 
-/* What separates one word from the next. Bytes above 0x7f count as separators,
- * so an accented word still starts a word; over setting names that is close
- * enough and costs no locale machinery. */
-static bool is_word_char(char c)
-{
-    return (c >= '0' && c <= '9')
-        || (c >= 'a' && c <= 'z')
-        || (c >= 'A' && c <= 'Z');
-}
-
 /* True if `query` starts a word in `text`.
  *
  * Deliberately not a plain substring search. "base" occurs inside "database",
@@ -544,22 +611,12 @@ static bool is_word_char(char c)
  * its own. */
 static bool word_prefix_match(const char *text, const char *query)
 {
-    size_t qlen;
-    bool word_start = true;
+    return text && text_match_word(text, query);
+}
 
-    if (!text)
-        return false;
-
-    qlen = strlen(query);
-
-    for (const char *p = text; *p; p++)
-    {
-        if (word_start && strncasecmp(p, query, qlen) == 0)
-            return true;
-        word_start = !is_word_char(*p);
-    }
-
-    return false;
+bool settings_tags_text_match(const char *text, const char *query)
+{
+    return text && query && *query && word_prefix_match(text, query);
 }
 
 bool settings_tags_match(const struct settings_list *setting,

@@ -40,7 +40,7 @@
 #include "panic.h"
 
 /* A drive on the player's own socket is never there for a computer */
-#if (CONFIG_STORAGE & STORAGE_USB)
+#if CONFIG_STORAGE_HAS(USB)
 #define CARDS (NUM_DRIVES - 1)
 #else
 #define CARDS storage_num_drives()
@@ -85,7 +85,7 @@
 #ifdef USB_WRITE_BUFFER_SIZE
 #define WRITE_BUFFER_SIZE USB_WRITE_BUFFER_SIZE
 #else
-#if (CONFIG_STORAGE & STORAGE_SD)
+#if CONFIG_STORAGE_HAS(SD)
 #if CONFIG_USBOTG == USBOTG_AS3525
 /* We'd need to implement multidescriptor dma for sizes >65535 */
 #define WRITE_BUFFER_SIZE (1024*63)
@@ -94,7 +94,7 @@
 #endif /* CONFIG_CPU == AS3525 */
 #else
 #define WRITE_BUFFER_SIZE (1024*24)
-#endif /* (CONFIG_STORAGE & STORAGE_SD) */
+#endif /* CONFIG_STORAGE_HAS(SD) */
 #endif /* USB_WRITE_BUFFER_SIZE */
 
 #define ALLOCATE_BUFFER_SIZE (2*MAX(READ_BUFFER_SIZE,WRITE_BUFFER_SIZE))
@@ -809,7 +809,7 @@ static void usb_storage_transfer_complete(int ep,int dir,int status,int length)
     }
 }
 
-#if (CONFIG_STORAGE & STORAGE_ATA)
+#if CONFIG_STORAGE_HAS(ATA)
 static void usb_storage_send_ata_identify(void)
 {
     unsigned short* identify_info = ata_get_identify();
@@ -1272,6 +1272,8 @@ static void handle_scsi(struct command_block_wrapper* cbw)
             logf("scsi read_capacity16 %d",lun);
 
             if(lun_present) {
+                /* Not every byte of the reply is written below */
+                memset(tb.capacity_data_16, 0, sizeof(struct capacity_16));
                 /* "block count" actually means "number of last block" */
 #ifdef STORAGE_64BIT_SECTOR
                     tb.capacity_data_16->block_count[2] =
@@ -1520,7 +1522,7 @@ static void handle_scsi(struct command_block_wrapper* cbw)
             break;
 #endif /* CONFIG_RTC */
 
-#if (CONFIG_STORAGE & STORAGE_ATA)
+#if CONFIG_STORAGE_HAS(ATA)
     case SAT_ATA_PASSTHROUGH_12:
             if (cbw->command_block[1] == 0x08 &&
                 cbw->command_block[2] == 0x0e &&

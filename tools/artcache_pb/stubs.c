@@ -41,6 +41,7 @@
 #include "database/tagcache.h"
 #include "database/sound_index.h"
 #include "metadata/art_cache.h"
+#include "draw/screen_access.h"
 #include "viewers/text_viewer/txt_source.h"
 #include "viewers/text_viewer/ts_io_core.h"
 #include "artcache_pb.h"
@@ -49,6 +50,10 @@ struct user_settings global_settings;
 
 /* tagcache.c reads one phrase, on a path of the thread this tool replaces */
 unsigned char *language_strings[LANG_LAST_INDEX_IN_ARRAY];
+
+/* color.c, linked for the palette extractor's colour arithmetic: its colour
+ * parsing reads the screens, which the tool never calls */
+struct screen screens[NB_SCREENS];
 
 /* ---- progress ---------------------------------------------------------- *
  *
@@ -278,6 +283,11 @@ unsigned int create_thread(void (*function)(void), void *stack,
     return 0;
 }
 
+unsigned int thread_self(void)
+{
+    return 0;
+}
+
 /* Only a track change arms one, and nothing plays here */
 void timeout_register(struct timeout *tmo, timeout_cb_type callback,
                       int ticks, intptr_t data)
@@ -431,6 +441,10 @@ bool debug_log_enabled(enum debug_log_id id)
     return false;
 }
 
+void debug_log_take_fat_reports(void)
+{
+}
+
 /* A broken invariant in buflib or the pass: stop before writing more */
 void panicf(const char *fmt, ...)
 {
@@ -471,6 +485,10 @@ bool dircache_is_ready(void)
 }
 
 void dircache_wait(void)
+{
+}
+
+void dircache_suspend(void)
 {
 }
 
@@ -529,11 +547,15 @@ bool (*sound_index_genre_of)(uint64_t key, char *buf, size_t size);
 
 /* A file's time as the player reads it: a FAT entry's local time made a
  * number as if it were UTC. Windows turns that local time into UTC with the
- * offset in force now, so adding that offset back gives the player's number
- * exactly. Image stamps are made from these, and the simulator's filesystem
- * layer is the only caller. Trap: the C library's localtime and mktime come
- * out an hour off in summer time, and every image then looks replaced. */
+ * offset in force now. The UCRT's stat keeps that UTC, so adding the offset in
+ * force now gives the player's number; msvcrt's stat turns it back to local
+ * time and then to a number with the summer-time rule of the file's own date,
+ * so the C library's localtime gives it back. Either way round in the wrong
+ * runtime is an hour off for every image dated in the other half of the year,
+ * and those images look replaced. Image stamps are made from these, and the
+ * simulator's filesystem layer is the only caller. */
 #ifdef _WIN32
+#ifdef _UCRT
 static time_t utc_offset_now(void)
 {
     time_t now = time(NULL);
@@ -541,10 +563,21 @@ static time_t utc_offset_now(void)
 
     return _mkgmtime(&local) - now;
 }
+#endif
 
 struct tm *localtime_r(const time_t *t, struct tm *out)
 {
+#ifdef _UCRT
     time_t shifted = *t + utc_offset_now();
+#else
+    /* msvcrt's stat makes the local time a number with the summer-time rule
+     * of the file's own date, so the same rule undoes it */
+    struct tm *local = localtime(t);
+
+    if (local == NULL)
+        return NULL;
+    time_t shifted = _mkgmtime(local);
+#endif
     struct tm *tmp = gmtime(&shifted);
 
     if (tmp == NULL)
@@ -556,5 +589,14 @@ struct tm *localtime_r(const time_t *t, struct tm *out)
 time_t mktime(struct tm *tm)
 {
     return _mkgmtime(tm);
+}
+#endif
+
+#ifdef HAVE_HOTSWAP
+/* A player with a card slot: the mounted player is the one volume there is,
+ * and it is present */
+bool volume_present(int volume)
+{
+    return volume == 0;
 }
 #endif

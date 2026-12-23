@@ -25,6 +25,10 @@ size_t pcmbuf_init(void *bufend);
 void pcmbuf_play_start(void);
 void pcmbuf_play_stop(void);
 void pcmbuf_pause(bool pause);
+/* The next start plays after a quarter second's fill, the codec ahead of
+ * the screen meanwhile: for a station tuned in, which someone is waiting to
+ * hear */
+void pcmbuf_quick_start(void);
 
 /* Track change */
 
@@ -49,6 +53,9 @@ size_t pcmbuf_free(void);
 size_t pcmbuf_get_bufsize(void);
 int pcmbuf_used_descs(void);
 int pcmbuf_descs(void);
+/* Chunks handed to the output so far; it stands still while no sound goes
+ * out */
+unsigned int pcmbuf_chunks_played(void);
 
 /* Fading and channel volume control */
 void pcmbuf_fade(bool fade, bool in);

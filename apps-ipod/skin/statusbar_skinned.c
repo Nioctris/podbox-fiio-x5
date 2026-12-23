@@ -7,6 +7,17 @@
  *
  * The skinned status bar (.sbs): drives a skin file as the status bar,
  * including the title text and icon other screens set.
+ *
+ * Parts, in order:
+ *   - the title and icon screens set, and what the loaded bar uses (%Lt,
+ *     %LH, %Lm, %Lb), recorded as it is parsed
+ *   - sb_process(): a bar loaded or unloaded
+ *   - the UI viewport (%Vi) other screens draw into, and its switches
+ *   - sb_skin_update(): the bar's refresh, throttled by update_delay, and
+ *     the hold that defers refreshes while leaving a full-screen skin
+ *   - the busy indicators (%lh, %lb, %lw) and the tick that animates them
+ *     on an otherwise still screen
+ *   - sb_create_from_settings(): the built-in bar for no .sbs
  ****************************************************************************/
 
 #include "config.h"
@@ -51,6 +62,7 @@ static enum themable_icons sbs_icon[NB_SCREENS];
 static bool sbs_loaded[NB_SCREENS] = { false };
 
 void sb_set_info_vp(enum screen_type screen, OFFSETTYPE(char*) label);
+void sb_unset_info_vp(enum screen_type screen, OFFSETTYPE(char*) label);
 
 bool sb_set_title_text(const char* title, enum themable_icons icon, enum screen_type screen)
 {
@@ -140,9 +152,10 @@ void sb_process(enum screen_type screen, struct wps_data *data, bool preprocess)
         * not part of the statusbar,
         * hence .sbs's without any other vps are unsupported*/
         struct skin_viewport *vp = skin_find_item(VP_DEFAULT_LABEL_STRING, SKIN_FIND_VP, data);
-        struct skin_element *tree = SKINOFFSETTOPTR(get_skin_buffer(data), data->tree);
+        char *buf = get_skin_buffer(data);
+        struct skin_element *tree = buf ? SKINOFFSETTOPTR(buf, data->tree) : NULL;
         struct skin_element *next_vp = NULL;
-        if (tree) next_vp = SKINOFFSETTOPTR(get_skin_buffer(data), tree->next);
+        if (tree) next_vp = SKINOFFSETTOPTR(buf, tree->next);
 
         if (vp)
         {
@@ -165,15 +178,23 @@ static OFFSETTYPE(char*) oldinfovp_label[NB_SCREENS];
 /* Take a UI viewport switch: the theme is toggled, which clears the title.
  * The list on screen keeps it, so put it back, or a skin choosing its viewport
  * by %Lt chooses again from no title and switches once more on the next draw,
- * which draws unskinned. */
+ * which draws unskinned. A screen opened and not yet sent stays owed: the
+ * theme going off drops what is owed, and the screen would then reach the
+ * panel only where something else is drawn over it. */
 static void sb_switch_info_vp(enum screen_type screen)
 {
     const char *title = sbs_title[screen];
     enum themable_icons icon = sbs_icon[screen] - 2;
+    bool owed = skin_owes_whole(screen);
+    bool opened = skin_owes_opened(screen);
 
     oldinfovp_label[screen] = infovp_label[screen];
     viewportmanager_theme_enable(screen, false, NULL);
     viewportmanager_theme_undo(screen, true);
+    if (opened)
+        skin_mark_opened(screen);
+    else if (owed)
+        skin_mark_dirty(screen);
     sb_set_title_text(title, icon, screen);
 }
 
@@ -182,11 +203,28 @@ void sb_set_info_vp(enum screen_type screen, OFFSETTYPE(char*) label)
     infovp_label[screen] = label;
 }
 
+/* Revert to the default UI viewport if label is the one currently selected,
+ * used when the %VI selecting it ends up in a hidden conditional branch */
+void sb_unset_info_vp(enum screen_type screen, OFFSETTYPE(char*) label)
+{
+    struct wps_data *data = skin_get_gwps(CUSTOM_STATUSBAR, screen)->data;
+    char *skin_buffer = get_skin_buffer(data);
+    if (!skin_buffer)               /* unloaded: see skin_find_item() */
+        return;
+    char *cur_label = SKINOFFSETTOPTR(skin_buffer, infovp_label[screen]);
+    char *new_label = SKINOFFSETTOPTR(skin_buffer, label);
+
+    if (cur_label && new_label && !strcmp(cur_label, new_label))
+        infovp_label[screen] = VP_DEFAULT_LABEL;
+}
+
 struct viewport *sb_skin_get_info_vp(enum screen_type screen)
 {
     if (sbs_loaded[screen] == false)
         return NULL;
     struct wps_data *data = skin_get_gwps(CUSTOM_STATUSBAR, screen)->data;
+    if (!get_skin_buffer(data))     /* unloaded: see skin_find_item() */
+        return NULL;
     struct skin_viewport *vp = NULL;
     char *label;
     if (oldinfovp_label[screen] &&
@@ -242,6 +280,36 @@ int sb_get_backdrop(enum screen_type screen)
         return -1;
 }
 static bool force_waiting = false;
+static bool holding, owed;
+
+void sb_skin_hold(void)
+{
+    holding = true;
+}
+
+bool sb_skin_owe(void)
+{
+    if (!holding)
+        return false;
+    owed = true;
+    return true;
+}
+
+void sb_skin_release(void)
+{
+    if (!holding)
+        return;
+    FOR_NB_SCREENS(i)
+        sb_skin_update(i, true);
+}
+
+bool sb_skin_prefilter(void)
+{
+    struct wps_data *data = skin_get_gwps(CUSTOM_STATUSBAR, SCREEN_MAIN)->data;
+
+    return data->wps_loaded && skin_albumart_prefilter(data);
+}
+
 /* A scrolling %wt's next step is due: sb_busy_tick() woke the UI for it */
 static bool textbox_waiting = false;
 /* The main screen's bar, as the UI thread last found it, for the tick to read:
@@ -254,6 +322,14 @@ void sb_skin_update(enum screen_type screen, bool force)
     int i = screen;
     if (screen == SCREEN_MAIN)
         sb_main_data = data;
+    /* The first update after a hold is the screen arrived at: it pays what
+     * the hold owes, whatever it was asked for */
+    if (holding)
+    {
+        holding = false;
+        force |= owed;
+        owed = false;
+    }
     if (!data->wps_loaded)
         return;
     /* A step of the box alone, not the bar, unless the bar is due as well */
@@ -386,8 +462,8 @@ static void sb_busy_tick(void)
 
     /* Somebody is already driving the UI. The action loop is turning over and
      * the bar refreshes with it, so a wakeup here animates nothing and only
-     * lengthens the queue the wheel's own events are waiting in -- which is
-     * what made scrolling drag while the database was building.
+     * lengthens the queue the wheel's own events are waiting in, which drags
+     * scrolling while the database builds.
      *
      * Before was_busy is touched, deliberately: a fall that happens while the
      * user is scrolling is not lost, it is just handled on the next idle tick. */
@@ -408,8 +484,7 @@ static void sb_busy_tick(void)
      * is a dynamic tag, so the ordinary non-static refresh redraws it and the
      * dirty-rect flush transfers its rectangle alone. A full update repaints the
      * whole bar, backdrop composite included -- what a track change needs, and
-     * far more than a spinner frame does. Asking for one every frame is what
-     * made lists drag.
+     * far more than a spinner frame does: one every frame drags lists.
      *
      * The last poke is the exception and needs more. A tag that stops
      * producing text is not a change the engine notices, so its line is not

@@ -44,6 +44,8 @@
 #include "mp3data.h"
 #include "metadata_common.h"
 #include "metadata_parsers.h"
+#include "series_part.h"
+#include "media_kind.h"
 #include "misc.h"
 
 static unsigned long unsync(unsigned long b0,
@@ -85,8 +87,21 @@ static const char* const genres[] = {
     "BritPop", "Negerpunk", "Polsk Punk", "Beat", "Christian Gangsta Rap",
     "Heavy Metal", "Black Metal", "Crossover", "Contemporary Christian",
     "Christian Rock", "Merengue", "Salsa", "Thrash Metal", "Anime", "Jpop",
-    "Synthpop"
+    "Synthpop",
+    /* Winamp 5.6 extensions, 148-191, named as FFmpeg's ff_id3v1_genre_str */
+    "Abstract", "Art Rock", "Baroque", "Bhangra", "Big Beat", "Breakbeat",
+    "Chillout", "Downtempo", "Dub", "EBM", "Eclectic", "Electro",
+    "Electroclash", "Emo", "Experimental", "Garage", "Global", "IDM",
+    "Illbient", "Industro-Goth", "Jam Band", "Krautrock", "Leftfield",
+    "Lounge", "Math Rock", "New Romantic", "Nu-Breakz", "Post-Punk",
+    "Post-Rock", "Psytrance", "Shoegaze", "Space Rock", "Trop Rock",
+    "World Music", "Neoclassical", "Audiobook", "Audio Theatre",
+    "Neue Deutsche Welle", "Podcast", "Indie Rock", "G-Funk", "Dubstep",
+    "Garage Rock", "Psybient"
 };
+
+/* The table must end at genre 191 */
+typedef char id3_genres_end_at_191[ARRAYLEN(genres) == 192 ? 1 : -1];
 
 char* id3_get_num_genre(unsigned int genre_num)
 {
@@ -523,6 +538,22 @@ static int parsembtid( struct mp3entry* entry, char* tag, int bufferpos )
     return bufferpos;
 }
 
+/* MVIN, iTunes' movement number: "2" or "2/7". Nothing of it is kept. */
+static int parsemvin( struct mp3entry* entry, char* tag, int bufferpos )
+{
+    (void)bufferpos;
+    series_part_text(tag, entry);
+    return tag - entry->id3v2buf;
+}
+
+/* TMED, the media type. Nothing of it is kept. */
+static int parsetmed( struct mp3entry* entry, char* tag, int bufferpos )
+{
+    (void)bufferpos;
+    media_kind_text(tag, entry);
+    return tag - entry->id3v2buf;
+}
+
 static const struct tag_resolver taglist[] = {
     { "TPE1", 4, offsetof(struct mp3entry, artist), NULL, false },
     { "TP1",  3, offsetof(struct mp3entry, artist), NULL, false },
@@ -552,6 +583,9 @@ static const struct tag_resolver taglist[] = {
     { "PIC",  3, 0, &parsealbumart, true },
 #endif
     { "TXXX", 4, 0, &parseuser, false },
+    { "MVIN", 4, 0, &parsemvin, false },
+    { "TMED", 4, 0, &parsetmed, false },
+    { "TMT",  3, 0, &parsetmed, false },
     { "RVA2", 4, 0, &parserva2, true },
     { "UFID", 4, 0, &parsembtid, false },
 };
@@ -1100,7 +1134,11 @@ retry_with_limit:
 
             if(flags & 0x000c) /* Compression or encryption */
             {
-                /* Skip it */
+                /* Skip it. A length past the tag's end ends the walk: on
+                   the iPod one of 2 GB or more is negative, and would seek
+                   backwards */
+                if (framelen < 0 || framelen > size)
+                    return;
                 size -= framelen;
                 lseek(fd, framelen, SEEK_CUR);
                 continue;

@@ -153,6 +153,7 @@ static ICODE_ATTR int ata_wait_intrq(void)
         if (IDE0_CFG & IDE_CFG_INTRQ)
             return 1;
         ata_keep_active();
+        /* Yields, never sleeps: see wait_for_bsy() in ata.c */
         yield();
     } while (TIME_BEFORE(current_tick, timeout));
 

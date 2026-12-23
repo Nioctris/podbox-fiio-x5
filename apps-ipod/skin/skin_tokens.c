@@ -54,7 +54,7 @@
 #include "crc32.h"
 #include "widgets/splash.h"
 #include "file.h"
-#if (CONFIG_STORAGE & STORAGE_ATA)
+#if CONFIG_STORAGE_HAS(ATA)
 #include "ata.h" /* ata_disk_isssd() */
 #endif
 #include "audio/ab_repeat.h"
@@ -71,6 +71,7 @@
 #include "tdspeed.h"
 #include "draw/viewport.h"
 #include "database/tagcache.h"
+#include "database/db_names.h"
 
 #include "wps_internals.h"
 #include "custom_tokens.h"
@@ -85,6 +86,11 @@
 #include "widgets/option_select.h"
 #include "screens/playback/wps.h"
 #include "screens/browse/book_shelf.h"  /* %prb, %pbp */
+#include "screens/playback/quick_screen.h"  /* %Qkt, %Qkl, %Qkr, %Qkb */
+#include "skin_radio.h"             /* %tf, %Tn, ... */
+#ifdef HAVE_BLUETOOTH
+#include "bluetooth/bt.h"            /* %Bt */
+#endif
 
 #define NOINLINE __attribute__ ((noinline))
 
@@ -222,7 +228,7 @@ static void plpct_estimate(const struct mp3entry *id3, unsigned long elapsed_ms,
 {
     unsigned long frac = 0;  /* 0..1000 through the current track */
     if (id3->length)
-        frac = MIN(1000UL, 1000UL * elapsed_ms / id3->length);
+        frac = MIN(1000UL, (unsigned long)(1000ULL * elapsed_ms / id3->length));
     *elapsed_s = (unsigned long)(index - 1) * 1000 + frac;
     *total_s   = (unsigned long)amount * 1000;
 }
@@ -264,7 +270,7 @@ static void plpct_scan(void)
     struct playlist_track_info info;
 
     struct mp3entry *tmp = &plpct_id3;
-#if (CONFIG_STORAGE & STORAGE_ATA) /* Harddrive estimate length based on filesize */
+#if CONFIG_STORAGE_HAS(ATA) /* Harddrive estimate length based on filesize */
     unsigned int last_afmt = AFMT_UNKNOWN;
     uint32_t last_bps = 0;
 #endif
@@ -282,7 +288,7 @@ static void plpct_scan(void)
         if (plpct_db_minutes(info.filename, &plpct.track_mins[slot]))
             continue;
 
-#if (CONFIG_STORAGE & STORAGE_ATA) /* Harddrive */
+#if CONFIG_STORAGE_HAS(ATA) /* Harddrive */
         int fd = open(info.filename, O_RDONLY);
         if (fd >= 0)
         {
@@ -295,8 +301,11 @@ static void plpct_scan(void)
                     || amount <= 50 || (amount <= 250 && ata_disk_isssd()))
                     /* TODO tune this for harddisk devices */
                 {
+                    /* a song under a second or a damaged header has a
+                       length of 0, which the rate below divides by */
                     if (get_metadata_afmt(tmp, fd, info.filename, afmt,
-                        METADATA_EXCLUDE_ID3_PATH | METADATA_EXCLUDE_NORMALIZE))
+                        METADATA_EXCLUDE_ID3_PATH | METADATA_EXCLUDE_NORMALIZE)
+                        && tmp->length > 0)
                     {
                         secs = tmp->length / 1000;
                         last_bps = (uint32_t)((uint64_t)size * 1000 / tmp->length);
@@ -397,15 +406,17 @@ const char *get_cuesheetid3_token(struct wps_token *token, struct mp3entry *id3,
     switch (token->type)
     {
         case SKIN_TOKEN_METADATA_ARTIST:
-            return *track->performer ? track->performer : NULL;
+            return track->performer ? cue_text(cue, track->performer) : NULL;
         case SKIN_TOKEN_METADATA_COMPOSER:
-            return *track->songwriter ? track->songwriter : NULL;
+            return track->songwriter ? cue_text(cue, track->songwriter) : NULL;
         case SKIN_TOKEN_METADATA_ALBUM:
             return *cue->title ? tag_trim(cue->title, buf, buf_size) : NULL;
         case SKIN_TOKEN_METADATA_ALBUM_ARTIST:
             return *cue->performer ? cue->performer : NULL;
         case SKIN_TOKEN_METADATA_TRACK_TITLE:
-            return *track->title ? tag_trim(track->title, buf, buf_size) : NULL;
+            return track->title
+                   ? tag_trim(cue_text(cue, track->title), buf, buf_size)
+                   : NULL;
         case SKIN_TOKEN_METADATA_TRACK_NUMBER:
             snprintf(buf, buf_size, "%d/%d",
                      cue->curr_track_idx+offset_tracks+1, cue->track_count);
@@ -464,7 +475,7 @@ const char *get_id3_token(struct wps_token *token, struct mp3entry *id3,
             case SKIN_TOKEN_METADATA_ALBUM:
                 return tag_trim(id3->album, buf, buf_size);
             case SKIN_TOKEN_METADATA_ALBUM_ARTIST:
-                return id3->albumartist;
+                return db_names_display(id3->albumartist, buf, buf_size);
             case SKIN_TOKEN_METADATA_GROUPING:
                 return id3->grouping;
             case SKIN_TOKEN_METADATA_GENRE:
@@ -573,9 +584,10 @@ const char *get_id3_token(struct wps_token *token, struct mp3entry *id3,
                 {
                     if (limit == TOKEN_VALUE_ONLY)
                         limit = 100; /* make it a percentage */
-                    *intval = limit * elapsed / length + 1;
+                    *intval = (uint64_t)limit * elapsed / length + 1;
                 }
-                snprintf(buf, buf_size, "%lu", 100 * elapsed / length);
+                snprintf(buf, buf_size, "%lu",
+                         (unsigned long)(100ULL * elapsed / length));
                 return buf;
 
             case SKIN_TOKEN_PLAYLIST_ELAPSED_PERCENT:
@@ -688,6 +700,20 @@ const char *get_id3_token(struct wps_token *token, struct mp3entry *id3,
  * track change. */
 static struct mp3entry offset_id3;
 
+/* While a %Vp pass runs, the offset offset_id3 was last looked up for, and
+ * what that lookup gave: a row's tags all read one offset, so the row costs
+ * one peek and one lookup. 0 is no offset, since offset 0 never peeks. */
+static bool offset_memo_on;
+static int offset_memo;
+static bool offset_memo_found;
+static char *offset_memo_fname;
+
+void skin_tokens_offset_memo(bool on)
+{
+    offset_memo_on = on;
+    offset_memo = 0;
+}
+
 static struct mp3entry* get_mp3entry_from_offset(int offset, char **filename)
 {
     struct mp3entry* pid3 = NULL;
@@ -701,6 +727,12 @@ static struct mp3entry* get_mp3entry_from_offset(int offset, char **filename)
         pid3 = state->id3;
     else if (offset == 1 && state->nid3)
         pid3 = state->nid3;
+    else if (offset_memo_on && offset == offset_memo)
+    {
+        *filename = offset_memo_fname;
+        if (offset_memo_found)
+            pid3 = &offset_id3;
+    }
     else if (audio_status() & AUDIO_STATUS_PLAY)
     {
         struct mp3entry *bufid3 = &offset_id3;
@@ -720,6 +752,12 @@ static struct mp3entry* get_mp3entry_from_offset(int offset, char **filename)
             /* ensure *filename gets the path, audio_peek_track() cleared it */
             fname = playlist_peek(offset, bufid3->path, sizeof(bufid3->path));
             *filename = (char*)fname;
+        }
+        if (offset_memo_on)
+        {
+            offset_memo = offset;
+            offset_memo_found = pid3 != NULL;
+            offset_memo_fname = (char*)fname;
         }
     }
 
@@ -867,6 +905,9 @@ static int NOINLINE get_strfind_value(struct gui_wps *gwps,
      * arrives without one today; a tag whose arguments are all optional
      * would. */
     if (!element || !SKINOFFSETTOPTR(skinbuffer, element->params)) return -1;
+    /* these text tags nest through their arguments as %if() does, each
+     * level with a MAX_PATH buffer: give up rather than overflow */
+    if (thread_stack_left() < SKIN_IF_TAG_STACK_RESERVE) return -1;
     struct skin_tag_parameter *params =
             SKINOFFSETTOPTR(skinbuffer, element->params);
 
@@ -904,6 +945,7 @@ static const char* NOINLINE get_pad_value(struct gui_wps *gwps,
      * the recursion hands buf_size on unchanged -- but that is a proof spanning
      * four functions, and this one comparison means nobody has to redo it. */
     if (buf_size <= 0) return NULL;
+    if (thread_stack_left() < SKIN_IF_TAG_STACK_RESERVE) return NULL;
     struct skin_tag_parameter *params =
             SKINOFFSETTOPTR(skinbuffer, element->params);
 
@@ -981,6 +1023,7 @@ static const char* NOINLINE get_trim_value(struct gui_wps *gwps,
 
     if (!element || !SKINOFFSETTOPTR(skinbuffer, element->params)) return NULL;
     if (buf_size <= 0) return NULL;
+    if (thread_stack_left() < SKIN_IF_TAG_STACK_RESERVE) return NULL;
     struct skin_tag_parameter *params =
             SKINOFFSETTOPTR(skinbuffer, element->params);
 
@@ -1032,6 +1075,7 @@ static const char* NOINLINE get_wordwrap_token_value(struct gui_wps *gwps,
     struct font *pf;
 
     if (!element || !SKINOFFSETTOPTR(skinbuffer, element->params)) return NULL;
+    if (thread_stack_left() < SKIN_IF_TAG_STACK_RESERVE) return NULL;
     struct skin_tag_parameter *params =
             SKINOFFSETTOPTR(skinbuffer, element->params);
 
@@ -1122,6 +1166,9 @@ static const char* NOINLINE get_lif_token_value(struct gui_wps *gwps,
     int a = lif->num_options;
     int b;
     bool number_set = true;
+    /* %if()s nest through their arguments: give up rather than overflow */
+    if (thread_stack_left() < SKIN_IF_TAG_STACK_RESERVE)
+        return NULL;
     struct wps_token *liftoken = SKINOFFSETTOPTR(get_skin_buffer(gwps->data), lif->token);
     const char* out_text = get_token_value(gwps, liftoken, offset, buf, buf_size, &a);
     if (a == -1 && liftoken->type != SKIN_TOKEN_VOLUME)
@@ -1673,6 +1720,8 @@ const char *get_token_value(struct gui_wps *gwps,
                                    (char*)P2STR(ID2P(token->value.i)) : "<ERR>";
 
         case SKIN_TOKEN_PLAYLIST_ENTRIES:
+            if (wps_line_in_showing())
+                return NULL;
             numeric_ret = playlist_amount();
             itoa_buf(buf, buf_size, numeric_ret);
             numeric_buf = buf;
@@ -1737,6 +1786,27 @@ const char *get_token_value(struct gui_wps *gwps,
              * where a number would pick the branch by the track's place.
              * %if still compares it as a number, from the text. */
             itoa_buf(buf, buf_size, n);
+            return buf;
+        }
+        case SKIN_TOKEN_LIST_ITEM_DISC:
+        {
+            struct listitem *li = (struct listitem *)SKINOFFSETTOPTR(get_skin_buffer(data), token->value.data);
+            if (!li) return NULL;
+            int n = skinlist_get_item_disc(li->offset, li->wrap);
+            if (n <= 0)
+                return NULL;
+            /* Text only, as %Lp is */
+            itoa_buf(buf, buf_size, n);
+            return buf;
+        }
+        case SKIN_TOKEN_LIST_ITEM_LENGTH:
+        {
+            struct listitem *li = (struct listitem *)SKINOFFSETTOPTR(get_skin_buffer(data), token->value.data);
+            if (!li) return NULL;
+            long ms = skinlist_get_item_length(li->offset, li->wrap);
+            if (ms <= 0)
+                return NULL;
+            format_time(buf, buf_size, ms);
             return buf;
         }
         case SKIN_TOKEN_LIST_ITEM_VALUE:
@@ -1816,10 +1886,15 @@ const char *get_token_value(struct gui_wps *gwps,
             return browser_showing_art() ? "a" : "";
         case SKIN_TOKEN_LIST_NEEDS_SCROLLBAR:
             return skinlist_needs_scrollbar(gwps->display->screen_type) ? "s" : "";
+        /* Line In plays no playlist: these would describe the last one */
         case SKIN_TOKEN_PLAYLIST_NAME:
+            if (wps_line_in_showing())
+                return NULL;
             return playlist_name(NULL, buf, buf_size);
 
         case SKIN_TOKEN_PLAYLIST_POSITION:
+            if (wps_line_in_showing())
+                return NULL;
             numeric_ret = playlist_get_display_index()+offset;
             itoa_buf(buf, buf_size, numeric_ret);
             numeric_buf = buf;
@@ -1831,7 +1906,7 @@ const char *get_token_value(struct gui_wps *gwps,
             /* The playback thread creates a playlist before it adds any
              * indices to it, so a skin update landing in that window sees
              * an empty one -- draw nothing rather than divide by zero. */
-            if (playlist_amt <= 0)
+            if (playlist_amt <= 0 || wps_line_in_showing())
                 return NULL;
 
             int current_pos = playlist_get_display_index() + offset;
@@ -2044,10 +2119,17 @@ const char *get_token_value(struct gui_wps *gwps,
         case SKIN_TOKEN_PEAKMETER_RIGHT:
         {
             int left, right, val;
-            peak_meter_current_vals(&left, &right);
+            if (token->value.i) /* %pL(vu) */
+                peak_meter_vu_vals(&left, &right);
+            else
+                peak_meter_current_vals(&left, &right);
             val = token->type == SKIN_TOKEN_PEAKMETER_LEFT ?
                     left : right;
-            val = peak_meter_scale_value(val, limit==1 ? MAX_PEAK : limit);
+            /* Bare, or as %if's value with no scale, it reads 0..MAX_PEAK:
+             * the number the tag shows as text. */
+            if (limit == 1 || limit == TOKEN_VALUE_ONLY)
+                limit = MAX_PEAK;
+            val = peak_meter_scale_value(val, limit);
             numeric_ret = val;
             itoa_buf(buf, buf_size, numeric_ret);
             data->peak_meter_enabled = true;
@@ -2147,6 +2229,35 @@ const char *get_token_value(struct gui_wps *gwps,
                 *intval = (int)((current_tick / frame_ticks) % frames) + 1;
             }
             return "a";
+        case SKIN_TOKEN_SCRUBBING:
+            return wps_scrubbing() ? "s" : NULL;
+        case SKIN_TOKEN_QS_BUTTON_TOP:
+        case SKIN_TOKEN_QS_BUTTON_LEFT:
+        case SKIN_TOKEN_QS_BUTTON_RIGHT:
+        case SKIN_TOKEN_QS_BUTTON_BOTTOM:
+        {
+            enum quickscreen_button b = quickscreen_side_button(
+                token->type == SKIN_TOKEN_QS_BUTTON_TOP ? QUICKSCREEN_TOP :
+                token->type == SKIN_TOKEN_QS_BUTTON_LEFT ? QUICKSCREEN_LEFT :
+                token->type == SKIN_TOKEN_QS_BUTTON_RIGHT ? QUICKSCREEN_RIGHT :
+                QUICKSCREEN_BOTTOM);
+            itoa_buf(buf, buf_size, b);
+            numeric_ret = b + 1;
+            numeric_buf = buf;
+            goto gtv_ret_numeric_tag_info;
+        }
+        case SKIN_TOKEN_BLUETOOTH_STATUS:
+        {
+#ifdef HAVE_BLUETOOTH
+            int bt = bt_get_status_level();
+#else
+            int bt = 0;
+#endif
+            itoa_buf(buf, buf_size, bt);
+            numeric_ret = bt + 1;
+            numeric_buf = buf;
+            goto gtv_ret_numeric_tag_info;
+        }
         case SKIN_TOKEN_BUTTON_VOLUME:
             if (global_status.last_volume_change &&
                 TIME_BEFORE(current_tick, global_status.last_volume_change +
@@ -2253,7 +2364,7 @@ const char *get_token_value(struct gui_wps *gwps,
             goto gtv_ret_numeric_tag_info;
         }
         case SKIN_TOKEN_HAVE_TUNER:
-            return NULL;
+            return "t";   /* the radio's stations */
         case SKIN_TOKEN_HAVE_RECORDING:
             return NULL;
 
@@ -2301,6 +2412,10 @@ const char *get_token_value(struct gui_wps *gwps,
             {
                 return get_rtc_token_value(token, buf, buf_size, intval);
             }
+            if (token->type >= SKIN_TOKEN_TUNER_TUNED
+                && token->type <= SKIN_TOKEN_RDS_TEXT)
+                return radio_skin_token(token, offset, buf, buf_size, limit,
+                                        intval);
             /* Anything left must use the current id3 if not found returns NULL */
             return try_id3_token(token, offset, buf, buf_size, limit, intval);
         }

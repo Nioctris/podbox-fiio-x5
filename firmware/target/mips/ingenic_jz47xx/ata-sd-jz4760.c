@@ -44,7 +44,7 @@
 #define SD_AUTO_CLOCK 1
 
 /* A drive on the USB socket comes after the slots */
-#if (CONFIG_STORAGE & STORAGE_USB)
+#if CONFIG_STORAGE_HAS(USB)
 #define SD_SLOTS (NUM_DRIVES - 1)
 #else
 #define SD_SLOTS NUM_DRIVES
@@ -1990,7 +1990,7 @@ int sd_event(long id, intptr_t data)
 #endif /* HAVE_HOTSWAP */
     default:
         rc = storage_event_default_handler(id, data, last_disk_activity,
-                                           STORAGE_SD);
+                                           STORAGE_SD_BIT);
         break;
     }
 

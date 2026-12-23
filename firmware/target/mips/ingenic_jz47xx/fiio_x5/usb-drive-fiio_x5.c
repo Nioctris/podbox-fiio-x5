@@ -417,5 +417,5 @@ int usbdrive_event(long id, intptr_t data)
     if (id == SYS_HOTSWAP_INSERTED || id == SYS_HOTSWAP_EXTRACTED)
         return 0;
     return storage_event_default_handler(id, data, last_activity,
-                                         STORAGE_USB);
+                                         STORAGE_USB_BIT);
 }

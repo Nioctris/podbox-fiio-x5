@@ -45,7 +45,8 @@
 #include "files/path_list.h"
 #include "files/filetypes.h"
 #include "system/bg_task.h"         /* a file gone: the walk again */
-#include "strnatcmp.h"
+#include "system/collate.h"
+#include "system/text_match.h"
 #include "root_menu.h"
 #include "browser_flat.h"
 
@@ -85,8 +86,8 @@ static int compare_files(const void *a, const void *b)
     int x = *(const int *)a, y = *(const int *)b;
     int order = flat_images ? global_settings.sort_images
                             : global_settings.sort_documents;
-    int by_name = strnatcasecmp(path_list_leaf(&list, x),
-                                path_list_leaf(&list, y));
+    int by_name = collate_natcmp(path_list_leaf(&list, x),
+                                 path_list_leaf(&list, y));
 
     if (order == FLAT_SORT_NEWEST && flat_time(x) != flat_time(y))
         return flat_time(x) < flat_time(y) ? 1 : -1;
@@ -196,7 +197,7 @@ static int search_scan(const char *query, void *ctx)
     (void)ctx;
     match_ct = 0;
     for (int i = 0; query[0] && i < list.count && match_ct < MAX_MATCHES; i++)
-        if (strcasestr(path_list_leaf(&list, i), query))
+        if (text_match(path_list_leaf(&list, i), query))
             matches[match_ct++] = i;
     return match_ct;
 }
@@ -299,7 +300,10 @@ static int types_run(void)
 
     while (1)
     {
+        /* The list read again after a viewer can be empty */
         fill_types();
+        if (type_ct == 0)
+            return GO_TO_PREVIOUS;
         simplelist_info_init(&info, str(LANG_SORT_TYPE), type_ct, NULL);
         info.get_name = type_name;
         info.get_icon = type_icon;

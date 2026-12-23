@@ -20,6 +20,7 @@
 enum skinnable_screens {
     CUSTOM_STATUSBAR,
     WPS,
+    FM_SCREEN,          /* the radio tuner's, from the theme's .fms */
 
     SKINNABLE_SCREENS_COUNT
 };
@@ -51,6 +52,14 @@ void skin_mark_dirty_rect(enum screen_type screen, int x, int y, int w, int h);
  * there since the last flush. */
 bool skin_dirty_rect_intersects(enum screen_type screen,
                                 int x, int y, int w, int h);
+/* Whether a whole screen is owed: one is drawn in the framebuffer that the
+ * panel has not been sent. */
+bool skin_owes_whole(enum screen_type screen);
+/* A screen just opened is owed whole, its status bar drawn and its rows
+ * still to come: what it lists may take a while to load. Marked by the
+ * activity that opened it, until the screen is sent. */
+void skin_mark_opened(enum screen_type screen);
+bool skin_owes_opened(enum screen_type screen);
 /* Take the pending-flush flag for a screen: says whether one is owed, and
  * clears it. Named for the clearing rather than the answer -- the caller is
  * taking responsibility for the flush, and one site calls it for that alone
@@ -60,7 +69,8 @@ bool skin_take_dirty(enum screen_type screen);
  * SKIN_MAX_DIRTY_RECTS of them to `out`. Returns how many, 0 if none. */
 int skin_take_dirty_rects(enum screen_type screen,
                           struct skin_dirty_rect *out);
-/* Hold off the flush while something else owns the screen */
+/* Hold off the flush while something else owns the screen. Holds nest: each
+ * true is released by one false. */
 void skin_inhibit_flush(bool inhibit);
 bool skin_flush_inhibited(void);
 /* Draw scrolling lines static while something sits on top of the skin: the
@@ -93,6 +103,9 @@ void skin_backdrop_load_setting(void);
 void skin_backdrop_unload(int backdrop_id);
 #define BACKDROP_BUFFERNAME "#backdrop_buffer#"
 void skin_backdrop_set_buffer(int backdrop_id, struct skin_viewport *svp);
+/* Moves each time a backdrop buffer is loaded or freed, after which no %VB
+ * viewport may keep what it last drew there */
+unsigned skin_backdrop_generation(void);
 
 /* do the button loop as often as required for the peak meters to update
  * with a good refresh rate.
@@ -100,7 +113,13 @@ void skin_backdrop_set_buffer(int backdrop_id, struct skin_viewport *svp);
  */
 int skin_wait_for_action(enum skinnable_screens skin, int context, int timeout);
 
+/* Whether anyone sees the screen's moving parts: the LCD awake with its
+ * light on, or TV out showing it whatever the player's own light does */
+bool skin_screen_seen(void);
+
 struct gui_wps *skin_get_gwps(enum skinnable_screens skin, enum screen_type screen);
+struct gui_wps *skin_get_gwps_loaded(enum skinnable_screens skin,
+                                     enum screen_type screen);
 void gui_sync_skin_init(void);
 
 

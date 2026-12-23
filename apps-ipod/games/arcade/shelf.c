@@ -43,6 +43,7 @@
 #include "widgets/splash.h"
 #include "widgets/dialog_prose.h"
 #include "draw/img_filter.h"
+#include "draw/transition.h"
 #include "screens/browse/browser.h"      /* browser_set_showing_art */
 #include "files/file_index.h"
 #include "files/path_list.h"
@@ -111,9 +112,14 @@ static bool read_cart(const char *path, struct cart *c)
     if (fd < 0)
         return false;
     memset(c, 0, sizeof(*c));
+    off_t size = ffilesize(fd);
     while (read(fd, hd, 8) == 8) {
         uint32_t len = le32(hd + 4);
         off_t at = lseek(fd, 0, SEEK_CUR);
+        /* the chunk and its CRC inside the file, so the walk moves on */
+        if (at < 0 || at > size || size - at < 4 ||
+            len > (uint32_t)(size - at) - 4)
+            break;
         if (!ok && memcmp(hd, "PBG1", 4))
             break;
         if (!memcmp(hd, "PBG1", 4)) {
@@ -125,9 +131,9 @@ static bool read_cart(const char *path, struct cart *c)
         } else if (!memcmp(hd, "META", 4)) {
             c->meta_at = (uint32_t)at;
             c->meta_len = len;
-            if (read(fd, meta, MIN(len, sizeof(meta))) > 0)
-                meta_text(meta, MIN(len, sizeof(meta)), 1, c->name,
-                          sizeof(c->name));
+            ssize_t n = read(fd, meta, MIN(len, sizeof(meta)));
+            if (n > 0)
+                meta_text(meta, (uint32_t)n, 1, c->name, sizeof(c->name));
         } else if (!memcmp(hd, "LOGO", 4)) {
             c->logo_at = (uint32_t)at;
             c->logo_len = len;
@@ -191,6 +197,7 @@ static struct
 {
     int cart;                       /* -1 empty */
     uint32_t filter_hash;
+    int ask_w, ask_h;               /* the row it was fitted to */
     int w, h;
     fb_data px[LOGO_PX];
 } slots[LOGO_SLOTS];
@@ -217,8 +224,63 @@ static uint32_t read_at(const char *path, uint32_t at, void *buf,
     return n < 0 ? 0 : (uint32_t)n;
 }
 
-/* Cart c's logo into slot s; false when it has none, or it is damaged */
-static bool logo_load(int c, int s, const struct img_filter *filter)
+/* A logo at half size, each 2x2 block averaged: pixel art stays square,
+ * where any other ratio blurs it */
+static void logo_halve(uint32_t *rgb, int *w, int *h)
+{
+    int hw = *w / 2, hh = *h / 2;
+    for (int y = 0; y < hh; y++)
+        for (int x = 0; x < hw; x++)
+        {
+            const uint32_t *p = rgb + 2 * y * *w + 2 * x;
+            uint32_t r = 0, g = 0, b = 0;
+            for (int k = 0; k < 4; k++)
+            {
+                uint32_t v = p[(k >> 1) * *w + (k & 1)];
+                r += v >> 16 & 0xff;
+                g += v >> 8 & 0xff;
+                b += v & 0xff;
+            }
+            rgb[y * hw + x] = (r + 2) / 4 << 16 | (g + 2) / 4 << 8
+                              | (b + 2) / 4;
+        }
+    *w = hw;
+    *h = hh;
+}
+
+/* A logo down to tw x th, each pixel the average of the block of the
+ * original it covers: for a cell that halving would leave a quarter empty,
+ * where a whole logo a little soft beats a sharp one too small */
+static void logo_fit(uint32_t *rgb, int *w, int *h, int tw, int th)
+{
+    static uint32_t out[LOGO_PX];
+    for (int y = 0; y < th; y++)
+        for (int x = 0; x < tw; x++)
+        {
+            int x0 = x * *w / tw, x1 = ((x + 1) * *w + tw - 1) / tw;
+            int y0 = y * *h / th, y1 = ((y + 1) * *h + th - 1) / th;
+            uint32_t r = 0, g = 0, b = 0, n = 0;
+            for (int sy = y0; sy < y1; sy++)
+                for (int sx = x0; sx < x1; sx++, n++)
+                {
+                    uint32_t v = rgb[sy * *w + sx];
+                    r += v >> 16 & 0xff;
+                    g += v >> 8 & 0xff;
+                    b += v & 0xff;
+                }
+            out[y * tw + x] = (r + n / 2) / n << 16 | (g + n / 2) / n << 8
+                              | (b + n / 2) / n;
+        }
+    memcpy(rgb, out, sizeof(out[0]) * tw * th);
+    *w = tw;
+    *h = th;
+}
+
+/* Cart c's logo into slot s, halved until it fits size, or fitted to it
+ * where a half would be too small; false when it has none, or it is
+ * damaged */
+static bool logo_load(int c, int s, const struct dim *size,
+                      const struct img_filter *filter)
 {
     /* a logo LZ4-packs into less than its pixels and a little over; only
      * the first palette of PALS is read */
@@ -235,13 +297,48 @@ static bool logo_load(int c, int s, const struct img_filter *filter)
     if (nl != k->logo_len ||
         !arcade_logo_rgb(logo, nl, np ? pals : NULL, np, rgb, LOGO_PX, &w, &h))
         return false;
-    for (int i = 0; i < w * h; i++)
-        slots[s].px[i] = FB_RGBPACK(rgb[i] >> 16 & 0xff, rgb[i] >> 8 & 0xff,
-                                    rgb[i] & 0xff);
+    int ow = w, oh = h;
+    while (size && size->width > 0 && size->height > 0 && w > 1 && h > 1
+           && (w > size->width || h > size->height))
+    {
+        if (w / 2 < size->width * 3 / 4 && h / 2 < size->height * 3 / 4)
+        {
+            if (w * size->height > h * size->width)
+                logo_fit(rgb, &w, &h, size->width,
+                         MAX(1, h * size->width / w));
+            else
+                logo_fit(rgb, &w, &h, MAX(1, w * size->height / h),
+                         size->height);
+            break;
+        }
+        logo_halve(rgb, &w, &h);
+    }
+    /* A halved logo falls short of the row's art cell by the remainder;
+     * its edge pixels are repeated out to fill the cell, up to one either
+     * side, or the row behind shows through the gap */
+    if (w < ow)
+    {
+        ow = MIN(size->width, w + 2);
+        oh = MIN(size->height, h + 2);
+    }
+    else
+    {
+        ow = w;
+        oh = h;
+    }
+    int dx = (ow - w) / 2, dy = (oh - h) / 2;
+    for (int y = 0; y < oh; y++)
+        for (int x = 0; x < ow; x++)
+        {
+            uint32_t v = rgb[MIN(MAX(y - dy, 0), h - 1) * w
+                             + MIN(MAX(x - dx, 0), w - 1)];
+            slots[s].px[y * ow + x] = FB_RGBPACK(v >> 16 & 0xff,
+                                                 v >> 8 & 0xff, v & 0xff);
+        }
     if (filter)
-        img_filter_apply(slots[s].px, w, h, filter);
-    slots[s].w = w;
-    slots[s].h = h;
+        img_filter_apply(slots[s].px, ow, oh, filter);
+    slots[s].w = ow;
+    slots[s].h = oh;
     return true;
 }
 
@@ -249,21 +346,23 @@ static const struct bitmap *get_logo(int n, void *data, struct dim *size,
                                      const struct img_filter *filter,
                                      uint32_t filter_hash)
 {
-    int s;
+    int s, aw = size ? size->width : 0, ah = size ? size->height : 0;
     (void)data;
-    (void)size;
     if (n >= cart_ct)
         return NULL;
     for (s = 0; s < LOGO_SLOTS; s++)
-        if (slots[s].cart == n && slots[s].filter_hash == filter_hash)
+        if (slots[s].cart == n && slots[s].filter_hash == filter_hash
+            && slots[s].ask_w == aw && slots[s].ask_h == ah)
             goto hit;
     s = slot_next;
     slot_next = (slot_next + 1) % LOGO_SLOTS;
     slots[s].cart = -1;
-    if (!logo_load(n, s, filter))
+    if (!logo_load(n, s, size, filter))
         return NULL;
     slots[s].cart = n;
     slots[s].filter_hash = filter_hash;
+    slots[s].ask_w = aw;
+    slots[s].ask_h = ah;
 hit:
     logo_bm.width = slots[s].w;
     logo_bm.height = slots[s].h;
@@ -546,6 +645,8 @@ int arcade_shelf_run(void)
         }
     }
     browser_set_showing_art(false);
+    /* Ahead of the activity's pop, which clears the list */
+    transition_begin(ret >= 0 ? TRANSITION_FORWARD : TRANSITION_BACK);
     pop_current_activity();
     return ret;
 }

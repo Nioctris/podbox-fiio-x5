@@ -176,6 +176,7 @@ struct draw
     uint16_t xlat[256];         /* dpal[c], or 0x100 if c is transparent */
     uint8_t xlat_stale;         /* set when either changes */
     uint8_t xlat_plain;         /* xlat[c] is c for every c: a copy */
+    uint8_t xlat_or_plain;      /* the same but for 0: blit.or ORs words */
     uint32_t rgb[256];          /* each entry as 0xRRGGBB */
     uint32_t shown[256];        /* rgb[spal[i]], what present uses */
     int palette_changed;
@@ -353,8 +354,11 @@ struct vm
     uint32_t nic;
     struct value *globals;
     uint32_t nglobals;
+    /* LINE, read only to name an error's place: in the arena at lines, or
+     * left in the cart file at lines_at when the host can read it there,
+     * checked against lines_crc as an error is named */
     const uint8_t *lines;
-    uint32_t lines_len;
+    uint32_t lines_at, lines_len, lines_crc;
 
     /* String keys: id -> string offset, and a hash of contents -> id + 1 */
     uint32_t *keyoff;
@@ -407,6 +411,13 @@ struct vm
      * of them */
     const uint8_t *pals, *shet, *maps, *imgs;
     uint32_t pals_len, shet_len, maps_len, imgs_len;
+    /* MONO: a byte a palette, its stand-in's number + 1 on a screen of
+     * greys, or 0 */
+    const uint8_t *mono;
+    uint32_t mono_len;
+    uint8_t greys;              /* arcade_set_greys(), 0 in colour */
+    struct lazy maps_left;      /* MAPS in the cart file, when maps is NULL */
+    uint8_t *objbuf;            /* the active map's objects, read from there */
     struct mapinfo *mapdir;
     uint32_t nmaps;
     int32_t active_map;         /* -1 while the map is the empty default */
@@ -423,6 +434,7 @@ struct vm
     uint32_t nfonts;
     struct voice voices[4];
     uint8_t muted;              /* the owner muted the game's sound */
+    uint8_t actual_size;        /* the owner turned Fill Screen off */
     uint32_t actor_shape, particle_shape;   /* what makes a record a pool */
     struct planeview plane;
     uint32_t rules_shape;                   /* what makes a record rules */
@@ -459,7 +471,9 @@ struct vm
 };
 
 /* A cart map: its cells, LZ4 -- in the arena, or left in the cart file as
- * lazy chunk mapc[lazy] -- and where each object's record starts */
+ * lazy chunk mapc[lazy] -- and where each object's record starts. With
+ * MAPS left in the file, every map's obj is the one table of the active
+ * map's records in objbuf, and objs is where its records are in the file */
 struct mapinfo
 {
     uint16_t w, h, nobj;
@@ -467,6 +481,7 @@ struct mapinfo
     const uint8_t *z;
     const uint8_t **obj;
     int32_t lazy;               /* -1 when z holds the cells */
+    struct lazy objs;           /* len 0 when obj is its own */
 };
 
 
@@ -690,6 +705,8 @@ uint32_t perm_alloc(struct vm *vm, uint32_t bytes);
 int lz4_decode(const uint8_t *src, uint32_t n, uint8_t *dst, uint32_t size);
 int lazy_unpack(struct vm *vm, const struct lazy *c, uint8_t *dst,
                 uint32_t size);
+int lazy_read(struct vm *vm, const struct lazy *c, uint8_t *dst);
+uint32_t cart_crc(const uint8_t *b, uint32_t n);
 uint32_t key_id(struct vm *vm, struct value s, int add);
 uint32_t key_find(struct vm *vm, const char *b, uint32_t len);
 /* A record's field by its name, from C; null when o is not a record or has

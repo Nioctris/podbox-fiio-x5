@@ -115,6 +115,7 @@
 
 #include "lang.h"
 #include "widgets/splash.h"
+#include "system/collate.h"
 #include "eeprom_settings.h"
 /* Whether the commit in progress should give up. It is honoured up to the
  * swap: until then the merge writes only .new files and the filename file's
@@ -195,9 +196,24 @@ static bool usr_cancel(void);
 #define FLAG_DIRTYNUM    0x0004  /* Numeric data has been modified */
 #define FLAG_TRKNUMGEN   0x0008  /* Track number has been generated  */
 #define FLAG_RESURRECTED 0x0010  /* Statistics data has been resurrected */
+/* The top half holds the track's series_part (series_part.h), 0 for none */
+#define FLAG_SERIES_SHIFT 16
+#define FLAG_SERIES(flag) ((uint32_t)(flag) >> FLAG_SERIES_SHIFT)
 
 
+#ifdef DBTOOL
+/* database_pb builds its progress line and -v output from these */
 #define DB_LOG(kind, msg) debug_log(DEBUG_LOG_TAGCACHE, kind ": %s", msg)
+#else
+/* On the player only a file the scan could not take is logged, with its
+ * path: a line for every file walked fills the log's five files in a minute,
+ * and the scan's own summary says how many were added */
+#define DB_LOG(kind, msg) \
+    do { \
+        if (!strcmp(kind, "error")) \
+            debug_log(DEBUG_LOG_TAGCACHE, "error: %s: %s", msg, path); \
+    } while (0)
+#endif
 
 /* Tag Cache thread. */
 static struct event_queue tagcache_queue SHAREDBSS_ATTR;
@@ -308,6 +324,10 @@ static struct mutex command_queue_mutex SHAREDBSS_ATTR;
 static volatile uint32_t db_generation;
 /* Set once boot has loaded the skins; the boot scan waits for it. */
 static volatile bool boot_finished;
+/* A load found a tag file that disagrees with the master: the database is
+ * rebuilt once the boot has finished, once per boot, so a library that will
+ * not load even rebuilt is not rebuilt for ever */
+static bool rebuild_owed, rebuilt_for_load;
 
 /* Tag database structures. */
 
@@ -762,8 +782,12 @@ static void set_aside(const char *name)
 
     snprintf(old, sizeof(old), "%s" TAGCACHE_OLD, name);
     remove_db_file(old);
-    if (!rename_db_file(name, old))
-        remove_db_file(name);
+    if (!db_file_exists(name) || rename_db_file(name, old))
+        return;
+    debug_log(DEBUG_LOG_TAGCACHE, "rebuild: %s not set aside, removed", name);
+    remove_db_file(name);
+    if (db_file_exists(name))
+        debug_log(DEBUG_LOG_TAGCACHE, "rebuild: %s would not go", name);
 }
 
 static void put_back(const char *name)
@@ -781,6 +805,8 @@ static void drop_old(const char *name)
 
     snprintf(old, sizeof(old), "%s" TAGCACHE_OLD, name);
     remove_db_file(old);
+    if (db_file_exists(old))
+        debug_log(DEBUG_LOG_TAGCACHE, "rebuild: %s would not go", old);
 }
 
 static void drop_new(const char *name)
@@ -1135,6 +1161,7 @@ static bool albums_group(int32_t *scratch, int entries, char **pp,
         const struct index_entry *e = &hdr->indices[scratch[i]];
         long plays = e->tag_seek[tag_playcount];
         long track = e->tag_seek[tag_tracknumber];
+        uint32_t series = FLAG_SERIES(e->flag);
 
         if (r < 0 || rows[r].album_seek != e->tag_seek[tag_album]
             || rows[r].artist_seek != e->tag_seek[tag_albumartist])
@@ -1162,6 +1189,8 @@ static bool albums_group(int32_t *scratch, int entries, char **pp,
         }
         if (e->tag_seek[tag_year] > rows[r].year)
             rows[r].year = e->tag_seek[tag_year];
+        if (series && (!rows[r].series_part || series < rows[r].series_part))
+            rows[r].series_part = series;
         if (plays > 0)
         {
             rows[r].playcount += plays;
@@ -1595,6 +1624,13 @@ static long find_entry_disk(const char *filename_raw, bool localfd)
                 logf("size mismatch find entry");
                 break;
             }
+            /* A damaged length of zero or less would step back over the
+             * entry and read it again for ever: end the search here. */
+            else if (tfe.tag_length <= 0)
+            {
+                logf("bad length find entry");
+                break;
+            }
             else
             {
                 pos += sizeof(struct tagfile_entry) + tfe.tag_length;
@@ -1807,6 +1843,13 @@ static bool retrieve(struct tagcache_search *tcs, struct index_entry *idx,
 
     if (TAGCACHE_IS_NUMERIC(tag))
         goto failure;
+
+    /* a deleted entry's tag_seek[] holds a CRC tombstone, not an offset */
+    if (idx->flag & FLAG_DELETED)
+    {
+        logf("entry flagged as deleted");
+        goto failure;
+    }
 
     seek = idx->tag_seek[tag];
     if (seek < 0)
@@ -2126,14 +2169,14 @@ inline static bool str_begins_ends_oneof(const char *str, const char *list, bool
 {
     logf_clauses("%s %s (%s) %s", str, __func__, begins ? "begins" : "ends", list);
     const char *sep;
-    int l, p, len = strlen(str);
+    int l, len = strlen(str);
 
     while (*list)
     {
         sep = strchr(list, '|');
         l = sep ? (intptr_t)sep - (intptr_t)list : (int)strlen(list);
-        p = begins ? 0 : len - l;
-        if (l <= len && !strncasecmp(&str[p], list, l))
+        if (begins ? collate_begins(str, list, l)
+                   : l <= len && !strncasecmp(&str[len - l], list, l))
             return true;
         list += sep ? l + 1 : l;
     }
@@ -2241,9 +2284,10 @@ static bool check_against_clause(long numeric, const char *str,
             case clause_not_contains:
                 return (strcasestr(str, clause->str) == NULL);
             case clause_begins_with:
-                return (strcasestr(str, clause->str) == str);
+                return collate_begins(str, clause->str, strlen(clause->str));
             case clause_not_begins_with:
-                return (strcasestr(str, clause->str) != str);
+                return !collate_begins(str, clause->str,
+                                       strlen(clause->str));
             case clause_ends_with:
                 return str_ends_with(str, clause->str);
             case clause_not_ends_with:
@@ -2821,6 +2865,9 @@ bool tagcache_search_add_filter(struct tagcache_search *tcs,
     if (TAGCACHE_IS_NUMERIC_OR_NONUNIQUE(tag))
         return false;
 
+    if (tag == tag_albumartist && db_names_is_handle(seek))
+        db_names_wait();
+
     tcs->filter_tag[tcs->filter_count] = tag;
     tcs->filter_seek[tcs->filter_count] = seek;
     tcs->filter_count++;
@@ -2857,12 +2904,16 @@ bool tagcache_search_add_clause(struct tagcache_search *tcs,
             }
         }
 
-        if (!TAGCACHE_IS_NUMERIC(clause->tag) && tcs->idxfd[clause->tag] < 0)
+        /* A basename clause reads the filenames' file, as check_clauses()
+         * does: tag_virt_basename is TAG_COUNT, one past idxfd[]. */
+        const int tag = clause->tag == tag_virt_basename ? tag_filename
+                                                         : clause->tag;
+        if (!TAGCACHE_IS_NUMERIC(tag) && tcs->idxfd[tag] < 0)
         {
             char fname[MAX_PATH];
-            tcs->idxfd[clause->tag] = open_pathfmt(fname, sizeof(fname), O_RDONLY,
-                                                   "%s/" TAGCACHE_FILE_INDEX,
-                                                   tc_stat.db_path, clause->tag);
+            tcs->idxfd[tag] = open_pathfmt(fname, sizeof(fname), O_RDONLY,
+                                           "%s/" TAGCACHE_FILE_INDEX,
+                                           tc_stat.db_path, tag);
         }
     }
 
@@ -2974,7 +3025,9 @@ static bool get_next(struct tagcache_search *tcs, bool is_numeric, char *buf, lo
     /* Seek stream to the correct position and continue to direct fetch. */
     lseek(tcs->idxfd[tcs->type], tcs->position, SEEK_SET);
 
-    switch (read_tagfile_entry_and_tag(tcs->idxfd[tcs->type], &entry, buf, bufsz))
+    enum e_read_errors rc = read_tagfile_entry_and_tag(tcs->idxfd[tcs->type],
+                                                       &entry, buf, bufsz);
+    switch (rc)
     {
         case e_SUCCESS_LEN_ZERO:
         case e_SUCCESS:
@@ -3002,10 +3055,12 @@ static bool get_next(struct tagcache_search *tcs, bool is_numeric, char *buf, lo
      if filters or clauses are being used).
      */
     tcs->position += sizeof(struct tagfile_entry) + entry.tag_length;
-    str_setlen(buf, entry.tag_length);
 
     tcs->result = buf;
-    tcs->result_len = entry.tag_length + 1;
+    /* delete_entry() blanks a tag that is no longer used by writing '\0'
+     * over its first byte, but keeps its length: report it as empty so
+     * tagcache_get_next() skips it, as the RAM cache path does. */
+    tcs->result_len = (rc == e_SUCCESS_LEN_ZERO) ? 1 : entry.tag_length + 1;
     tcs->idx_id = entry.idx_id;
     tcs->ramresult = false;
     if (tcs->type == tag_title)
@@ -3429,6 +3484,10 @@ static long walk_seen_count;
 /* Set when the walk skipped a folder or could not look a file up, so an
  * unmarked entry may still exist: deletions are checked on storage instead. */
 static bool walk_incomplete;
+/* The walk started with a filename file to look files up in. Without one --
+ * a first build, or a rebuild, which sets the database aside -- every file is
+ * new, and failing to look one up loses nothing. */
+static bool walk_had_names;
 /* The folders the walk could not open or read to the end. Storage cannot
  * answer for the files under them either, so their entries are kept; past
  * WALK_UNREAD_MAX the storage check is skipped altogether. */
@@ -3525,7 +3584,7 @@ static void NO_INLINE add_tagcache(char *path, unsigned long mtime)
         idx_id = find_entry_disk(path, false);
 
     /* find_entry_disk() drops the descriptor on a read error. */
-    if (!tc_stat.ramcache && filenametag_fd < 0)
+    if (!tc_stat.ramcache && walk_had_names && filenametag_fd < 0)
         walk_incomplete = true;
 
     if (idx_id >= 0 && idx_id < walk_seen_count)
@@ -3622,6 +3681,7 @@ static void NO_INLINE add_tagcache(char *path, unsigned long mtime)
     entry.tag_offset[tag_length] = id3.length;
     entry.tag_offset[tag_bitrate] = id3.bitrate;
     entry.tag_offset[tag_mtime] = mtime;
+    entry.flag = (uint32_t)id3.series_part << FLAG_SERIES_SHIFT;
 
     /* String tags. */
     has_artist = id3.artist != NULL
@@ -3789,7 +3849,7 @@ static int compare(const void *p1, const void *p2)
     else if (strcmp(e2->str, UNTAGGED) == 0)
         return 1;
 
-    return strncasecmp(e1->str, e2->str, TAG_MAXLEN);
+    return collate_cmp(e1->str, e2->str);
 }
 
 /* Writes go through this, a few sectors at a time: tempbuf_sort() produces a
@@ -3830,10 +3890,12 @@ static int tempbuf_sort(int fd)
     int length;
     off_t pos = lseek(fd, 0, SEEK_CUR);
 
-    /* Generate reverse lookup entries. */
+    /* Generate reverse lookup entries. Each id goes in just after the list's
+       head: the only reader below visits every node whatever their order, so
+       walking to the tail would make a value shared by many tracks quadratic. */
     for (i = 0; i < lookup_buffer_depth; i++)
     {
-        struct tempbuf_id_list *idlist;
+        struct tempbuf_id_list *head, *idlist;
 
         if (!lookup[i])
             continue;
@@ -3841,21 +3903,19 @@ static int tempbuf_sort(int fd)
         if (lookup[i]->idlist.id == i)
             continue;
 
-        idlist = &lookup[i]->idlist;
-        while (idlist->next != NULL)
-            idlist = idlist->next;
+        head = &lookup[i]->idlist;
 
         ALIGN_BUFFER(tempbuf_pos, tempbuf_left, alignof(struct tempbuf_id_list));
         tempbuf_left -= sizeof(struct tempbuf_id_list);
         if (tempbuf_left < 0)
             return -1;
 
-        idlist->next = (struct tempbuf_id_list *)&tempbuf[tempbuf_pos];
+        idlist = (struct tempbuf_id_list *)&tempbuf[tempbuf_pos];
         tempbuf_pos += sizeof(struct tempbuf_id_list);
 
-        idlist = idlist->next;
         idlist->id = i;
-        idlist->next = NULL;
+        idlist->next = head->next;
+        head->next = idlist;
 
         do_timed_yield();
     }
@@ -3928,6 +3988,35 @@ inline static int tempbuf_find_location(int id)
     return entry->seek;
 }
 
+/* Whether an entry read back from the temp file can be what add_tagcache()
+ * wrote: every string inside the entry's data and short enough for
+ * build_idx_buf. The file is the player's own, but a sector of it can come
+ * back as something else (an iFlash has returned 512 bytes of another file
+ * in the middle of one), and a length taken on trust from that is negative
+ * as often as not: read() then takes it for gigabytes and fills memory from
+ * build_idx_buf on. */
+static bool temp_entry_ok(const struct temp_file_entry *e)
+{
+    if (e->data_length < 0
+        || e->data_length > (int32_t)(TAG_COUNT * TAGCACHE_BUFSZ))
+        return false;
+
+    for (int tag = 0; tag < TAG_COUNT; tag++)
+    {
+        if (TAGCACHE_IS_NUMERIC(tag))
+            continue;
+        if (e->tag_length[tag] < 0
+            || e->tag_length[tag] >= build_idx_bufsz
+            || e->tag_offset[tag] < 0
+            || e->tag_offset[tag] > e->data_length - e->tag_length[tag])
+            return false;
+    }
+    return true;
+}
+
+/* build_index()'s answer for a temp file temp_entry_ok() turned down */
+#define BUILD_INDEX_TEMP_CORRUPT (-4)
+
 static bool build_numeric_indices(struct tagcache_header *h, int tmpfd)
 {
     struct master_header tcmh;
@@ -3976,6 +4065,12 @@ static bool build_numeric_indices(struct tagcache_header *h, int tmpfd)
                 sizeof(struct temp_file_entry))
             {
                 logf("read fail #1");
+                close(masterfd);
+                return false;
+            }
+            if (!temp_entry_ok(tfe))
+            {
+                logf("corrupt temp entry");
                 close(masterfd);
                 return false;
             }
@@ -4225,6 +4320,7 @@ static int build_index(int index_type, struct tagcache_header *h, int tmpfd)
     struct master_header   tcmh;
     int fd = -1, outfd = -1;
     bool error = false;
+    bool temp_corrupt = false;
     long master_count = 0;
     bool sorted = TAGCACHE_IS_SORTED(index_type);
 
@@ -4435,10 +4531,10 @@ static int build_index(int index_type, struct tagcache_header *h, int tmpfd)
             }
 
             /* Read data. */
-            if (entry.tag_length[index_type] >= build_idx_bufsz)
+            if (!temp_entry_ok(&entry))
             {
-                logf("too long entry!");
-                return -2;
+                logf("corrupt temp entry");
+                return BUILD_INDEX_TEMP_CORRUPT;
             }
 
             lseek(tmpfd, entry.tag_offset[index_type], SEEK_CUR);
@@ -4541,9 +4637,10 @@ static int build_index(int index_type, struct tagcache_header *h, int tmpfd)
             break;
         }
 
-        if (entry.tag_length[index_type] >= build_idx_bufsz)
+        if (!temp_entry_ok(&entry))
         {
-            logf("too long entry!");
+            logf("corrupt temp entry");
+            temp_corrupt = true;
             error = true;
             break;
         }
@@ -4585,6 +4682,8 @@ static int build_index(int index_type, struct tagcache_header *h, int tmpfd)
     }
     close(fd);
 
+    if (temp_corrupt)
+        return BUILD_INDEX_TEMP_CORRUPT;
     return error ? -2 : 1;
 }
 
@@ -4969,9 +5068,8 @@ static bool merge_temp(void)
          * Going on would rewrite all ten index files with the contents they
          * already have, and would drop the RAM copy below without asking for
          * it back -- only a commit that added entries starts the scan that
-         * reloads it. That is what left every search reading the disk, at a
-         * whole master-index scan each, for the rest of a session in which a
-         * host had written anything.
+         * reloads it -- and every search would then read the disk, a whole
+         * master-index scan each, for the rest of the session.
          *
          * tc_stat.ready is in the test because rewriting those files is also
          * how a dirty database is repaired: check_all_headers() above reports
@@ -5088,6 +5186,15 @@ static bool merge_temp(void)
             logf("tagcache failed init");
             if (ret == 0)
                 tc_stat.commit_delayed = true;
+            if (ret == BUILD_INDEX_TEMP_CORRUPT)
+            {
+                /* It cannot be merged on any later try either, and while it
+                 * waits rebuild_settle() leaves a rebuild's old database set
+                 * aside: without it the next scan starts over. */
+                debug_log(DEBUG_LOG_TAGCACHE,
+                          "commit: temp file is corrupt, dropped");
+                remove_db_file(TAGCACHE_FILE_TEMP);
+            }
 
             tc_stat.commit_step = 0;
             goto merge_error;
@@ -5172,8 +5279,10 @@ static bool merge_temp(void)
 
         if (ramcache_buffer_stolen)
         {
+            /* Nothing left to give the merge maps back to */
             tempbuf = NULL;
             tempbuf_size = 0;
+            merge_bytes = 0;
             ramcache_buffer_stolen = false;
             tcrc_buffer_unlock();
         }
@@ -6155,6 +6264,8 @@ static size_t ramcache_size(struct master_header *tcmh)
         return 0;
 
     close(fd);
+    if (tcmh->tch.entry_count < 0)
+        return 0;
 
     size_t size = tcmh->tch.datasize + 256 + TAGCACHE_RESERVE +
         sizeof(struct ramcache_header) + TAG_COUNT*sizeof(void *);
@@ -6197,11 +6308,10 @@ static bool allocate_tagcache(void)
      * Only when the allocation would come out of free space, though. Once the
      * audio buffer holds the pool -- which it does the moment playback has run
      * -- core_available() is near zero however much headroom there really is,
-     * because the memory this needs comes from shrinking that buffer. Applying
-     * the test then refused the RAM copy to every path that runs with the UI
-     * up, so a rebuild or update from the menu left the database on the disk
-     * for the rest of the session: slow browsing, and the deleted-file check
-     * giving up on its first line for want of a buffer.
+     * because the memory this needs comes from shrinking that buffer. Applied
+     * then, the test would refuse the RAM copy to every path that runs with
+     * the UI up, and a rebuild or update from the menu would leave the
+     * database on the disk for the rest of the session.
      *
      * Nothing is lost by standing aside: shrinking is negotiated, and
      * playback's own shrink_callback() refuses below AUDIO_BUFFER_RESERVE.
@@ -6250,6 +6360,93 @@ static bool allocate_tagcache(void)
     return true;
 }
 
+/* Bytes the load reads at a time, as buffering.c reads a track: long enough
+ * for multi-sector transfers, short enough to yield between */
+#define LOAD_CHUNK (32*1024)
+
+/* Up to len bytes from fd's current position into buf, in chunks that end on
+ * file offsets LOAD_CHUNK apart, so every read but the first starts on a
+ * sector and skips the one-sector file cache. The bytes read, or -1 when an
+ * event in the queue stopped it. */
+static ssize_t load_read(int fd, char *buf, size_t len)
+{
+    off_t pos = lseek(fd, 0, SEEK_CUR);
+    size_t done = 0;
+
+    while (done < len)
+    {
+        size_t n = MIN(len - done, LOAD_CHUNK - (pos + done) % LOAD_CHUNK);
+        ssize_t rc = read(fd, buf + done, n);
+
+        if (rc > 0)
+            done += rc;
+        if (rc != (ssize_t)n)
+            break;
+        if (do_timed_yield() && check_event_queue_no_usb())
+            return -1;
+    }
+
+    return done;
+}
+
+/* Whether entry idx_id of the master, of 'entries', names the tag file entry
+ * of tag 'tag' at file offset pos. -1 is no entry, and allowed but for the
+ * filename. */
+static bool load_entry_ok(int tag, int idx_id, off_t pos, int entries)
+{
+    if (idx_id == -1 && tag != tag_filename) /* filename NOT optional */
+        return true;
+
+    if (idx_id < 0 || idx_id >= entries)
+    {
+        logf("corrupt tagfile entry:tag=%d:idxid=%d", tag, idx_id);
+        rebuild_owed = !rebuilt_for_load;
+        return false;
+    }
+
+    struct index_entry *idx = &tcramcache.hdr->indices[idx_id];
+
+    /* Not for a deleted entry: delete_entry() replaces tag_seek with a CRC of
+     * the tag text, so that runtime statistics survive a file coming back,
+     * and a CRC is no file position. Taken as corruption it would abandon the
+     * load, keeping the database out of RAM on every boot for one deleted
+     * track. Searches skip deleted entries, so nothing reads the hash as a
+     * seek. */
+    if (!(idx->flag & FLAG_DELETED) && idx->tag_seek[tag] != pos)
+    {
+        logf("corrupt data structures!:");
+        logf("  tag_seek[%d]=%" PRId32 ":pos=%ld", tag,
+             idx->tag_seek[tag], (long) pos);
+        rebuild_owed = !rebuilt_for_load;
+        return false;
+    }
+
+    return true;
+}
+
+/* For a file read through a window of 'size' bytes at win, of which *have are
+ * read and *off used: whether 'need' bytes from *off are there, moving the
+ * unused rest to the start and reading after it when they are not. False at
+ * the end of the file, or when an event stopped the read. */
+static bool load_window(int fd, char *win, size_t size, size_t *have,
+                        size_t *off, size_t need)
+{
+    if (*have - *off >= need)
+        return true;
+
+    size_t rest = *have - *off;
+
+    memmove(win, win + *off, rest);
+    *off = 0;
+    *have = rest;
+
+    ssize_t got = load_read(fd, win + rest, size - rest);
+    if (got < 0)
+        return false;
+
+    *have += got;
+    return *have >= need;
+}
 
 static bool load_tagcache(void)
 {
@@ -6265,9 +6462,17 @@ static bool load_tagcache(void)
      * a release build -- so a load that fails on a device says nothing at all,
      * and the database is silently left on the disk for the session. */
     int failtag = -1;
+    /* Nothing here reads the directory cache. A build still under way, as at
+     * boot, is held back until the load is done: the two would read the disk
+     * at once and each slow the other. Held back, it keeps its buffer and
+     * starts again from the top. */
+    struct dircache_info dcinfo;
+    dircache_get_info(&dcinfo);
+    bool dircache_held = global_settings.dircache
+                         && dcinfo.status != DIRCACHE_READY;
 
-    /* Wait for any in-progress dircache build to complete */
-    dircache_wait();
+    if (dircache_held)
+        dircache_suspend();
 
     logf("loading tagcache to ram...");
 
@@ -6282,7 +6487,7 @@ static bool load_tagcache(void)
 
     struct master_header tcmh;
     if (read_master_header(fd, &tcmh) != sizeof(struct master_header) ||
-        tcmh.tch.magic != TAGCACHE_MAGIC)
+        tcmh.tch.magic != TAGCACHE_MAGIC || tcmh.tch.entry_count < 0)
     {
         logf("incorrect header");
         goto failure;
@@ -6292,21 +6497,27 @@ static bool load_tagcache(void)
     current_tcmh = tcmh;
 
     /* Load the master index table. */
-    for (int i = 0; i < tcmh.tch.entry_count; i++)
-    {
-        bytesleft -= sizeof(struct index_entry);
-        if (bytesleft < 0)
-        {
-            logf("too big tagcache.");
-            goto failure;
-        }
+    ssize_t index_size =
+        tcmh.tch.entry_count * (ssize_t)sizeof(struct index_entry);
 
-        int rc = read_index_entries(fd, &tcramcache.hdr->indices[i], 1);
-        if (rc != sizeof (struct index_entry))
-        {
-            logf("read error #10");
-            goto failure;
-        }
+    bytesleft -= index_size;
+    if (bytesleft < 0)
+    {
+        logf("too big tagcache.");
+        goto failure;
+    }
+
+    if (load_read(fd, (char *)tcramcache.hdr->indices, index_size)
+        != index_size)
+    {
+        logf("read error #10");
+        goto failure;
+    }
+
+    if (tc_stat.econ)
+    {
+        for (int i = 0; i < tcmh.tch.entry_count; i++)
+            swap_index_entry(&tcramcache.hdr->indices[i]);
     }
 
     close(fd);
@@ -6371,7 +6582,73 @@ static bool load_tagcache(void)
         if (fd < 0)
             goto failure;
 
-        /* Load the entries for this tag */
+        /* Any tag but the filename: the file as it stands is the block, read
+         * whole and then checked. Entries are padded to
+         * TAGFILE_ENTRY_CHUNK_LENGTH, so none needs aligning, and the master's
+         * seeks are offsets into it. */
+        if (tag != tag_filename)
+        {
+            off_t body = ffilesize(fd) - (off_t)sizeof(struct tagcache_header);
+            ssize_t got = load_read(fd, p, body > 0
+                                           ? MIN(body, (off_t)bytesleft) : 0);
+
+            if (got < 0)
+                goto failure;
+            /* Taken now and the unused part handed back below, so a load
+             * that fails on the cap reports the buffer as run out */
+            bytesleft -= got;
+            char *end = p + got;
+
+            for (tcramcache.hdr->entry_count[tag] = 0;
+                 tcramcache.hdr->entry_count[tag] < tch->entry_count;
+                 tcramcache.hdr->entry_count[tag]++)
+            {
+                if (do_timed_yield() && check_event_queue_no_usb())
+                    goto failure;
+
+                struct tagfile_entry *fe = (struct tagfile_entry *)p;
+
+                if (end - p < (ssize_t)sizeof(*fe))
+                {
+                    logf("read error #11");
+                    goto failure;
+                }
+                swap_tagfile_entry(fe);
+                if (fe->tag_length < 0
+                    || fe->tag_length > end - fe->tag_data)
+                {
+                    logf("read error #13");
+                    goto failure;
+                }
+                if (!load_entry_ok(tag, fe->idx_id,
+                                   p - tcramcache.hdr->tags[tag],
+                                   tcmh.tch.entry_count))
+                    goto failure;
+
+                p = fe->tag_data + fe->tag_length;
+            }
+
+            bytesleft += end - p;
+            tcramcache.hdr->tag_size[tag] = p - tcramcache.hdr->tags[tag];
+            close(fd);
+            continue;
+        }
+
+        /* The filename is not kept: only the tag file's header, and each
+         * path's key in the path index. Its file is read a window at a time
+         * into the room after the header, which the next tag's block then
+         * takes. */
+        char *win = p;
+        size_t win_size = MIN(bytesleft, (ssize_t)LOAD_CHUNK);
+        size_t have = 0, off = 0;
+        off_t pos = sizeof(struct tagcache_header);
+
+        if (win_size < sizeof(struct tagfile_entry) + TAGCACHE_BUFSZ)
+        {
+            logf("Too big tagcache #10.75");
+            goto failure;
+        }
+
         for (tcramcache.hdr->entry_count[tag] = 0;
              tcramcache.hdr->entry_count[tag] < tch->entry_count;
              tcramcache.hdr->entry_count[tag]++)
@@ -6380,121 +6657,57 @@ static bool load_tagcache(void)
             if (do_timed_yield() && check_event_queue_no_usb())
                 goto failure;
 
-            p = TC_ALIGN_PTR(p, struct tagfile_entry, &rc);
-            bytesleft -= rc;
-            if (bytesleft < (ssize_t)sizeof(struct tagfile_entry))
-            {
-                logf("Too big tagcache #10.75");
-                goto failure;
-            }
+            struct tagfile_entry fe;
 
-            struct tagfile_entry *fe = (struct tagfile_entry *)p;
-            off_t pos = lseek(fd, 0, SEEK_CUR);
-
-            /* Load the header for the tag itself */
-            if (read_tagfile_entry(fd, fe) != sizeof(struct tagfile_entry))
+            if (!load_window(fd, win, win_size, &have, &off, sizeof(fe)))
             {
                 /* End of lookup table. */
                 logf("read error #11");
                 goto failure;
             }
+            memcpy(&fe, win + off, sizeof(fe));
+            swap_tagfile_entry(&fe);
 
-            int idx_id = fe->idx_id; /* fe is scratch for tag_filename */
-            struct index_entry *idx = &tcramcache.hdr->indices[idx_id];
+            if (!load_entry_ok(tag, fe.idx_id, pos, tcmh.tch.entry_count))
+                goto failure;
 
-            if (idx_id != -1 || tag == tag_filename) /* filename NOT optional */
+            int idx_id = fe.idx_id;
+            char filename[TAGCACHE_BUFSZ];
+
+            if (fe.tag_length < 0 || fe.tag_length >= (long)sizeof(filename)-1)
             {
-                if (idx_id < 0 || idx_id >= tcmh.tch.entry_count)
-                {
-                    logf("corrupt tagfile entry:tag=%d:idxid=%d", tag, idx_id);
-                    goto failure;
-                }
-
-                /* Not for a deleted entry: delete_entry() replaces tag_seek
-                 * with a CRC of the tag text, so that runtime statistics
-                 * survive a file coming back, and a CRC is no file position.
-                 * Taken as corruption it would abandon the load, keeping the
-                 * database out of RAM on every boot for one deleted track.
-                 * Searches skip deleted entries, so nothing reads the hash
-                 * as a seek. */
-                if (!(idx->flag & FLAG_DELETED) && idx->tag_seek[tag] != pos)
-                {
-                    logf("corrupt data structures!:");
-                    logf("  tag_seek[%d]=%" PRId32 ":pos=%ld", tag,
-                         idx->tag_seek[tag], (long) pos);
-                    goto failure;
-                }
+                logf("too long filename");
+                goto failure;
             }
 
-            /* Filenames are not kept: only the tag file's header, and each
-               path's key in the path index. fe is scratch, reused for every
-               entry. */
-            if (tag == tag_filename)
+            size_t len = sizeof(fe) + fe.tag_length;
+
+            if (!load_window(fd, win, win_size, &have, &off, len))
             {
-                char filename[TAGCACHE_BUFSZ];
-                if (fe->tag_length >= (long)sizeof(filename)-1)
-                {
-                    read(fd, filename, 10);
-                    str_setlen(filename, 10);
-                    logf("TAG:%s", filename);
-                    logf("too long filename");
-                    goto failure;
-                }
+                logf("read error #12");
+                goto failure;
+            }
+            const char *name = win + off + sizeof(fe);
 
-                if (idx->flag & FLAG_DELETED)
-                {
-                    /* seek over tag data instead of reading */
-                    if (lseek(fd, fe->tag_length, SEEK_CUR) < 0)
-                    {
-                        logf("read error #11.5");
-                        goto failure;
-                    }
+            off += len;
+            pos += len;
 
-                    continue;
-                }
-
-                if (read(fd, filename, fe->tag_length) != fe->tag_length)
-                {
-                    logf("read error #12");
-                    goto failure;
-                }
-                filename[fe->tag_length] = '\0';
-
-                if (path_n < tcmh.tch.entry_count)
-                {
-                    uint64_t key = path_key(filename);
-
-                    slots[path_n].key_lo = (uint32_t)key;
-                    slots[path_n].key_hi = (uint32_t)(key >> 32);
-                    slots[path_n].idx_id = idx_id;
-                    path_n++;
-                }
-                albums_note_path(idx_id, filename);
+            if (tcramcache.hdr->indices[idx_id].flag & FLAG_DELETED)
                 continue;
-            }
 
-            bytesleft -= sizeof(struct tagfile_entry) + fe->tag_length;
-            if (bytesleft < 0)
+            memcpy(filename, name, fe.tag_length);
+            filename[fe.tag_length] = '\0';
+
+            if (path_n < tcmh.tch.entry_count)
             {
-                logf("too big tagcache #2");
-                logf("tl: %" PRId32, fe->tag_length);
-                logf("bl: %ld", (long) bytesleft);
-                goto failure;
-            }
+                uint64_t key = path_key(filename);
 
-            p = fe->tag_data;
-            rc = read(fd, p, fe->tag_length);
-            p += rc;
-
-            if (rc != fe->tag_length)
-            {
-                logf("read error #13");
-                logf("rc=0x%04x", (unsigned int)rc); /* 0x431 */
-                logf("len=0x%04" PRIx32, fe->tag_length); /* 0x4000 */
-                logf("pos=0x%04lx", (unsigned long) lseek(fd, 0, SEEK_CUR)); /* 0x433 */
-                logf("tag=0x%02x", tag); /* 0x00 */
-                goto failure;
+                slots[path_n].key_lo = (uint32_t)key;
+                slots[path_n].key_hi = (uint32_t)(key >> 32);
+                slots[path_n].idx_id = idx_id;
+                path_n++;
             }
+            albums_note_path(idx_id, filename);
         }
 
         tcramcache.hdr->tag_size[tag] = p - tcramcache.hdr->tags[tag];
@@ -6509,10 +6722,11 @@ static bool load_tagcache(void)
 
     tc_stat.ramcache_used = tc_stat.ramcache_allocated - bytesleft;
     debug_log(DEBUG_LOG_TAGCACHE,
-              "load: %d entries, %d paths, %d albums, %d artists, %ld ms",
+              "load: %d entries, %d paths, %d albums, %d artists, %ld ms%s",
               (int)tcmh.tch.entry_count, path_n,
               tcramcache.hdr->album_count, tcramcache.hdr->artist_count,
-              (current_tick - load_start) * 1000 / HZ);
+              (current_tick - load_start) * 1000 / HZ,
+              dircache_held ? ", dircache held back" : "");
     logf("tagcache loaded into ram!");
     logf("utilization: %d%%", 100*tc_stat.ramcache_used / tc_stat.ramcache_allocated);
 
@@ -6536,6 +6750,10 @@ failure:
         close(fd);
 
     tcrc_buffer_unlock();
+
+    if (dircache_held)
+        dircache_resume();
+
     return ok;
 }
 
@@ -6632,19 +6850,12 @@ static bool check_deleted_files(void)
         else if (walk_unread_holds(buf))
         {;}
         /* A negative return means the lookup did not succeed; it does not say
-         * why in any form worth trusting. Upstream read absence out of the
-         * return value (`rc_cache == ENOENT`), which compares it against 2 --
-         * a *success* code the branch above has already taken -- so nothing
-         * deleted from the player was ever dropped from the database.
-         *
-         * errno is no better. dircache_search()'s "absent for sure" branch
-         * reports ENOENT only when its inner call returns exactly 0; a missing
-         * file here comes back rc=-15 with errno untouched at 0, so an errno
-         * test misses it just as completely.
+         * why. Trap: neither the return value nor errno says "absent" --
+         * `rc_cache == ENOENT` compares against 2, a success code taken
+         * above, and a missing file comes back rc=-15 with errno left at 0.
          *
          * So ask the filesystem instead of decoding the failure. It costs a
-         * stat, but only for entries that already failed to resolve -- 43 on
-         * the library this was found on, against 3502 scanned -- and deleting
+         * stat, only for entries that already failed to resolve, and deleting
          * an entry is destructive enough to be worth confirming directly. */
         else if (!file_exists(buf))
         {
@@ -6908,6 +7119,7 @@ void do_tagcache_build(const char *path[])
     }
 
     filenametag_fd = open_tag_fd(&header, tag_filename, false);
+    walk_had_names = filenametag_fd >= 0;
 
     cpu_boost(true);
 
@@ -7107,8 +7319,8 @@ static void free_ramcache(void)
     int handle = tcramcache.handle;
     tcramcache.handle = 0;
     core_free(handle);
-    /* No buffer means nothing allocated. Leaving the size standing let
-     * commit() take the branch that carves its tempbuf out of the RAM
+    /* No buffer means nothing allocated. A size left standing would send
+     * commit() down the branch that carves its tempbuf out of the RAM
      * copy, which with a freed one writes through (hdr + 1). */
     tc_stat.ramcache_allocated = 0;
 }
@@ -7302,9 +7514,9 @@ static void load_ramcache(void)
      * all-or-nothing -- a load stopped part way is a failure like any other
      * below, because a half-populated buffer must never be left where
      * tagcache_reload_ramcache() would switch it back on -- and a USB connect
-     * arriving mid-load stops one. Without this, that single interruption cost
-     * the RAM copy for the rest of the session, whatever happened afterwards:
-     * the free below is permanent and every later call returned here. */
+     * arriving mid-load stops one. The free below gives the buffer up, so
+     * without this one interruption would cost the RAM copy for the rest of
+     * the session. */
     if (!tcramcache.hdr && !allocate_tagcache())
         return ;
 
@@ -7399,8 +7611,11 @@ static void tagcache_thread(void)
     cpu_boost(false);
     tc_stat.initialized = true;
 
-    /* The header check, on this thread rather than holding up boot. */
-    if (!tc_stat.ready)
+    /* The header check, on this thread rather than holding up boot. Also
+     * after a boot commit that set ready and then failed: only
+     * tagcache_commit_finalize() sets readyvalid, and until it is set no
+     * track keeps its resume point or play count. */
+    if (!tc_stat.ready || !tc_stat.readyvalid)
         tagcache_commit_finalize();
 
     /* The first wait returns at once, so the boot scan and the RAM load start
@@ -7417,6 +7632,16 @@ static void tagcache_thread(void)
 
         queue_wait_w_tmo(&tagcache_queue, &ev, first_wait ? 0 : HZ);
         first_wait = false;
+        debug_log_take_fat_reports();
+
+        if (rebuild_owed && boot_finished && !usb_db_replaced)
+        {
+            debug_log(DEBUG_LOG_TAGCACHE,
+                      "load: tag file and master disagree, rebuilding");
+            rebuild_owed = false;
+            rebuilt_for_load = true;
+            queue_post(&tagcache_queue, Q_REBUILD, 0);
+        }
 
         /* A database a host replaced is not this run's: a scan of it with
          * ready clear would build it again. Only USB is answered until the
@@ -7498,10 +7723,11 @@ static void tagcache_thread(void)
                  * the next tick a second later picks it up.
                  *
                  * Deferring rather than aborting matters: load_ramcache()
-                 * treats a stopped load as failure and frees the buffer for
-                 * the rest of the session, which is why load_tagcache() uses
-                 * check_event_queue_no_usb() once it is under way. Not
-                 * starting costs nothing; stopping costs the RAM copy. */
+                 * treats a stopped load as failure and frees the buffer, so
+                 * the next one allocates and reads it all again, which is why
+                 * load_tagcache() uses check_event_queue_no_usb() once it is
+                 * under way. Not starting costs nothing; stopping costs the
+                 * whole load. */
                 if (usb_host_wants_storage())
                     break ;
 
@@ -7793,6 +8019,14 @@ bool tagcache_tool_run(bool rebuild)
     if (tc_stat.ready && current_tcmh.serial == 0)
         import_runtime_data(false);
     return tc_stat.ready;
+}
+
+/* database_pb --export: Export Modifications, run against the mounted
+ * player. Nothing else is written. */
+bool tagcache_tool_export(void)
+{
+    tool_init();
+    return save_runtime_data(true) > 0;
 }
 #endif /* DBTOOL */
 

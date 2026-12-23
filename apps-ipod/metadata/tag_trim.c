@@ -32,6 +32,7 @@
 #include "settings/settings.h"
 #include "system/strutil.h"          /* read_line, BOM_UTF_8 */
 #include "system/library_files.h"     /* LIB_TRIM_FILE */
+#include "system/hash.h"
 #include "tag_trim.h"
 
 #define TRIM_FILE      ROCKBOX_DIR "/trim.config"
@@ -47,6 +48,7 @@
 static char pattern_text[TRIM_TEXT];
 static const char *patterns[TRIM_PATTERNS];
 static int pattern_count;
+static uint32_t pattern_hash;   /* of the text the list was read into */
 
 /* Fold one byte, ASCII only. Tags are UTF-8 and every byte of an accented
  * letter is >= 0x80, so leaving those alone is what keeps a multi-byte
@@ -130,7 +132,13 @@ void tag_trim_init(void)
     pattern_count = 0;
     read_patterns(TRIM_FILE, &n, &used);
     read_patterns(LIB_TRIM_FILE, &n, &used);
+    pattern_hash = fnv1a_bytes(pattern_text, used);
     pattern_count = n;
+}
+
+uint32_t tag_trim_identity(void)
+{
+    return pattern_hash;
 }
 
 /* ------------------------------------------------------------------ *
@@ -212,6 +220,18 @@ static bool is_opener(char c)
     return c != '\0' && strchr(openers, c) != NULL;
 }
 
+/* The length of a dash at the end of name[0..len): a hyphen, or an en or
+ * em dash in UTF-8, as tags write all three; 0 for none. */
+static int dash_before(const char *name, int len)
+{
+    if (len >= 1 && name[len-1] == '-')
+        return 1;
+    if (len >= 3 && name[len-3] == '\xe2' && name[len-2] == '\x80'
+        && (name[len-1] == '\x93' || name[len-1] == '\x94'))
+        return 3;
+    return 0;
+}
+
 /* How much of name survives. Each pass removes at most one group and the next
  * looks again, so "Song (Album Version) (Explicit)" loses both.
  *
@@ -232,10 +252,12 @@ static int trimmed_length(const char *name, int len)
          * ending in a hyphen keeps it. */
         for (;;)
         {
+            int dash = dash_before(name, len);
+
             if (len > 0 && name[len-1] == ' ')
                 len--;
-            else if (len > 1 && name[len-1] == '-' && name[len-2] == ' ')
-                len -= 2;
+            else if (dash && len > dash && name[len-dash-1] == ' ')
+                len -= dash + 1;
             else
                 break;
         }
@@ -274,13 +296,20 @@ static int trimmed_length(const char *name, int len)
 
         /* A dash-separated tail: "Big Tears - 2021 Remaster". The last such
          * separator, so "Warm-Up - Remastered 1998" keeps its hyphen. */
-        int d = len - 3;
-        while (d > 0 &&
-               !(name[d] == ' ' && name[d+1] == '-' && name[d+2] == ' '))
-            d--;
-        if (d > 0 && is_note(&name[d+3], len - d - 3))
+        int d = len - 1, dash = 0;
+        while (d > 1)
         {
-            len = d;
+            if (name[d] == ' ')
+            {
+                dash = dash_before(name, d);
+                if (dash && d - dash - 1 > 0 && name[d-dash-1] == ' ')
+                    break;
+            }
+            d--;
+        }
+        if (d > 1 && is_note(&name[d+1], len - d - 1))
+        {
+            len = d - dash - 1;
             cut = true;
         }
     }

@@ -91,13 +91,15 @@
 #include "dir.h"
 #include "dircache.h"                 /* whether a folder listing is free */
 #include "audio/playback.h"
-#include "strnatcmp.h"
+#include "system/collate.h"
 #include "panic.h"
 #include "screens/context_menu.h"
 #include "system/app_buffer.h"
 #include "speech/language.h"
 #include "playlist/catalog.h"
 #include "crc32.h"
+#include "widgets/list_memory.h"
+#include "settings/menu_layout.h"
 #include <ctype.h>
 #include <limits.h>
 
@@ -111,15 +113,37 @@ static int play_unplayed(struct browser_context *c);
 static int play_shuffled_albums(struct browser_context *c);
 static bool under_artist_level(struct browser_context* c);
 
-/* reuse of browser_db data after browser_db_play_folder(), with the two
- * things retrieve_entries() works out that a reuse does not rebuild */
+/* reuse of browser_db data after browser_db_play_folder() or a trip to Now
+ * Playing, with the things retrieve_entries() works out that a reuse does
+ * not rebuild. The level and the marks below are checked as well as the
+ * buffers: rows can show play figures, and settings decide what is listed. */
 static uint32_t loaded_entries_crc = 0;
+static struct tagcache_marks loaded_marks;
+static uint32_t loaded_settings_crc;
+static int loaded_table, loaded_extra, loaded_level;
+static const struct search_instruction *loaded_si;
+static unsigned menu_parses;    /* each tagnavi parse, for the reuse check */
+static bool loaded_unchanged(struct browser_context* c);
+/* Remember List Positions: a level entered afresh opens where it was left */
+static bool recall_pending;
+static void position_store(struct browser_context *c);
+static void position_recall(struct browser_context *c, int count);
 static int loaded_head_rows;
 static bool loaded_years_valid;
 static bool loaded_count_down;
+static bool loaded_oldest_first;
 static bool loaded_unnumbered;
 static bool loaded_podcast_shows;
 static bool loaded_show_unplayed;
+static bool loaded_split_paged;
+/* The list the current playlist was built from, so that selecting its
+ * playing track goes to Now Playing only from that list */
+static unsigned long played_created_tick;
+static uint32_t played_entries_crc;
+static int played_table, played_extra, played_level;
+static const struct search_instruction *played_si;
+static void remember_played(struct browser_context *c);
+static bool played_from(struct browser_context *c);
 
 
 /* this needs to be same size as struct entry (tree.h) and name needs to be
@@ -357,20 +381,26 @@ static uint32_t uniqbuf[UNIQBUF_SIZE / sizeof(uint32_t)];
 #define RELOAD_BROWSER_DB (-1024)
 
 static int(*qsort_fn)(const char*, const char*, size_t);
-/* dummmy functions to allow compatibility strncasecmp */
-static int strnatcasecmp_n(const char *a, const char *b, size_t n)
+/* The two orders, either way round, in qsort_fn's shape */
+static int collate_natcmp_n(const char *a, const char *b, size_t n)
 {
     (void)n;
-     return strnatcasecmp(a, b);
+    return collate_natcmp(a, b);
 }
-static int strnatcasecmp_n_inv(const char *a, const char *b, size_t n)
+static int collate_natcmp_n_inv(const char *a, const char *b, size_t n)
 {
     (void)n;
-     return strnatcasecmp(b, a);
+    return collate_natcmp(b, a);
 }
-static int strncasecmp_inv(const char *a, const char *b, size_t n)
+static int collate_cmp_n(const char *a, const char *b, size_t n)
 {
-    return strncasecmp(b, a, n);
+    (void)n;
+    return collate_cmp(a, b);
+}
+static int collate_cmp_n_inv(const char *a, const char *b, size_t n)
+{
+    (void)n;
+    return collate_cmp(b, a);
 }
 
 /*
@@ -557,16 +587,48 @@ static struct buflib_callbacks ops = {
     .shrink_callback = NULL,
 };
 
+/* What the level on screen was built from and shows: the menus as parsed,
+ * the search that reached it, and the rows loaded with their names and
+ * years. Bounded by these, not by the buffers: hashed whole, the menus and
+ * the rows' buffers take ~150 ms on a 5G, longer than reloading an album. A
+ * name outside the name buffer is a constant. */
 static uint32_t browser_db_data_crc(struct browser_context* c)
 {
-    char* buf;
+    const char *names, *names_end;
+    const struct tagentry *e;
+    int n = MIN(current_entry_count, c->cache.max_entries);
     uint32_t crc;
-    buf = core_get_data(browser_db_handle); /* data for the search clauses etc */
-    crc = crc_32(buf, browser_db_buf_used, c->dirlength);
-    buf = core_get_data(c->cache.name_buffer_handle); /* names */
-    crc = crc_32(buf, c->cache.name_buffer_size, crc);
-    buf = core_get_data(c->cache.entries_handle); /* tagentries */
-    crc = crc_32(buf, c->cache.max_entries * sizeof(struct tagentry), crc);
+
+    crc = crc_32(&menu_parses, sizeof(menu_parses), c->dirlength);
+    if (csi)
+    {
+        crc = crc_32(csi, sizeof(*csi), crc);
+        for (int i = 0; i < MAX_TAGS; i++)
+            for (int j = 0; j < csi->clause_count[i]; j++)
+            {
+                const struct tagcache_search_clause *cl = csi->clause[i][j];
+
+                crc = crc_32(cl, sizeof(*cl), crc);
+                if (cl->str)
+                    crc = crc_32(cl->str, strlen(cl->str), crc);
+            }
+    }
+    browser_lock_cache(c);
+    names = core_get_data(c->cache.name_buffer_handle);
+    names_end = names + c->cache.name_buffer_size;
+    e = core_get_data(c->cache.entries_handle);
+    crc = crc_32(e, n * sizeof(*e), crc);
+    crc = crc_32(e + c->cache.max_entries, n * sizeof(int16_t), crc);
+    for (int i = 0; i < n; i++)
+    {
+        const char *end;
+
+        if (e[i].name < names || e[i].name >= names_end)
+            continue;
+        end = memchr(e[i].name, '\0', names_end - e[i].name);
+        crc = crc_32(e[i].name, (end ? end : names_end) - e[i].name, crc);
+    }
+    browser_unlock_cache(c);
     logf("%s 0x%x", __func__, crc);
     return crc;
 }
@@ -1406,11 +1468,12 @@ static void browser_db_track_finish_event(unsigned short id, void *ev_data)
 
     bool auto_skip = te->flags & TEF_AUTO_SKIP;
     bool counted = true;
-    /* A podcast keeps its place whatever Segregate Podcasts says: without
-     * one, a play counted partway reads as Finished, and Delete Played
-     * Episodes takes it */
+    /* Spoken word keeps its place whatever Segregate says: without one, a
+     * podcast played partway reads as Finished, and Delete Played Episodes
+     * takes it; a book's is where book_resume_find() looks when its own file
+     * has none */
     bool autoresume = global_settings.autoresume_enable
-                      || db_spoken_is_podcast_genre(id3->genre_string);
+                      || db_spoken_is_spoken_genre(id3->genre_string);
 
     /* Don't process unplayed tracks, or tracks interrupted within the
        first 15 seconds but always process autoresume point */
@@ -1878,6 +1941,8 @@ static const char *const builtin_menu_lines[] = {
     /* A series is the grouping tag; its books come out in year order */
     "\"By Series\" -> grouping ? spoken == \"1\" & grouping != "
         "\"<Untagged>\" -> album -> title = \"fmt_title\"",
+    "\"By Genre\" -> genre ? spoken == \"1\" -> album -> title = "
+        "\"fmt_title\"",
     "\"Listening Stats\" ==> \"book_stats\"",
     "",
     /* Laid out as Audiobooks is, each episode state hidden while empty. The
@@ -1983,8 +2048,13 @@ static bool add_builtin_menus(void)
     return true;
 }
 
+static void unbind_tagnavi_layouts(void);
+static void bind_tagnavi_layouts(void);
+
 static bool initialize_browser_db(void) /* also used when user selects 'Reload' in 'custom menu'*/
 {
+    unbind_tagnavi_layouts();
+    menu_parses++;
     max_history_level = 0;
     format_count = 0;
     menu_count = 0;
@@ -2035,6 +2105,7 @@ static bool initialize_browser_db(void) /* also used when user selects 'Reload' 
 
     if (!add_builtin_menus())
         logf("built-in menus failed");
+    bind_tagnavi_layouts();
 
     add_event(PLAYBACK_EVENT_TRACK_BUFFER, browser_db_buffer_event);
     add_event(PLAYBACK_EVENT_TRACK_FINISH, browser_db_track_finish_event);
@@ -2169,6 +2240,8 @@ static int format_str(struct tagcache_search *tcs, struct display_format *fmt,
  * within a key exactly as they do in the plain album list. */
 #define YEAR_FIELD_LEN   5      /* "2004 " */
 #define ARTIST_FIELD_LEN 6      /* the artist's rank, "00042 " */
+#define SERIES_FIELD_LEN 6      /* series_part.h's number, "00251 " */
+#define SERIES_UNKNOWN   99999  /* after every numbered book */
 #define PLAYS_FIELD_LEN  8      /* PLAYS_MAX less an artist's plays */
 #define PLAYS_MAX        9999999
 
@@ -2192,6 +2265,8 @@ static int order_prefix_len(int order)
         case DB_SORT_ALBUMS_ARTIST_YEAR:
         case DB_SORT_ALBUMS_ARTIST_YEAR_DESC:
             return ARTIST_FIELD_LEN + YEAR_FIELD_LEN;
+        case DB_SORT_ALBUMS_SERIES:
+            return SERIES_FIELD_LEN + YEAR_FIELD_LEN;
         default:
             return 0;
     }
@@ -2241,6 +2316,16 @@ static void write_order_prefix(char *dst, const struct db_summary_order *tab,
     if (year <= 0 || year > 9999)
         year = YEAR_UNKNOWN;
 
+    if (order == DB_SORT_ALBUMS_SERIES)
+    {
+        int part = row != NULL && row->series_part ? row->series_part
+                                                   : SERIES_UNKNOWN;
+
+        dst = write_field(dst, part, SERIES_FIELD_LEN);
+        write_field(dst, year, YEAR_FIELD_LEN);
+        return;
+    }
+
     if (order >= DB_SORT_ALBUMS_ARTIST_NAME)
         dst = write_field(dst, artist, ARTIST_FIELD_LEN);
 
@@ -2266,6 +2351,8 @@ static struct tagentry* get_entries(struct browser_context *tc)
 static bool album_years_valid;
 /* The list loaded is of podcast episodes sorted newest first */
 static bool tracks_count_down;
+/* ...or a show's own, turned round by Episodes By */
+static bool tracks_oldest_first;
 /* ...of every show's, in one state or all, whose order numbers nothing */
 static bool tracks_unnumbered;
 
@@ -2370,13 +2457,15 @@ static int album_sort_order(int level)
     int order = browser_db_album_sort_get(ctx);
 
     /* Audiobooks' books have a setting of their own, and a series' come in
-     * the order they were published, which is the series' as a rule */
+     * its own order where tagged, and otherwise as they were published */
     if (csi_spoken_kind() == 1)
-        order = level > 0 && csi->tagorder[level - 1] == tag_grouping
-                ? DB_SORT_ALBUMS_YEAR
-                : global_settings.audiobook_sort_books_by
-                  == BOOKS_SORT_AUTHOR_NAME ? DB_SORT_ALBUMS_ARTIST_NAME
-                                            : DB_SORT_ALBUMS_NAME;
+    {
+        if (level > 0 && csi->tagorder[level - 1] == tag_grouping)
+            return DB_SORT_ALBUMS_SERIES;
+        order = global_settings.audiobook_sort_books_by
+                == BOOKS_SORT_AUTHOR_NAME ? DB_SORT_ALBUMS_ARTIST_NAME
+                                          : DB_SORT_ALBUMS_NAME;
+    }
     else if (order < 0)
         order = global_settings.database_sort_albums_by;
     if (browser_db_album_sort_artist_first_moot(ctx)
@@ -2503,8 +2592,8 @@ static bool album_via_artist_row;
  * clauses and no %format of its own and so is not sorted afterwards, which
  * leaves the tag file's own order the whole of what puts it in order. Track
  * and numeric lists are sorted either way and can carry the clause; the
- * unique tags are answered from db_spoken's tables instead, and the ones with
- * no table -- genre, composer -- keep their books.
+ * unique tags are answered from db_spoken's tables instead, and the one with
+ * no table -- composer -- keeps its books.
  *
  * Asked with the tag the browse names as well as the one it searches on, so
  * tag_virt_basename belongs here beside the tag_filename it becomes below. */
@@ -2516,12 +2605,11 @@ static bool exclude_by_clause_ok(int tag)
 
 /* Whether every level of this browse can have spoken word kept out of it.
  *
- * Genre and composer can have it neither way: a clause would cost their list
- * its order, and db_spoken keeps no table for them. Filtering the levels
- * below one anyway is worse than filtering none of it -- the browse would
- * offer an "Audiobook" genre and then show nothing underneath it -- so a
- * browse that passes through such a level is left alone entirely, and its
- * books stay where the genre says they are. */
+ * Composer can have it neither way: a clause would cost its list its order,
+ * and db_spoken keeps no table for it. Filtering the levels below it anyway
+ * is worse than filtering none of it -- the browse would offer a narrator and
+ * then show nothing underneath -- so a browse that passes through such a
+ * level is left alone entirely, and its books stay listed. */
 static bool exclude_spoken_possible(void)
 {
     int i;
@@ -2803,8 +2891,8 @@ static int header_row_compare(const void *p1, const void *p2)
     const char *a = ((const struct header_value *)p1)->name;
     const char *b = ((const struct header_value *)p2)->name;
 
-    return global_settings.interpret_numbers ? strnatcasecmp(a, b)
-                                             : strcasecmp(a, b);
+    return global_settings.interpret_numbers ? collate_natcmp(a, b)
+                                             : collate_cmp(a, b);
 }
 
 static int header_rows_fill(int level, char *buf, long bufsz)
@@ -3030,11 +3118,13 @@ static int add_episode_clauses(struct tagcache_search *tcs, long state)
  * ("A; B") and shows its artists instead (db_names.h): a part whose name is a
  * string of its own takes that string's row, browsing by the part's handle so
  * their joint albums come too, and one with no such row gets one after the
- * list, which is then sorted. A part is listed only where one of its strings
- * passes this list's filters. */
+ * list, which is then sorted. A list too long to hold whole is read a page at
+ * a time and sorted on no page, so those rows stay at its end. A part is
+ * listed only where one of its strings passes this list's filters. */
 #define SPLIT_PRESENT 1     /* a string naming the part is in this list */
 #define SPLIT_ROWED   2     /* the part has a row already */
 static uint8_t split_state[DB_NAMES_PARTS_MAX];
+static bool split_paged;    /* the current list is too long to hold whole */
 
 /* One album-artist row of the crawl: false to leave it out, a joint string,
  * whose parts are present if they pass the list's clauses on the tag (a
@@ -3209,6 +3299,9 @@ static int retrieve_entries(struct browser_context *c, int offset, bool init)
              && tagcache_album_count() > 0)
         keep = KEEP_BOOK_TRACKS;
 
+    bool trim_marks = tag == tag_genre && csi_mentions_spoken()
+                      && csi_spoken_kind() != 0;
+
     int dir_count = dir_ids_fill(level);
 
     /* Before the search, which the table's own build cannot run inside */
@@ -3316,10 +3409,14 @@ static int retrieve_entries(struct browser_context *c, int offset, bool init)
 
     tracks_count_down = fmt && fmt->sort_inverse && tag == tag_title
                         && csi_spoken_kind() == 2;
+    tracks_oldest_first = tracks_count_down && episodes == 0
+        && global_settings.podcast_sort_episodes_by == PODCAST_EPISODES_OLDEST;
+    if (tracks_oldest_first)
+        tracks_count_down = false;
     tracks_unnumbered = episodes != 0;
     if (fmt)
     {
-        sort_inverse = fmt->sort_inverse;
+        sort_inverse = fmt->sort_inverse && !tracks_oldest_first;
         sort_limit = fmt->limit;
         strip = fmt->strip;
         sort = true;
@@ -3650,6 +3747,10 @@ static int retrieve_entries(struct browser_context *c, int offset, bool init)
             dptr->name = tcs.result;
             dptr->album_name = NULL;
         }
+        /* A spoken-word list of genres drops the mark every row has in
+         * common: Audiobooks' "Audiobook/Fantasy" is listed as Fantasy */
+        if (trim_marks && !fmt)
+            dptr->name += db_spoken_mark_len(dptr->name);
 entry_skip_formatter:
         dptr++;
         current_entry_count++;
@@ -3667,12 +3768,12 @@ entry_skip_formatter:
      * here */
     split_counted = split && !c->dirfull;
     if (split_counted)
-    {
         dptr = add_split_rows(c, dptr, offset, &total_count, &namebufused,
                               order_prefix, artist_by_plays);
-        if (c->dirfull)
-            sort = false;
-    }
+    if (init)
+        split_paged = split && c->dirfull;
+    if (split && (c->dirfull || split_paged))
+        sort = false;
 
     /* [Shuffle Albums] has nothing to shuffle on a list of one album. Its row
      * went in before the list was read, so it comes out now; a list too long
@@ -3696,9 +3797,9 @@ entry_skip_formatter:
          * ordered it, a character at a time, as Cover Flow does: the setting
          * must not also move names that start with a number. */
         if (global_settings.interpret_numbers && !articles_only)
-            qsort_fn = sort_inverse ? strnatcasecmp_n_inv : strnatcasecmp_n;
+            qsort_fn = sort_inverse ? collate_natcmp_n_inv : collate_natcmp_n;
         else
-            qsort_fn = sort_inverse ? strncasecmp_inv : strncasecmp;
+            qsort_fn = sort_inverse ? collate_cmp_n_inv : collate_cmp_n;
 
         sort_prefix = -1;
         if (tagcache_tag_skips_articles(tag) && strip == order_prefix)
@@ -3918,7 +4019,10 @@ static struct menu_root *parsed_root_menu(void)
     return menus[rootmenu];
 }
 
-int browser_db_root_row_signature(void)
+/* Over each row's name as the config writes it, so a change of language
+ * leaves it alone. 'shown' hashes the translated name instead: the signature
+ * an older config.cfg carries, still honoured. */
+static int root_row_signature(bool shown)
 {
     struct menu_root *root = parsed_root_menu();
     uint32_t h = FNV1A_BASIS;
@@ -3932,8 +4036,9 @@ int browser_db_root_row_signature(void)
      * as the menu having been rewritten. */
     for (i = 0; i < root->itemcount; i++)
     {
-        const char *s =
-            (const char *)P2STR((unsigned char *)root->items[i]->name);
+        const char *s = shown
+            ? (const char *)P2STR((unsigned char *)root->items[i]->name)
+            : root->items[i]->_name;
 
         for (; *s; s++)
             h = fnv1a_byte(h, (unsigned char)*s);
@@ -3944,79 +4049,246 @@ int browser_db_root_row_signature(void)
     return (int)(h & 0x7fffffff);
 }
 
-/* The hidden mask, or 0 if it does not describe the menu as it stands. */
-static uint32_t root_hide_mask(void)
+static uint32_t old_music_mask(void)
 {
-    if (global_settings.music_menu_sig != browser_db_root_row_signature())
+    int sig = global_settings.music_menu_sig;
+
+    if (sig == 0)
+        return 0;
+    if (sig != root_row_signature(false) && sig != root_row_signature(true))
         return 0;
     return (uint32_t)global_settings.music_menu_hidden;
 }
 
-int browser_db_root_row_count(void)
+/* ---- Music, Audiobooks and Podcasts as layouts ---------------------------
+ *
+ * Their rows come from tagnavi.config (or the owner's tagnavi_user.config) and
+ * the built-in lines above, so a layout (settings/menu_layout.c) is bound to
+ * them each time the files are parsed. A row is keyed by its name as the file
+ * writes it, untranslated: up to twelve characters as they are, a longer name
+ * its first eight, '~' and three hex digits of a hash of the whole, and a name
+ * used twice in one menu "#2" and on. Adding, moving or dropping a row in the
+ * file leaves the others' places and visibility alone; a renamed row starts
+ * over as a new one. Search, By Title and By Show stay. */
+
+enum { TAGNAVI_MUSIC, TAGNAVI_AUDIOBOOKS, TAGNAVI_PODCASTS, TAGNAVI_LAYOUTS };
+
+_Static_assert(TAGMENU_MAX_ITEMS <= LAYOUT_MAX_ROWS,
+               "every row of a tagnavi menu fits a layout");
+
+static struct tagnavi_layout {
+    struct menu_layout layout;
+    struct layout_row rows[TAGMENU_MAX_ITEMS];
+    char keys[TAGMENU_MAX_ITEMS][LAYOUT_KEY_MAX + 1];
+    char pending[SETTINGS_MAX_LINE];
+    int menu;                   /* bound to menus[menu], or -1 */
+} tagnavi_layouts[TAGNAVI_LAYOUTS];
+
+#define TAGNAVI_LAYOUT(k, var)                                              \
+    [k] = { .layout = { .may_move = true, .state = &global_settings.var,    \
+                        .pending = tagnavi_layouts[k].pending,              \
+                        .pending_size = SETTINGS_MAX_LINE },                \
+            .menu = -1 }
+
+static struct tagnavi_layout tagnavi_layouts[TAGNAVI_LAYOUTS] = {
+    TAGNAVI_LAYOUT(TAGNAVI_MUSIC, music_layout),
+    TAGNAVI_LAYOUT(TAGNAVI_AUDIOBOOKS, audiobooks_layout),
+    TAGNAVI_LAYOUT(TAGNAVI_PODCASTS, podcasts_layout),
+};
+#undef TAGNAVI_LAYOUT
+
+LAYOUT_CFG_HANDLERS(music_layout, tagnavi_layouts[TAGNAVI_MUSIC].layout)
+LAYOUT_CFG_HANDLERS(audiobooks_layout,
+                    tagnavi_layouts[TAGNAVI_AUDIOBOOKS].layout)
+LAYOUT_CFG_HANDLERS(podcasts_layout, tagnavi_layouts[TAGNAVI_PODCASTS].layout)
+
+static const char *const keep_rows[] = { "Search", "By Title", "By Show" };
+
+static void row_key(const char *name, char *key)
 {
-    struct menu_root *root = parsed_root_menu();
-    int i, count = 0;
-
-    if (root == NULL)
-        return 0;
-
-    for (i = 0; i < root->itemcount; i++)
+    if (strlen(name) <= LAYOUT_KEY_MAX)
+        strcpy(key, name);
+    else
     {
-        if (root_row_drawable(root->items[i]))
-            count++;
+        uint32_t h = FNV1A_BASIS;
+        int cut = 8;
+
+        for (const char *c = name; *c; c++)
+            h = fnv1a_byte(h, (unsigned char)*c);
+        /* Not inside a character: back to its first byte */
+        while (cut > 0 && ((unsigned char)name[cut] & 0xc0) == 0x80)
+            cut--;
+        snprintf(key, LAYOUT_KEY_MAX + 1, "%.*s~%03x", cut, name,
+                 (unsigned)(h & 0xfff));
     }
-    return count;
+    /* Not config.cfg's separator, nor its mark for a hidden row */
+    for (char *c = key; *c; c++)
+        if (*c == ',')
+            *c = ';';
+    if (key[0] == '!')
+        key[0] = '?';
 }
 
-bool browser_db_get_root_row(int n, int *out_index,
-                             const unsigned char **out_name)
+/* Row i of menu m's key, "#2" and on for a name used before it in m */
+static void menu_row_key(const struct menu_root *m, int i, char *key)
 {
-    struct menu_root *root = parsed_root_menu();
-    int i, count = 0;
+    const char *name = m->items[i]->_name;
+    int same = 0;
 
-    if (root == NULL)
+    row_key(name, key);
+    for (int j = 0; j < i; j++)
+        if (!strcmp(m->items[j]->_name, name))
+            same++;
+    if (same)
+    {
+        char base[LAYOUT_KEY_MAX + 1];
+
+        strcpy(base, key);
+        snprintf(key, LAYOUT_KEY_MAX + 1, "%.*s#%d", LAYOUT_KEY_MAX - 3, base,
+                 same + 1);
+    }
+}
+
+static void bind_tagnavi_layout(int k, int menu_index)
+{
+    struct tagnavi_layout *t = &tagnavi_layouts[k];
+    struct menu_root *m = menu_index >= 0 && menu_index < menu_count
+                        ? menus[menu_index] : NULL;
+    int n = m ? MIN(m->itemcount, TAGMENU_MAX_ITEMS) : 0;
+
+    for (int i = 0; i < n; i++)
+    {
+        const char *name = m->items[i]->_name;
+
+        menu_row_key(m, i, t->keys[i]);
+        t->rows[i].key = t->keys[i];
+        t->rows[i].lang_id = -1;
+        t->rows[i].flags = 0;
+        for (size_t j = 0; j < ARRAYLEN(keep_rows); j++)
+            if (!strcmp(name, keep_rows[j]))
+                t->rows[i].flags = LAYOUT_KEEP;
+    }
+    t->menu = m ? menu_index : -1;
+    layout_bind(&t->layout, t->rows, n);
+}
+
+/* "music menu hidden", the rows hidden from Music in a config.cfg with no
+ * layout line: a mask of positions in the root menu, meaningful while its
+ * signature still matches. Read once into the layout, then cleared. */
+static void migrate_music_mask(void)
+{
+    const struct menu_layout *l = &tagnavi_layouts[TAGNAVI_MUSIC].layout;
+    uint32_t mask = old_music_mask();
+
+    for (int i = 0; i < l->count && i < ROW_HIDE_BITS; i++)
+        if (mask & row_hide_bit(i))
+            layout_set_hidden(l, i, true);
+    global_settings.music_menu_hidden = 0;
+    global_settings.music_menu_sig = 0;
+}
+
+static void unbind_tagnavi_layouts(void)
+{
+    for (int k = 0; k < TAGNAVI_LAYOUTS; k++)
+    {
+        layout_unbind(&tagnavi_layouts[k].layout);
+        tagnavi_layouts[k].menu = -1;
+    }
+}
+
+static void bind_tagnavi_layouts(void)
+{
+    bool saved = tagnavi_layouts[TAGNAVI_MUSIC].pending[0] != '\0';
+
+    bind_tagnavi_layout(TAGNAVI_MUSIC, rootmenu);
+    bind_tagnavi_layout(TAGNAVI_AUDIOBOOKS,
+                        menu_index(BROWSER_DB_MENU_AUDIOBOOKS));
+    bind_tagnavi_layout(TAGNAVI_PODCASTS, menu_index(BROWSER_DB_MENU_PODCASTS));
+    if (!saved)
+        migrate_music_mask();
+}
+
+static struct tagnavi_layout *layout_of_menu(int menu_index)
+{
+    for (int k = 0; k < TAGNAVI_LAYOUTS; k++)
+        if (menu_index >= 0 && tagnavi_layouts[k].menu == menu_index
+            && tagnavi_layouts[k].layout.count > 0)
+            return &tagnavi_layouts[k];
+    return NULL;
+}
+
+/* The menu row behind each list row of the menu last loaded */
+static int8_t list_row_item[TAGMENU_MAX_ITEMS];
+static int list_row_menu = -1;
+
+const struct menu_layout *browser_db_menu_layout(
+                                            const struct browser_context *c)
+{
+    struct tagnavi_layout *t;
+
+    if (c->currtable != TABLE_ROOT)
+        return NULL;
+    t = layout_of_menu(c->currextra);
+    return t ? &t->layout : NULL;
+}
+
+int browser_db_layout_row_at(const struct browser_context *c, int pos)
+{
+    if (!browser_db_menu_layout(c) || c->currextra != list_row_menu
+        || pos < 0 || pos >= current_entry_count || pos >= TAGMENU_MAX_ITEMS)
+        return -1;
+    return list_row_item[pos];
+}
+
+/* Edit Menus > Music, Audiobooks or Podcasts */
+static struct tagnavi_layout *editing;
+
+static const char *editing_row_name(int row)
+{
+    const struct menu_entry *item = menus[editing->menu]->items[row];
+
+    /* A built-in row draws its own translated name, not the label beside its
+     * id in the config, so the editor shows that one too */
+    if (item->type == menu_builtin)
+        return str(builtin_rows[item->link].lang_id);
+    return P2STR((unsigned char *)item->name);
+}
+
+static bool editing_row_offered(int row)
+{
+    const struct menu_entry *item = menus[editing->menu]->items[row];
+
+    if (!root_row_drawable(item))
         return false;
-
-    for (i = 0; i < root->itemcount; i++)
-    {
-        if (!root_row_drawable(root->items[i]))
-            continue;
-        if (count++ != n)
-            continue;
-
-        if (out_index)
-            *out_index = i;
-        if (out_name)
-        {
-            /* A built-in row draws its own translated name, not the label
-             * beside its id in the config -- so the screen must show the same
-             * one, or the row you turn off is not the row you read. */
-            *out_name = root->items[i]->type == menu_builtin
-                      ? ID2P(builtin_rows[root->items[i]->link].lang_id)
-                      : root->items[i]->name;
-        }
-        return true;
-    }
-    return false;
+    /* The Audiobooks row lives in Music but is drawn on the main menu */
+    return !(editing->menu == rootmenu && item->type == menu_load
+             && menu_mentions_spoken(menus[item->link]));
 }
 
-bool browser_db_root_row_is_hidden(int index)
+int browser_db_layout_editor(void *param)
 {
-    uint32_t mask = root_hide_mask();
+    int which = (intptr_t)param;
 
-    return mask != 0 && (mask & row_hide_bit(index)) != 0;
+    static const short titles[TAGNAVI_LAYOUTS] = {
+        LANG_MUSIC_BROWSER, LANG_AUDIOBOOKS, LANG_PODCASTS,
+    };
+
+    editing = &tagnavi_layouts[which];
+    if (editing->layout.count == 0)
+    {
+        /* No database, or a tagnavi.config that parsed into nothing */
+        splash(HZ * 2, ID2P(LANG_TAGCACHE_BUSY));
+        return 0;
+    }
+    return layout_editor(&editing->layout, str(titles[which]),
+                         editing_row_name, editing_row_offered);
 }
-
-/* Each Music menu row's position in tagnavi.config's root menu, as the root
- * was last loaded: what a hidden row is keyed on. Only the rows the mask can
- * describe are recorded. */
-static int8_t root_row_item[31];
 
 static int load_root(struct browser_context *c)
 {
     struct tagentry *dptr = core_get_data(c->cache.entries_handle);
-    uint32_t hide_mask = 0;
-    int i, rows = 0;
+    struct tagnavi_layout *lay;
+    int pos, i, rows = 0;
 
     tc = c;
     c->currtable = TABLE_ROOT;
@@ -4053,21 +4325,22 @@ static int load_root(struct browser_context *c)
     if (menu->itemcount > c->cache.max_entries)
             panicf("%s browser_cache too small", __func__);
 
-    /* Only the root menu is offered in the Music settings, so only it can
-     * have rows turned off; a submenu's positions are not what the mask
-     * describes. Not applied while a shortcut is being resolved -- see
-     * loading_for_shortcut. */
-    if (c->currextra == rootmenu && !loading_for_shortcut)
-        hide_mask = root_hide_mask();
+    /* Music, Audiobooks and Podcasts in their layouts' order, less the rows
+     * turned off there. Not while a shortcut is being resolved -- see
+     * loading_for_shortcut: the row it looks for may be one turned off. */
+    lay = loading_for_shortcut ? NULL : layout_of_menu(c->currextra);
+    if (lay && lay->layout.count != menu->itemcount)
+        lay = NULL;
+    list_row_menu = c->currextra;
 
-    for (i = 0; i < menu->itemcount; i++)
+    for (pos = 0; pos < menu->itemcount; pos++)
     {
+        i = lay ? layout_row_at(&lay->layout, pos) : pos;
+
         if (!root_row_drawable(menu->items[i]))
             continue;
 
-        /* Turned off in the Music settings. Only the root menu is offered
-         * there, and only while the mask still describes this row set. */
-        if (hide_mask && (hide_mask & row_hide_bit(i)))
+        if (lay && layout_hidden(&lay->layout, i))
             continue;
 
         if (menu->items[i]->type == menu_next
@@ -4140,8 +4413,8 @@ static int load_root(struct browser_context *c)
             }
         }
 
-        if (c->currextra == rootmenu && rows < (int)ARRAYLEN(root_row_item))
-            root_row_item[rows] = i;
+        if (rows < (int)ARRAYLEN(list_row_item))
+            list_row_item[rows] = i;
         dptr++;
         rows++;
     }
@@ -4150,15 +4423,6 @@ static int load_root(struct browser_context *c)
     current_entry_count = rows;
 
     return rows;
-}
-
-int browser_db_selected_root_row(void)
-{
-    if (!tc || tc->currtable != TABLE_ROOT || tc->currextra != rootmenu
-        || tc->selected_item < 0 || tc->selected_item >= current_entry_count
-        || tc->selected_item >= (int)ARRAYLEN(root_row_item))
-        return -1;
-    return root_row_item[tc->selected_item];
 }
 
 /* Set by browser_db_enter_by_tag_on_next_load(); consumed the next time
@@ -4616,18 +4880,12 @@ static bool enter_artist_albums_directly(struct browser_context *c,
  * tagnavi_custom.config moves no other row's number; the slot reports no row
  * (see browser_db_get_main_menu_row()) and root_menu.c hides it.
  *
- * The passes are the point, not a tidiness. A row's position in this
- * enumeration is its *slot number*, and the slot number is what a saved
- * main-menu configuration records -- root_menu.c writes "tagnavi6" and reads
- * it back. Admitting submenu rows in menu order would renumber every slot from
- * the first submenu onwards, silently repointing saved configurations at
- * different rows -- a "tagnavi6" meaning User Rating comes back as First
- * Letter. Enumerating all the tag rows first and the submenus after leaves
- * every saved slot meaning what it did, and gives the submenus unused numbers.
- * The custom menu's rows come last for the same reason, and are numbered by
- * their place in that file, so editing it moves only its own shortcuts.
- *
- * So: only ever append a new kind of row as a later pass. */
+ * A saved main menu names each slot by its row's key
+ * (browser_db_main_menu_slot_key()), so the numbering is free to change with
+ * the file. Older builds saved the slot number itself, "tagnavi6", which is
+ * read once and written back as a key; the passes keep those numbers meaning
+ * what they did when they were saved. So: only ever append a new kind of row
+ * as a later pass. */
 static bool root_row_eligible(const struct menu_entry *item, int pass)
 {
     bool browse = item->type == menu_next && item->si.tagorder_count > 0;
@@ -4692,6 +4950,32 @@ static bool main_menu_row_owned(const struct menu_entry *item)
 {
     return item->type == menu_load && menus[item->link]
            && !strcasecmp(menus[item->link]->id, BROWSER_DB_MENU_PODCASTS);
+}
+
+bool browser_db_main_menu_slot_key(int index, char *key, size_t size)
+{
+    struct menu_root *in;
+    struct menu_entry *item = main_menu_slot(index, &in);
+    char k[LAYOUT_KEY_MAX + 1];
+    int i;
+
+    if (!item)
+        return false;
+    for (i = 0; in->items[i] != item; i++)
+        ;
+    menu_row_key(in, i, k);
+    snprintf(key, size, "%c:%s", in == parsed_root_menu() ? 't' : 'c', k);
+    return true;
+}
+
+int browser_db_main_menu_slot_of_key(const char *key)
+{
+    char k[LAYOUT_KEY_MAX + 3];
+
+    for (int n = 0; browser_db_main_menu_slot_key(n, k, sizeof k); n++)
+        if (!strcmp(k, key))
+            return n;
+    return -1;
 }
 
 bool browser_db_get_main_menu_row(int index, const unsigned char **out_name)
@@ -5142,20 +5426,19 @@ int browser_db_load(struct browser_context* c)
         case TABLE_NAVIBROWSE:
             logf("navibrowse...");
 
-            if (loaded_entries_crc != 0)
+            if (loaded_unchanged(c))
             {
-                if (loaded_entries_crc == browser_db_data_crc(c))
-                {
-                    count = c->dirlength;
-                    head_rows = loaded_head_rows;
-                    album_years_valid = loaded_years_valid;
-                    tracks_count_down = loaded_count_down;
-                    tracks_unnumbered = loaded_unnumbered;
-                    podcast_shows = loaded_podcast_shows;
-                    show_unplayed = loaded_show_unplayed;
-                    logf("Reusing %d entries", count);
-                    break;
-                }
+                count = c->dirlength;
+                head_rows = loaded_head_rows;
+                album_years_valid = loaded_years_valid;
+                tracks_count_down = loaded_count_down;
+                tracks_oldest_first = loaded_oldest_first;
+                tracks_unnumbered = loaded_unnumbered;
+                podcast_shows = loaded_podcast_shows;
+                show_unplayed = loaded_show_unplayed;
+                split_paged = loaded_split_paged;
+                logf("Reusing %d entries", count);
+                break;
             }
 
             cpu_boost(true);
@@ -5214,6 +5497,12 @@ int browser_db_load(struct browser_context* c)
     {
         c->selected_item = root_open_row;
         pending_top_item = root_open_row;
+    }
+
+    if (recall_pending)
+    {
+        recall_pending = false;
+        position_recall(c, count);
     }
 
     /* Every list shows with its special rows -- <All tracks>, <Random> --
@@ -5540,11 +5829,11 @@ int browser_db_enter(struct browser_context* c, bool is_visible)
     if (seek == -1) /* <Random> menu item was selected */
     {
         is_random_item = true;
-        if(c->filesindir<=c->special_entry_count) /* Menu contains only special entries */
+        if(c->filesindir<=head_rows) /* Menu contains only special entries */
             return 0;
         srand(current_tick);
-        int random_item = c->special_entry_count +
-                          (rand() % (c->filesindir - c->special_entry_count));
+        int random_item = head_rows +
+                          (rand() % (c->filesindir - head_rows));
         dptr = browser_db_get_entry(c, random_item);
         /* NULL when the entry had to be read and the search was refused,
          * as it is while the database is being committed */
@@ -5668,6 +5957,7 @@ int browser_db_enter(struct browser_context* c, bool is_visible)
 
     if (is_visible) /* update selection history only for user-selected items */
     {
+        position_store(c);
         /* We need to discard selected item history for levels
         descending from current one if selection has changed */
         if (max_history_level < c->dirlevel + 1
@@ -5783,7 +6073,8 @@ int browser_db_enter(struct browser_context* c, bool is_visible)
                             /* No live substitution available: prompt the user
                              * to type the search string (the "Search by..."
                              * menu and any other runtime-input clause). */
-                            rc = kbd_input(searchstring, SEARCHSTR_SIZE, NULL);
+                            rc = dialog_input(str(LANG_DB_SEARCH), searchstring,
+                                              SEARCHSTR_SIZE);
                             if (rc < 0 || !searchstring[0])
                             {
                                 browser_db_exit(c, is_visible);
@@ -5815,6 +6106,14 @@ int browser_db_enter(struct browser_context* c, bool is_visible)
                     break;
                 }
                 c->dirlevel--;
+                /* The track already playing goes on where it is, when the
+                 * playlist is this list's */
+                if (played_from(c)
+                    && browser_db_entry_is_playing(c, c->selected_item))
+                {
+                    rc = 2;
+                    break;
+                }
                 /* about to create a new current playlist...
                  allow user to cancel the operation */
                 char path[MAX_PATH];
@@ -5867,6 +6166,10 @@ int browser_db_enter(struct browser_context* c, bool is_visible)
         {
             c->selected_item = 0;
         }
+        /* Where the level was left is stored as it is left, so it is never
+         * older than the history above, which starts a level afresh at its
+         * top once a different row above it has been entered */
+        recall_pending = true;
     }
 
     browser_unlock_cache(c);
@@ -5881,6 +6184,7 @@ void browser_db_exit(struct browser_context* c, bool is_visible)
     logf( "%s", __func__);
     if (is_visible) /* update selection history only for user-selected items */
     {
+        position_store(c);
         if (c->selected_item != selected_item_history[c->dirlevel])
             max_history_level = c->dirlevel; /* discard descending item history */
         selected_item_history[c->dirlevel] = c->selected_item;
@@ -5974,6 +6278,7 @@ static bool insert_all_playlist(struct browser_context *c,
     bool *rand_bool_array = NULL;
     char buf[MAX_PATH];
     struct playlist_insert_context context;
+    bool count_down = browser_db_counts_down(c);
 
     cpu_boost(true);
 
@@ -6008,6 +6313,8 @@ static bool insert_all_playlist(struct browser_context *c,
             cpu_boost(false);
             return false;
         }
+        catalog_seen_count_from_zero();
+        catalog_seen_begin(fd, playlist, new_playlist);
     }
 
     last_tick = current_tick + HZ/2; /* Show splash after 0.5 seconds have passed */
@@ -6092,7 +6399,9 @@ static bool insert_all_playlist(struct browser_context *c,
             }
         }
 
-        struct tagentry *entry = browser_db_get_entry(c, i);
+        /* A show listed newest first still plays oldest first */
+        struct tagentry *entry = browser_db_get_entry(c,
+                                     count_down ? n - 1 - i : i);
 
         /* NULL when the entry had to be read and the search was refused,
          * as it is once a database commit has started */
@@ -6122,7 +6431,7 @@ static bool insert_all_playlist(struct browser_context *c,
                 break;
             }
         }
-        else if (fdprintf(fd, "%s\n", buf) <= 0)
+        else if (catalog_seen_new(buf) && fdprintf(fd, "%s\n", buf) <= 0)
         {
             exit_loop_now = true;
             break;
@@ -6136,10 +6445,15 @@ static bool insert_all_playlist(struct browser_context *c,
     if (playlist == NULL)
         playlist_insert_context_release(&context);
     else
+    {
+        catalog_seen_end(fd);
         close(fd);
+    }
 
     tagcache_search_finish(&tcs);
     cpu_boost(false);
+    if (playlist != NULL)
+        catalog_seen_report();
 
     return true;
 }
@@ -6420,20 +6734,62 @@ static int playlist_track_index(uint64_t track, int hint)
 }
 
 /* What browser_db_load() reuses if this list is asked for again unchanged. */
+static uint32_t settings_crc(void)
+{
+    return crc_32(&global_settings, sizeof(global_settings), 0xffffffff);
+}
+
 static void remember_loaded(struct browser_context* c)
 {
     loaded_entries_crc = browser_db_data_crc(c);
+    tagcache_get_marks(&loaded_marks);
+    loaded_settings_crc = settings_crc();
+    loaded_table = c->currtable;
+    loaded_extra = c->currextra;
+    loaded_level = c->dirlevel;
+    loaded_si = csi;
     loaded_head_rows = head_rows;
     loaded_years_valid = album_years_valid;
     loaded_count_down = tracks_count_down;
+    loaded_oldest_first = tracks_oldest_first;
     loaded_unnumbered = tracks_unnumbered;
     loaded_podcast_shows = podcast_shows;
     loaded_show_unplayed = show_unplayed;
+    loaded_split_paged = split_paged;
+}
+
+static bool loaded_unchanged(struct browser_context* c)
+{
+    struct tagcache_marks now;
+
+    if (loaded_entries_crc == 0 || c->currtable != loaded_table
+        || c->currextra != loaded_extra || c->dirlevel != loaded_level
+        || csi != loaded_si)
+        return false;
+    tagcache_get_marks(&now);
+    return now.commitid == loaded_marks.commitid
+        && now.serial == loaded_marks.serial
+        && now.deleted_ct == loaded_marks.deleted_ct
+        && now.generation == loaded_marks.generation
+        && settings_crc() == loaded_settings_crc
+        && browser_db_data_crc(c) == loaded_entries_crc;
+}
+void browser_db_keep_loaded(struct browser_context* c)
+{
+    if (c->currtable == TABLE_NAVIBROWSE
+        || c->currtable == TABLE_ALLSUBENTRIES
+        || c->currtable == TABLE_ALLSUBENTRIES_SORTED_BY_ALBUMS)
+        remember_loaded(c);
 }
 
 bool browser_db_counts_down(struct browser_context *c)
 {
     return c->currtable != TABLE_ROOT && tracks_count_down;
+}
+
+bool browser_db_oldest_first(struct browser_context *c)
+{
+    return c->currtable != TABLE_ROOT && tracks_oldest_first;
 }
 
 bool browser_db_unnumbered(struct browser_context *c)
@@ -6630,8 +6986,10 @@ bool browser_db_mark_episodes(struct browser_context *c, int id,
             return true;
 
         case BROWSER_DB_MARK_OLDER:
-            /* Below it, the list running newest first */
-            for (i = id + 1; i < c->filesindir; i++)
+            /* Below it newest first, above it oldest first; the rows above
+             * the episodes are not tracks */
+            for (i = tracks_oldest_first ? 0 : id + 1;
+                 i < (tracks_oldest_first ? id : c->filesindir); i++)
             {
                 entry = browser_db_get_entry(c, i);
                 if (entry && entry->newtable == TABLE_PLAYTRACK)
@@ -6671,15 +7029,17 @@ static int play_episodes(struct browser_context *c, const int *ids, int n)
 }
 
 /* Play Unplayed: the show's episodes not finished, oldest first, which is
- * the list read from its end */
+ * the list read from its end unless it runs oldest first already */
 static int play_unplayed(struct browser_context *c)
 {
     static int ids[256];
     int i, n = 0;
+    int first = c->special_entry_count, last = c->filesindir - 1;
 
-    for (i = c->filesindir - 1; i >= c->special_entry_count && n < 256; i--)
+    for (i = first; i <= last && n < 256; i++)
     {
-        struct tagentry *e = browser_db_get_entry(c, i);
+        struct tagentry *e = browser_db_get_entry(c,
+                                 tracks_oldest_first ? i : first + last - i);
 
         if (e && e->newtable == TABLE_PLAYTRACK
             && episode_state(e->idx_id) != EPISODES_FINISHED)
@@ -6703,7 +7063,7 @@ bool browser_db_album_header(struct browser_context *c,
 {
     struct tagcache_album al;
     int level = c->currextra;
-    long seek;
+    long seek, last_disc = -1, genre = -1;
     int row, i;
     bool shared;
 
@@ -6747,6 +7107,14 @@ bool browser_db_album_header(struct browser_context *c,
                                      h->artist, sizeof(h->artist)))
             h->artist[0] = '\0';
 
+    {
+        char joint[sizeof(h->artist)];
+        const char *s = db_names_display(h->artist, joint, sizeof(joint));
+
+        if (s != h->artist)
+            strlcpy(h->artist, s, sizeof(h->artist));
+    }
+
     /* The list's own rows, not the table's count: a view's clauses can leave
      * some of the album out */
     for (i = c->special_entry_count; i < c->filesindir; i++)
@@ -6759,12 +7127,24 @@ bool browser_db_album_header(struct browser_context *c,
         if (e->newtable != TABLE_PLAYTRACK)
             continue;
         h->tracks++;
+        /* One genre string for the whole list, or -1, which sticks */
+        v = tagcache_entry_seek(e->idx_id, tag_genre);
+        if (h->tracks == 1)
+            genre = v;
+        else if (v != genre)
+            genre = -1;
         if (tagcache_entry_numeric(e->idx_id, tag_length, &v) && v > 0)
             h->length_ms += v;
-        if (tagcache_entry_numeric(e->idx_id, tag_discnumber, &v)
-            && v > h->discs)
+        if (!tagcache_entry_numeric(e->idx_id, tag_discnumber, &v) || v < 0)
+            v = 0;
+        if (v > h->discs)
             h->discs = v;
+        if (last_disc >= 0 && v != last_disc)
+            h->several_discs = true;
+        last_disc = v;
     }
+    if (!tagcache_seek_string(tag_genre, genre, h->genre, sizeof(h->genre)))
+        h->genre[0] = '\0';
     return true;
 }
 
@@ -6955,10 +7335,15 @@ static int browser_db_play_folder(struct browser_context* c)
      * rows (<Random> on a track list). insert_all_playlist() drops those --
      * their extraseek doesn't resolve to a track -- so playlist position is the
      * display index less the special rows, and the same correction applies to
-     * the track count used for the rescale below. */
-    int start_index = c->selected_item - c->special_entry_count;
+     * the track count used for the rescale below. head_rows, not
+     * special_entry_count: on a long list loaded a page at a time, a page
+     * after the first holds none of them. */
+    int start_index = c->selected_item - head_rows;
     if (start_index < 0)
         start_index = 0;
+    /* insert_all_playlist() turns a newest-first show round */
+    else if (browser_db_counts_down(c))
+        start_index = c->filesindir - head_rows - 1 - start_index;
     long album_seek, artist_seek;
     /* A book plays in order whatever Shuffle says */
     bool book = browser_db_is_spoken_list(c)
@@ -7000,11 +7385,12 @@ static int browser_db_play_folder(struct browser_context* c)
         {
             playlist_start(index, resume_pos.elapsed, resume_pos.offset);
             remember_loaded(c);
+            remember_played(c);
             return 0;
         }
     }
 
-    int n = c->filesindir - c->special_entry_count;
+    int n = c->filesindir - head_rows;
     bool has_playlist_been_randomized = n > playlist_get_current()->max_playlist_size;
     if (has_playlist_been_randomized)
     {
@@ -7017,14 +7403,34 @@ static int browser_db_play_folder(struct browser_context* c)
 
     if (global_settings.playlist_shuffle && !book)
     {
-        start_index = playlist_shuffle(current_tick, start_index);
+        start_index = playlist_shuffle(0, start_index);
         if (!global_settings.play_selected)
             start_index = 0;
     }
 
     playlist_start(start_index, 0, 0);
     remember_loaded(c); /* in case we return */
+    remember_played(c);
     return 0;
+}
+
+static void remember_played(struct browser_context *c)
+{
+    played_created_tick = playlist_get_current()->created_tick;
+    played_entries_crc = loaded_entries_crc;
+    played_table = c->currtable;
+    played_extra = c->currextra;
+    played_level = c->dirlevel;
+    played_si = csi;
+}
+
+static bool played_from(struct browser_context *c)
+{
+    return played_entries_crc != 0
+        && playlist_get_current()->created_tick == played_created_tick
+        && c->currtable == played_table && c->currextra == played_extra
+        && c->dirlevel == played_level && csi == played_si
+        && browser_db_data_crc(c) == played_entries_crc;
 }
 
 static struct tagentry* browser_db_get_entry(struct browser_context *c, int id)
@@ -7303,13 +7709,14 @@ static bool browser_db_get_track_dir(struct browser_context* c, int item,
 /* The album artist named as row 'seek' of a 'tag' list is, the name matched
  * without regard to case, as the database matches names. The artist table is
  * in seek order, which is name order because the album-artist tag file is
- * sorted that way, <Untagged> first. False when no album artist has the name,
- * and always without the RAM copy. A split album artist's row is all of
- * theirs (db_names_artist()). */
+ * sorted that way, <Untagged> first: collate_cmp() order, or strcasecmp()
+ * order in a database not rebuilt since names were collated, so a miss in
+ * the first is looked for in the second. False when no album artist has the
+ * name, and always without the RAM copy. A split album artist's row is all
+ * of theirs (db_names_artist()). */
 static bool artist_by_name(int tag, long seek, struct tagcache_artist *ar)
 {
     char name[MAX_PATH], other[MAX_PATH];
-    int lo = 0, hi = tagcache_artist_count() - 1;
     int part;
 
     if (tag == tag_albumartist && (part = db_names_index(seek)) >= 0)
@@ -7319,22 +7726,31 @@ static bool artist_by_name(int tag, long seek, struct tagcache_artist *ar)
     if (!tagcache_seek_string(tag, seek, name, sizeof(name)))
         return false;
 
-    while (lo <= hi)
+    for (int byte_order = 0; byte_order < 2; byte_order++)
     {
-        int mid = (lo + hi) / 2;
-        int cmp;
+        int lo = 0, hi = tagcache_artist_count() - 1;
 
-        if (!tagcache_artist_get(mid, ar))
-            return false;
-        cmp = tagcache_seek_string(tag_albumartist, ar->seek,
-                                   other, sizeof(other))
-              ? strcasecmp(other, name) : -1;
-        if (cmp == 0)
-            return true;
-        if (cmp < 0)
-            lo = mid + 1;
-        else
-            hi = mid - 1;
+        while (lo <= hi)
+        {
+            int mid = (lo + hi) / 2;
+            int cmp;
+
+            if (!tagcache_artist_get(mid, ar))
+                return false;
+            if (!tagcache_seek_string(tag_albumartist, ar->seek,
+                                      other, sizeof(other)))
+                cmp = -1;
+            else if (byte_order)
+                cmp = strcasecmp(other, name);
+            else
+                cmp = collate_cmp(other, name);
+            if (cmp == 0)
+                return true;
+            if (cmp < 0)
+                lo = mid + 1;
+            else
+                hi = mid - 1;
+        }
     }
     return false;
 }
@@ -7532,6 +7948,75 @@ static struct tagentry *loaded_entry(struct browser_context *c, int id)
     if (realid < 0 || realid >= current_entry_count)
         return NULL;
     return &get_entries(c)[realid];
+}
+
+/* The level on screen as Remember List Positions names it: the menu, or the
+ * search and the rows chosen on the way down to it */
+static bool position_key(struct browser_context *c, const void **key,
+                         uint32_t *sub)
+{
+    if (c->currtable == TABLE_ROOT)
+    {
+        *key = menu;
+        *sub = 0;
+        return menu != NULL;
+    }
+    if (!csi || (c->currtable != TABLE_NAVIBROWSE
+                 && c->currtable != TABLE_ALLSUBENTRIES
+                 && c->currtable != TABLE_ALLSUBENTRIES_SORTED_BY_ALBUMS))
+        return false;
+    *key = csi;
+    *sub = crc_32(&c->currtable, sizeof(c->currtable), 0xffffffff);
+    *sub = crc_32(&c->currextra, sizeof(c->currextra), *sub);
+    *sub = crc_32(csi->result_seek, c->currextra * sizeof(csi->result_seek[0]),
+                  *sub);
+    return true;
+}
+
+/* The row is kept by what it is, so a list the database has changed under
+ * still opens on it; by its place where it is a special row */
+static void position_store(struct browser_context *c)
+{
+    const void *key;
+    uint32_t sub;
+    struct tagentry *e;
+
+    if (c->selected_item < 0 || !position_key(c, &key, &sub))
+        return;
+    e = c->selected_item >= c->special_entry_count
+        ? loaded_entry(c, c->selected_item) : NULL;
+    list_memory_store(key, sub, c->selected_item, e ? e->extraseek : -1);
+}
+
+static void position_recall(struct browser_context *c, int count)
+{
+    const void *key;
+    uint32_t sub;
+    int item;
+    long id;
+
+    if (!position_key(c, &key, &sub)
+        || !list_memory_recall(key, sub, &item, &id))
+        return;
+    if (id >= 0)
+    {
+        struct tagentry *e = get_entries(c);
+
+        for (int i = 0; i < current_entry_count; i++)
+            if (i + current_offset >= c->special_entry_count
+                && e[i].extraseek == id)
+            {
+                c->selected_item = i + current_offset;
+                return;
+            }
+    }
+    if (item >= 0 && item < count)
+        c->selected_item = item;
+}
+
+void browser_db_store_position(struct browser_context *c)
+{
+    position_store(c);
 }
 
 static bool menu_is_custom(int n)
@@ -7801,6 +8286,28 @@ int browser_db_get_entry_range(struct browser_context *c, int id)
         || (idx_id = book_single_track(row, &al)) < 0)
         return -1;
     return book_track_percent(row, &al, idx_id);
+}
+
+long browser_db_row_length(struct browser_context *c, int row)
+{
+    struct tagentry *e = loaded_entry(c, row);
+    long v;
+
+    if (row < c->special_entry_count || !e || e->newtable != TABLE_PLAYTRACK
+        || !tagcache_entry_numeric(e->idx_id, tag_length, &v) || v < 0)
+        return 0;
+    return v;
+}
+
+int browser_db_row_disc(struct browser_context *c, int row)
+{
+    struct tagentry *e = loaded_entry(c, row);
+    long v;
+
+    if (row < c->special_entry_count || !e || e->newtable != TABLE_PLAYTRACK
+        || !tagcache_entry_numeric(e->idx_id, tag_discnumber, &v) || v < 0)
+        return 0;
+    return v;
 }
 
 int browser_db_get_icon(struct browser_context* c)

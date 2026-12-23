@@ -95,3 +95,154 @@ type    = choice
 choice  = on  | On
 choice  = off | Off
 default = on
+
+[time_in_title]
+name    = Time in Title
+help    = The time in place of Now Playing and of the main menu's title, on
+help    = the 12- or 24-hour clock Time Format sets.
+type    = choice
+choice  = off | Off
+choice  = on  | On
+default = on
+
+[info_1]
+name    = Now Playing Row 1
+help    = The first row under the song's title on the playing screen, a shade
+help    = stronger than the rest. Nothing leaves the row out.
+type    = choice
+choice  = none         | Nothing
+choice  = artist       | Artist
+choice  = album_artist | Album Artist
+choice  = album        | Album
+choice  = composer     | Composer
+choice  = genre        | Genre
+choice  = year         | Year
+choice  = track        | Disc and Track
+choice  = position     | Place in Playlist
+choice  = format       | Format and Sample Rate
+choice  = bitrate      | Bitrate
+choice  = rating       | Rating
+choice  = plays        | Play Count
+choice  = next         | Next Song
+choice  = comment      | Comment
+default = artist
+
+[info_2]
+name    = Now Playing Row 2
+help    = Row 2 under the song's title on the playing screen. Nothing
+help    = leaves the row out.
+type    = choice
+choice  = none         | Nothing
+choice  = artist       | Artist
+choice  = album_artist | Album Artist
+choice  = album        | Album
+choice  = composer     | Composer
+choice  = genre        | Genre
+choice  = year         | Year
+choice  = track        | Disc and Track
+choice  = position     | Place in Playlist
+choice  = format       | Format and Sample Rate
+choice  = bitrate      | Bitrate
+choice  = rating       | Rating
+choice  = plays        | Play Count
+choice  = next         | Next Song
+choice  = comment      | Comment
+default = album
+
+[info_3]
+name    = Now Playing Row 3
+help    = Row 3 under the song's title on the playing screen. Nothing
+help    = leaves the row out.
+type    = choice
+choice  = none         | Nothing
+choice  = artist       | Artist
+choice  = album_artist | Album Artist
+choice  = album        | Album
+choice  = composer     | Composer
+choice  = genre        | Genre
+choice  = year         | Year
+choice  = track        | Disc and Track
+choice  = position     | Place in Playlist
+choice  = format       | Format and Sample Rate
+choice  = bitrate      | Bitrate
+choice  = rating       | Rating
+choice  = plays        | Play Count
+choice  = next         | Next Song
+choice  = comment      | Comment
+default = position
+
+[info_4]
+name    = Now Playing Row 4
+help    = Row 4 under the song's title on the playing screen. Nothing
+help    = leaves the row out.
+type    = choice
+choice  = none         | Nothing
+choice  = artist       | Artist
+choice  = album_artist | Album Artist
+choice  = album        | Album
+choice  = composer     | Composer
+choice  = genre        | Genre
+choice  = year         | Year
+choice  = track        | Disc and Track
+choice  = position     | Place in Playlist
+choice  = format       | Format and Sample Rate
+choice  = bitrate      | Bitrate
+choice  = rating       | Rating
+choice  = plays        | Play Count
+choice  = next         | Next Song
+choice  = comment      | Comment
+default = none
+
+[info_5]
+name    = Now Playing Row 5
+help    = Row 5 under the song's title on the playing screen. Nothing
+help    = leaves the row out.
+type    = choice
+choice  = none         | Nothing
+choice  = artist       | Artist
+choice  = album_artist | Album Artist
+choice  = album        | Album
+choice  = composer     | Composer
+choice  = genre        | Genre
+choice  = year         | Year
+choice  = track        | Disc and Track
+choice  = position     | Place in Playlist
+choice  = format       | Format and Sample Rate
+choice  = bitrate      | Bitrate
+choice  = rating       | Rating
+choice  = plays        | Play Count
+choice  = next         | Next Song
+choice  = comment      | Comment
+default = none
+
+[tilted_cover]
+name    = Tilted Cover
+help    = The cover on the playing screen turned towards the song, as the
+help    = iPod's, and larger, in place of the line above it. Off, it faces
+help    = you, with Above the Cover over it.
+type    = choice
+choice  = on  | On
+choice  = off | Off
+default = on
+
+[info_top]
+name    = Above the Cover
+help    = The line above the cover on the playing screen, on the left. Nothing
+help    = leaves it empty. Not shown with Tilted Cover on.
+type    = choice
+choice  = none         | Nothing
+choice  = artist       | Artist
+choice  = album_artist | Album Artist
+choice  = album        | Album
+choice  = composer     | Composer
+choice  = genre        | Genre
+choice  = year         | Year
+choice  = track        | Disc and Track
+choice  = position     | Place in Playlist
+choice  = format       | Format and Sample Rate
+choice  = bitrate      | Bitrate
+choice  = rating       | Rating
+choice  = plays        | Play Count
+choice  = next         | Next Song
+choice  = comment      | Comment
+default = none

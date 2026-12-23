@@ -44,6 +44,7 @@
 #include "system/debug_log.h"
 #include "draw/viewport.h"
 #include "draw/round_rect.h"
+#include "draw/tilt.h"
 #include "audio/spectrum_meter.h"   /* SPECTRUM_MAX_BANDS */
 
 #include "skin_buffer.h"
@@ -169,6 +170,11 @@ void *skin_find_item(const char *label, enum skin_find_what what,
     void *ret = NULL;
     if (!databuf)
         databuf = skin_buffer;
+    /* The skin is unloaded (settings_apply_skins() frees every skin before
+     * reloading). Against a NULL base SKINOFFSETTOPTR gives the raw offset,
+     * not NULL, and the walk below would read the vector page as elements. */
+    if (!databuf)
+        return NULL;
     switch (what)
     {
         case SKIN_FIND_UIVP:
@@ -566,6 +572,7 @@ static int parse_list_header(struct skin_element *element,
         [BROWSER_HEADER_LENGTH] = "length",
         [BROWSER_HEADER_DISCS]  = "discs",
         [BROWSER_HEADER_ART]    = "art",
+        [BROWSER_HEADER_GENRE]  = "genre",
     };
     struct list_header *lh = skin_buffer_alloc(sizeof(*lh));
     const char *word;
@@ -937,6 +944,33 @@ static int parse_viewporttextstyle(struct skin_element *element,
     return 0;
 }
 
+/* %tP: a box as %dr's, and the label of an %xl image to mark with */
+static int parse_station_marks(struct skin_element *element,
+                               struct wps_token *token,
+                               struct wps_data *wps_data)
+{
+    (void)wps_data;
+    struct skin_tag_parameter *param;
+    struct station_marks *marks = skin_buffer_alloc(sizeof(*marks));
+
+    if (!marks)
+        return -1;
+    marks->x = percent_parse_param(get_param(element, 0), curr_vp->vp.width);
+    marks->y = percent_parse_param(get_param(element, 1), curr_vp->vp.height);
+    param = get_param(element, 2);
+    marks->width = isdefault(param) ? curr_vp->vp.width - marks->x
+                   : percent_parse_param(param, curr_vp->vp.width);
+    param = get_param(element, 3);
+    marks->height = isdefault(param) ? curr_vp->vp.height - marks->y
+                    : percent_parse_param(param, curr_vp->vp.height);
+    marks->label = PTRTOSKINOFFSET(skin_buffer, NULL);
+    if (element->params_count > 4 && !isdefault(get_param(element, 4)))
+        marks->label = PTRTOSKINOFFSET(skin_buffer,
+                                       get_param_text(element, 4));
+    token->value.data = PTRTOSKINOFFSET(skin_buffer, marks);
+    return 0;
+}
+
 static int parse_drawrectangle( struct skin_element *element,
                                 struct wps_token *token,
                                 struct wps_data *wps_data)
@@ -1031,6 +1065,32 @@ static int parse_drawrectangle( struct skin_element *element,
 
     token->value.data = PTRTOSKINOFFSET(skin_buffer, rect);
 
+    return 0;
+}
+
+/* %Vk(top,height[,align]): read only on the viewport's own line, as its
+ * rectangle is, since the stack moves that rectangle */
+static int parse_viewport_stack(struct skin_element *element,
+                                struct wps_token *token,
+                                struct wps_data *wps_data)
+{
+    (void)token;
+    (void)wps_data;
+    int height = get_param(element, 1)->data.number;
+    char align = 'c';
+
+    if (element->line != curr_viewport_element->line || height <= 0)
+        return -1;
+    if (element->params_count > 2 && !isdefault(get_param(element, 2)))
+    {
+        align = get_param_text(element, 2)[0];
+        if (align != 't' && align != 'c' && align != 'b')
+            return -1;
+    }
+    curr_vp->stack_top = get_param(element, 0)->data.number;
+    curr_vp->stack_height = height;
+    curr_vp->stack_align = align;
+    curr_vp->stack_decl_y = curr_vp->vp.y;
     return 0;
 }
 
@@ -1155,6 +1215,13 @@ static int parse_setting_and_lang(struct skin_element *element,
     else
     {
         const struct settings_list *setting = find_setting_by_cfgname(temp);
+        /* A tuner chip's setting, which skins made for FM players test: no
+         * such setting here, so always off */
+        if (!setting && !strcmp(temp, "force fm mono"))
+        {
+            token->type = SKIN_TOKEN_UNKNOWN;
+            return 0;
+        }
         if (!setting) {
             DEBUGF("Invalid setting [%s]\n", temp);
             return WPS_ERROR_INVALID_PARAM;
@@ -1385,6 +1452,26 @@ static int parse_progressbar_tag(struct skin_element* element,
     int setting_offset = 0;
     char *image_filename = NULL;
 
+    /* The number form of %pL and %pR keeps value.i: 1 for %pL(vu), the
+     * reading with VU ballistics, else 0. Their tag table entry lets a bar
+     * give fewer than four positions, so refuse that here. */
+    if (token->type == SKIN_TOKEN_PEAKMETER_LEFT ||
+        token->type == SKIN_TOKEN_PEAKMETER_RIGHT)
+    {
+        token->value.i = 0;
+        if (element->params_count == 0)
+            return 0;
+        if (param->type == STRING)
+        {
+            if (element->params_count != 1 ||
+                strcmp(get_param_text(element, 0), "vu"))
+                return WPS_ERROR_INVALID_PARAM;
+            token->value.i = 1;
+            return 0;
+        }
+        if (element->params_count < 4)
+            return WPS_ERROR_INVALID_PARAM;
+    }
     if (element->params_count == 0 &&
         element->tag->type != SKIN_TOKEN_PROGRESSBAR)
         return 0; /* nothing to do */
@@ -1398,6 +1485,8 @@ static int parse_progressbar_tag(struct skin_element* element,
     pb->nofill = false;
     pb->noborder = false;
     pb->nobar = false;
+    pb->track = false;
+    pb->thumb = false;
     pb->hold = false;
     pb->hold_size = 1;
     pb->level = pb->hold_pos = 0;
@@ -1487,7 +1576,7 @@ static int parse_progressbar_tag(struct skin_element* element,
     {
         eINVERT = 0, eNOFILL, eNOBORDER, eNOBAR, eSLIDER, eIMAGE,
         eBACKDROP, eVERTICAL, eHORIZONTAL, eNOTOUCH, eSETTING, eSETTING_OFFSET,
-        eHOLD, e_PB_TAG_COUNT
+        eHOLD, eTRACK, eTHUMB, e_PB_TAG_COUNT
     };
 
     static const char *pb_options[e_PB_TAG_COUNT + 1] = {[eINVERT] = "invert",
@@ -1496,6 +1585,7 @@ static int parse_progressbar_tag(struct skin_element* element,
                  [eVERTICAL] = "vertical", [eHORIZONTAL] = "horizontal",
                  [eNOTOUCH] = "notouch", [eSETTING] = "setting",
                  [eSETTING_OFFSET] = "soffset", [eHOLD] = "hold",
+                 [eTRACK] = "track", [eTHUMB] = "thumb",
                  [e_PB_TAG_COUNT] = NULL};
     int pb_op;
 
@@ -1514,6 +1604,10 @@ static int parse_progressbar_tag(struct skin_element* element,
             pb->noborder = true;
         else if (pb_op == eNOBAR)
             pb->nobar = true;
+        else if (pb_op == eTRACK)
+            pb->track = true;
+        else if (pb_op == eTHUMB)
+            pb->thumb = true;
         else if (pb_op == eHOLD)
         {
             pb->hold = true;
@@ -1637,7 +1731,9 @@ static int parse_progressbar_tag(struct skin_element* element,
             img->display = -1;
             img->using_preloaded_icons = false;
             img->buflib_handle = -1;
+            img->is_9_segment = false;
             img->loaded = false;
+            img->dither = false;
             struct skin_token_list *item = new_skin_token_list_item(NULL, img);
             if (!item)
                 return WPS_ERROR_INVALID_PARAM;
@@ -1776,6 +1872,106 @@ failure:
 }
 
 
+/* Read a number of 1 to 100 at *p, or `def` when there are no digits. */
+static bool reflect_amount(const char **p, int def, uint8_t *out)
+{
+    int v = def;
+
+    if (isdigit((unsigned char)**p))
+    {
+        v = 0;
+        while (isdigit((unsigned char)**p) && v <= 100)
+            v = v * 10 + (*(*p)++ - '0');
+    }
+    if (v < 1 || v > 100)
+        return false;
+    *out = v;
+    return true;
+}
+
+/* `angle[[-]degrees]`: 1 to TILT_MAX_ANGLE either way, 25 when bare. A
+ * minus needs its degrees. */
+static bool angle_amount(const char *p, const char *end, int8_t *out)
+{
+    int sign = 1, v = 25;
+
+    if (p < end && *p == '-')
+    {
+        sign = -1;
+        if (++p == end)
+            return false;
+    }
+    if (p < end)
+    {
+        v = 0;
+        while (p < end && isdigit((unsigned char)*p) && v <= TILT_MAX_ANGLE)
+            v = v * 10 + (*p++ - '0');
+    }
+    if (p != end || v < 1 || v > TILT_MAX_ANGLE)
+        return false;
+    *out = sign * v;
+    return true;
+}
+
+/* %Cl's chain may carry `reflect[height][:strength]` and `angle[degrees]`.
+ * They are geometry rather than pixel filters, drawn by draw_album_art() and
+ * not by img_filter, so they are taken out here and the rest of the chain is
+ * left in *chain for img_filter_compile(). A static buffer: the parse is on
+ * the UI thread and the text is compiled before this runs again. */
+static bool albumart_take_geometry(const char **chain, struct skin_albumart *aa)
+{
+    static char rest[96];
+    const char *p = *chain;
+    char *out = rest;
+
+    aa->reflect_height = aa->reflect_strength = 0;
+    aa->angle = 0;
+    if (!p)
+        return true;
+
+    while (*p)
+    {
+        const char *end = strchr(p, '+');
+        size_t len = end ? (size_t)(end - p) : strlen(p);
+
+        if (!strncmp(p, "angle", 5)
+            && (len == 5 || isdigit((unsigned char)p[5]) || p[5] == '-'))
+        {
+            if (aa->angle || !angle_amount(p + 5, p + len, &aa->angle))
+                return false;
+        }
+        else if (!strncmp(p, "reflect", 7)
+            && (len == 7 || isdigit((unsigned char)p[7]) || p[7] == ':'))
+        {
+            const char *q = p + 7;
+
+            if (aa->reflect_height || !reflect_amount(&q, 15, &aa->reflect_height))
+                return false;
+            if (*q == ':' && (q++, !reflect_amount(&q, 0, &aa->reflect_strength)))
+                return false;
+            if (q != p + len)
+                return false;
+            if (!aa->reflect_strength)
+                aa->reflect_strength = 35;
+        }
+        else
+        {
+            if (out + len + 2 > rest + sizeof rest)
+                return false;
+            if (out != rest)
+                *out++ = '+';
+            memcpy(out, p, len);
+            out += len;
+        }
+        p += len;
+        if (*p == '+' && !*++p)
+            return false;                       /* a chain ending in '+' */
+    }
+    *out = '\0';
+    *chain = out != rest ? rest : NULL;
+    return true;
+}
+
 static int parse_albumart_load(struct skin_element* element,
                                struct wps_token *token,
                                struct wps_data *wps_data)
@@ -1810,7 +2006,7 @@ static int parse_albumart_load(struct skin_element* element,
 
     aa->filter_handle = -1;
     aa->filtered_art = -1;
-    aa->filtered_gen = 0;       /* skin_albumart_gen() never returns 0 */
+    aa->filtered_gen = 0;       /* moot: filtered_art matches no handle */
     aa->filter_avoid = -1;
     aa->slot = -1;
     aa->label = PTRTOSKINOFFSET(skin_buffer, NULL);
@@ -1827,6 +2023,28 @@ static int parse_albumart_load(struct skin_element* element,
     if (element->params_count > 6 && !isdefault(get_param(element, 6)))
         chain = get_param_text(element, 6);
 
+    aa->tilt_handle = -1;
+    aa->tilted_art = -1;
+    aa->tilted_gen = 0;
+    if (!albumart_take_geometry(&chain, aa))
+    {
+        DEBUGF("%%Cl: reflect takes a height and a :strength, 1 to 100, "
+               "and angle 1 to %d degrees either way\n", TILT_MAX_ANGLE);
+        return WPS_ERROR_INVALID_PARAM;
+    }
+    if (swap_for_rtl)
+        aa->angle = -aa->angle;
+
+    /* The box holds the cover and its reflection, so the cover gets the share
+     * that leaves room for the reflection under it -- and that share is the
+     * size it is fitted and buffered at, before anything below reads it. */
+    aa->box_height = aa->height;
+    if (aa->reflect_height)
+    {
+        int den = 100 + aa->reflect_height;
+        aa->height = (aa->height * 100 + den / 2) / den;
+    }
+
     if (!img_filter_compile(chain, IMG_CLASSES_ALL, &aa->filter))
     {
         DEBUGF("%%Cl: %s\n", aa->filter.error);
@@ -1838,6 +2056,18 @@ static int parse_albumart_load(struct skin_element* element,
     if ((aa->filter.stages & IMG_CLASS_RESIZE)
         && (aa->width < 1 || aa->height < 1))
         return WPS_ERROR_INVALID_PARAM;
+
+    /* A turned cover is drawn from the buffered art alone, into a box it has
+     * to know: no blur, which renders a picture of its own, and no corner
+     * radius, which would have to turn with it. */
+    if (aa->angle && ((aa->filter.stages & IMG_CLASS_RESIZE)
+                      || aa->width < 1 || aa->height < 1
+                      || (element->params_count > 7
+                          && !isdefault(get_param(element, 7)))))
+    {
+        DEBUGF("%%Cl: angle needs a box, and takes no blur or radius\n");
+        return WPS_ERROR_INVALID_PARAM;
+    }
 
     /* Eighth parameter: corner radius. Clamped to the box rather than to the
      * art, which is only known once a track has one -- art smaller than the
@@ -1907,7 +2137,18 @@ static int parse_albumart_load(struct skin_element* element,
     if (!(aa->filter.stages & IMG_CLASS_RESIZE)
         && (aa->filter.stages || aa->filter.has_adaptive))
         key = fnv1a_bytes(&aa->filter, offsetof(struct img_filter, error)) | 1;
-    aa->slot = playback_claim_aa_slot_keyed(&dimensions, key);
+
+    /* A turned cover wants the largest square whose turned picture fills
+     * the box, and is drawn scaled from the buffered art, so any cover
+     * either skin already buffers at that size or larger serves it. */
+    if (aa->angle)
+    {
+        dimensions.width = dimensions.height =
+                tilt_fit(aa->angle, aa->width, aa->height);
+        aa->slot = playback_claim_aa_slot_covering(&dimensions, key);
+    }
+    else
+        aa->slot = playback_claim_aa_slot_keyed(&dimensions, key);
 
     /* Appended only now that nothing can still fail: an entry in the chain is
      * one skin_data_free_buflib_allocs() will release a slot for. */
@@ -2025,6 +2266,10 @@ static int parse_albumart_display(struct skin_element* element,
         return WPS_ERROR_INVALID_PARAM;
     }
 
+    /* The older reflection, superseded by %Cl's `reflect` and kept only so
+     * third-party themes written for it still load. Remove it -- this clause,
+     * skin_albumart_draw.reflect, its branch in draw_album_art() and the "si"
+     * on %Cd in custom_tags.c -- once those themes have moved to %Cl's. */
     if (element->params_count > 5 && !isdefault(get_param(element, 5)))
     {
         int strength = 35;
@@ -2144,7 +2389,7 @@ static bool check_feature_tag(const int type)
         case SKIN_TOKEN_HAVE_RECORDING:
             return false;
         case SKIN_TOKEN_HAVE_TUNER:
-            return false;
+            return true;
         case SKIN_TOKEN_HAVE_TOUCH:
             return false;
 
@@ -2215,6 +2460,8 @@ void skin_data_free_buflib_allocs(struct wps_data *wps_data)
             {
                 if (aa->filter_handle > 0)
                     aa->filter_handle = core_free(aa->filter_handle);
+                if (aa->tilt_handle > 0)
+                    aa->tilt_handle = core_free(aa->tilt_handle);
                 playback_release_aa_slot(aa->slot);
             }
             node = SKINOFFSETTOPTR(skin_buffer, node->next);
@@ -2279,7 +2526,7 @@ static int load_skin_bmp(struct wps_data *wps_data, struct gui_img *img, char* b
 {
 
     (void)wps_data; /* only needed for remote targets */
-    char img_path[MAX_PATH];
+    static char img_path[MAX_PATH]; /* off the main stack, see load_skin_data() */
     struct bitmap *bitmap = &img->bm;
 
     get_image_filename(bitmap->data, bmpdir,
@@ -2317,6 +2564,40 @@ static int load_skin_bmp(struct wps_data *wps_data, struct gui_img *img, char* b
     }
 
     return -1;
+}
+
+/* Marks the first member of each %Vk stack, which lays it out when the render
+ * reaches it, and no_hold on every member, which can move. A %VB viewport
+ * draws into the backdrop, which a move would not clear, so it is left out. */
+static void mark_stacks(struct skin_element *tree)
+{
+    struct skin_element *el, *earlier;
+
+    for (el = tree; el; el = SKINOFFSETTOPTR(skin_buffer, el->next))
+    {
+        struct skin_viewport *a = SKINOFFSETTOPTR(skin_buffer, el->data);
+
+        if (!a || !a->stack_height)
+            continue;
+        if (a->output_to_backdrop_buffer)
+        {
+            a->stack_height = 0;
+            continue;
+        }
+        a->no_hold = true;
+        a->stack_first = true;
+        for (earlier = tree; earlier != el;
+             earlier = SKINOFFSETTOPTR(skin_buffer, earlier->next))
+        {
+            struct skin_viewport *b = SKINOFFSETTOPTR(skin_buffer, earlier->data);
+
+            if (b && skin_vp_same_stack(a, b))
+            {
+                a->stack_first = false;
+                break;
+            }
+        }
+    }
 }
 
 /* Marks no_hold on each viewport a later one overlaps: the later one's clear,
@@ -2367,7 +2648,7 @@ static bool load_skin_bitmaps(struct wps_data *wps_data, char *bmpdir)
             }
             else
             {
-                char path[MAX_PATH];
+                static char path[MAX_PATH]; /* see load_skin_data() */
                 int handle;
                 strmemccpy(path, img->bm.data, sizeof(path));
                 handle = load_skin_bmp(wps_data, img, bmpdir);
@@ -2527,6 +2808,11 @@ static int convert_viewport(struct wps_data *data, struct skin_element* element)
     viewport_set_defaults(&skin_vp->vp, curr_screen);
 
     skin_vp->output_to_backdrop_buffer = false;
+    skin_vp->vb_unkeepable = false;
+    skin_vp->vb_key = 0;
+    skin_vp->stack_top = skin_vp->stack_height = skin_vp->stack_decl_y = 0;
+    skin_vp->stack_align = 'c';
+    skin_vp->stack_first = skin_vp->stack_moved = false;
     skin_vp->start_gradient.start = global_settings.lss_color;
     skin_vp->start_gradient.end = global_settings.lse_color;
     skin_vp->start_gradient.text = global_settings.lst_color;
@@ -2537,7 +2823,7 @@ static int convert_viewport(struct wps_data *data, struct skin_element* element)
     struct skin_tag_parameter *param = get_param(element, 0);
     if (element->params_count == 0) /* default viewport */
     {
-        if (data->tree < 0) /* first viewport in the skin */
+        if (data->tree == INVALID_OFFSET) /* first viewport in the skin */
             data->tree = PTRTOSKINOFFSET(skin_buffer, element);
         skin_vp->label = VP_DEFAULT_LABEL;
         return CALLBACK_OK;
@@ -2729,6 +3015,8 @@ static int skin_element_callback(struct skin_element* element, void* data)
                 case SKIN_TOKEN_LIST_ITEM_ALBUMART:
                 case SKIN_TOKEN_LIST_ITEM_KIND:
                 case SKIN_TOKEN_LIST_ITEM_POSITION:
+                case SKIN_TOKEN_LIST_ITEM_DISC:
+                case SKIN_TOKEN_LIST_ITEM_LENGTH:
                 case SKIN_TOKEN_LIST_ITEM_VALUE:
                 case SKIN_TOKEN_LIST_ITEM_RANGE:
                 case SKIN_TOKEN_LIST_ITEM_PLAYING:
@@ -2770,6 +3058,9 @@ static int skin_element_callback(struct skin_element* element, void* data)
                 case SKIN_TOKEN_DRAWRECTANGLE:
                     function = parse_drawrectangle;
                     break;
+                case SKIN_TOKEN_STATION_MARKS:
+                    function = parse_station_marks;
+                    break;
                 case SKIN_TOKEN_FILE_DIRECTORY:
                     token->value.i = get_param(element, 0)->data.number;
                     break;
@@ -2788,6 +3079,9 @@ static int skin_element_callback(struct skin_element* element, void* data)
                     break;
                 case SKIN_TOKEN_VIEWPORT_TEXTSHADOW:
                     function = parse_viewporttextshadow;
+                    break;
+                case SKIN_TOKEN_VIEWPORT_STACK:
+                    function = parse_viewport_stack;
                     break;
                 case SKIN_TOKEN_LINE_HEIGHT:
                     /* 0 stands for "the viewport's own height", which is only
@@ -2970,18 +3264,18 @@ static bool load_skin_data(enum skinnable_screens skin,
             debug_log(DEBUG_LOG_SKIN, "cannot open");
             return false;
         }
-        /* copy the file's content to the buffer for parsing,
-           ensuring that every line ends with a newline char. */
+        /* The whole file in one read, its CRs dropped and a newline put after
+           the last line: the parser wants every line to end in one. */
+        ssize_t got = read(fd, wps_buffer, buffersize - 2);
         unsigned int start = 0;
-        while(read_line(fd, wps_buffer + start, buffersize - start) > 0)
+        for (ssize_t i = 0; i < got; i++)
         {
-            start += strlen(wps_buffer + start);
-            if (start < buffersize - 1)
-            {
-                wps_buffer[start++] = '\n';
-                wps_buffer[start] = 0;
-            }
+            if (wps_buffer[i] != '\r')
+                wps_buffer[start++] = wps_buffer[i];
         }
+        if (start > 0 && wps_buffer[start - 1] != '\n')
+            wps_buffer[start++] = '\n';
+        wps_buffer[start] = 0;
         close(fd);
         if (start <= 0)
         {
@@ -3005,8 +3299,10 @@ static bool load_skin_data(enum skinnable_screens skin,
     /* parse the skin source */
     skin_buffer_init(skin_buffer, buffersize);
     struct skin_element *tree = skin_parse(wps_buffer, skin_element_callback, wps_data);
+    wps_data->max_depth = skin_parse_max_depth();
     wps_data->tree = PTRTOSKINOFFSET(skin_buffer, tree);
     mark_overlapped(tree);
+    mark_stacks(tree);
     if (!SKINOFFSETTOPTR(skin_buffer, wps_data->tree)) {
 #ifdef DEBUG_SKIN_ENGINE
         if (isfile && debug_wps)
@@ -3018,8 +3314,25 @@ static bool load_skin_data(enum skinnable_screens skin,
         skin_data_reset(wps_data);
         return false;
     }
+#ifdef SIMULATOR
+    /* players reject this skin, see SKIN_MAX_DEPTH: tell the theme author */
+    if (skin_parse_max_depth() > SKIN_MAX_DEPTH)
+    {
+        const char *name = isfile ? strrchr(buf, '/') : NULL;
+        name = name ? name + 1 : (isfile ? buf : "skin");
+        DEBUGF("%s nests %d levels deep, players reject skins nested more"
+               " than %d levels deep\n", name, skin_parse_max_depth(),
+               SKIN_MAX_DEPTH);
+        splashf(4*HZ, "%s nests %d levels deep: players allow %d and won't"
+                " load it", name, skin_parse_max_depth(), SKIN_MAX_DEPTH);
+    }
+#endif
 
-    char bmpdir[MAX_PATH];
+    /* This and the bitmap loaders' paths are static, off the main stack: a
+     * theme loaded from Settings > Theme's file browser is its deepest
+     * route. A nested load (a splash during skin_load_fonts()) comes after
+     * each buffer's last use. */
+    static char bmpdir[MAX_PATH];
     if (isfile)
     {
         /* get the bitmap dir */
@@ -3085,6 +3398,17 @@ static bool load_skin_data(enum skinnable_screens skin,
                 else
                     stats->buflib_handles++;
             }
+            /* A turned cover's picture, for the same reason */
+            if (live && live->angle)
+            {
+                size_t bytes = tilt_buffer_size(live->width, live->box_height);
+
+                live->tilt_handle = core_alloc(bytes);
+                if (live->tilt_handle <= 0)
+                    DEBUGF("%%Cl: no room for a %zu byte tilt buffer\n", bytes);
+                else
+                    stats->buflib_handles++;
+            }
             node = SKINOFFSETTOPTR(live_buffer, node->next);
         }
     }
@@ -3128,7 +3452,7 @@ bool skin_data_load(enum skinnable_screens skin, enum screen_type screen,
 
     if (debug_log_enabled(DEBUG_LOG_SKIN))
         debug_log(DEBUG_LOG_SKIN, "%s %s: %s, skin %lu bytes, images %lu",
-                  skin == WPS ? "wps" : "sbs",
+                  skin == WPS ? "wps" : skin == FM_SCREEN ? "fms" : "sbs",
                   isfile ? buf : "built-in",
                   !ok ? "FAILED" : wps_data->wps_loaded ? "loaded" : "blank",
                   (unsigned long)stats->browser_size,

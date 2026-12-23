@@ -181,6 +181,10 @@ void ts_close(ts_source *s);
 /* Just after TS_HEADING_OPEN, a `##` heading or deeper: a lesser heading,
  * which a screen that sets headings in bold underlines instead */
 #define TS_HEADING_MINOR 0xE011
+/* First inside a name's hidden part, a `[label](address)`'s: the rest of
+ * the part is the page's place under /Notes, `People/Steve Gadd`, its
+ * spaces no-break spaces. The label is the whole of what shows. */
+#define TS_ADDRESS       0xE012
 
 /* The text of the note `href` refers to from chapter `part`, into buf as a
  * string: the element that has the id, or the paragraph an inline one is
@@ -211,7 +215,7 @@ int ts_series_pos(const char *s);
  * cover image lies in the file -- cover_at is -1 when it has none. An EPUB's
  * cover is the manifest item marked cover-image, else the one
  * <meta name="cover"> names, else an image item whose id or href holds
- * "cover" (the cover page's first image is not looked for); an FB2's is its
+ * "cover", else the first picture on the spine's first page; an FB2's is its
  * coverpage's; a MOBI's is the image EXTH 201 names. Its subjects, up to
  * TS_BOOK_SUBJECT_MAX of them, are one to a line: an EPUB's dc:subject, an
  * FB2's genre, a MOBI's EXTH 105. Its series, empty for none, is an EPUB's

@@ -316,6 +316,10 @@ enum {
     ACTION_WPS_NEXT_ALBUM,
     ACTION_WPS_PREV_ALBUM,
 
+    /* Play held on the WPS, at its first repeat: the long press for every
+     * choice but Stop, which waits for the release (ACTION_WPS_STOP) */
+    ACTION_WPS_LONG_PLAY,
+
     /* A remote's volume buttons in a list. */
     ACTION_LIST_VOLUP,
     ACTION_LIST_VOLDOWN,
@@ -327,6 +331,10 @@ enum {
     /* A list's selecting mode (widgets/list_select.c) */
     ACTION_LS_TOGGLE,
     ACTION_LS_MENU,
+
+    /* A list's track skip, for a player with Prev and Next buttons */
+    ACTION_LIST_SKIPPREV,
+    ACTION_LIST_SKIPNEXT,
 
     LAST_ACTION_PLACEHOLDER, /* custom actions should be this + something */
 };
