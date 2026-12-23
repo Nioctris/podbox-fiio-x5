@@ -6,7 +6,7 @@ changes are in [`docs/podbox/upgrade-notes.md`](../podbox/upgrade-notes.md).
 **28**
 - A USB DAC or headphone adapter on an OTG adapter plays the music: 44.1 and 48 kHz, USB Audio Class 1
   and 2. Other rates are converted. Playback pauses when it is pulled out and goes on when it is back.
-  Tried in the emulator only so far.
+  Works on the player with a full speed headphone adapter; class 2 was tried in the emulator only.
 - USB OTG Test has a line for the sound; the center button moves it to the headphone socket and back.
 
 **27**
