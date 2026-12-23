@@ -1019,7 +1019,7 @@ void switch_thread(void)
 
     if (thread)
     {
-#if defined(FIIO_X5) && !defined(BOOTLOADER)
+#if defined(FIIO_X5) && !defined(BOOTLOADER) && !defined(SIMULATOR)
         fiiox5_lag_stopped(THREAD_ID_SLOT(thread->id));
 #endif
 #ifdef RB_PROFILE
@@ -1111,7 +1111,7 @@ void switch_thread(void)
     profile_thread_started(THREAD_ID_SLOT(thread->id));
 #endif
 
-#if defined(FIIO_X5) && !defined(BOOTLOADER)
+#if defined(FIIO_X5) && !defined(BOOTLOADER) && !defined(SIMULATOR)
     fiiox5_lag_started();
 #endif
 

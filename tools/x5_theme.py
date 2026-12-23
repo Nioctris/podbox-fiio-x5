@@ -38,12 +38,20 @@ def edit(name, pairs):
 shutil.rmtree(out, ignore_errors=True)
 (out / "wps").mkdir(parents=True)
 shutil.copytree(src / "wps", out / "wps", dirs_exist_ok=True)
-# The X5 has no tuner
-for p in ("scrim.fms", "scrim_p.fms", "scrim/dial_needle.bmp", "scrim_p/dial_needle.bmp"):
-    (out / "wps" / p).unlink()
 for d in ("scrim", "scrim_p"):
     for f in ("volband", "volfill"):
         bar(out / "wps" / d / f"{f}.bmp")
+    # The Radio's needle, one bit deep, 100 pixels high instead of 66
+    p = out / "wps" / d / "dial_needle.bmp"
+    b = p.read_bytes()
+    off, h = struct.unpack_from("<I", b, 10)[0], struct.unpack_from("<i", b, 22)[0]
+    row = (len(b) - off) // h
+    head = bytearray(b[:off])
+    body = b"".join(b[off + y * h // 100 * row:][:row] for y in range(100))
+    struct.pack_into("<i", head, 22, 100)
+    struct.pack_into("<I", head, 2, off + len(body))
+    struct.pack_into("<I", head, 34, len(body))
+    p.write_bytes(bytes(head) + body)
 
 volume = [
     ("%Vl(Volume,0,0,320,35,", "%Vl(Volume,0,0,400,35,"),
@@ -141,6 +149,46 @@ edit("scrim_p.wps", volume + [
     ("%Vl(Paused,136,56,", "%Vl(Paused,176,110,"),
 ])
 
+# The Radio: a wider and taller dial, 87.5 to 108 MHz over 329 pixels from 35
+def tick(m):
+    mhz = 87.5 + (int(m[1]) - 28) * 20.5 / 263
+    y, h = {"40": (136, 60), "24": (160, 36), "12": (178, 18)}[m[2]]
+    return f"%V({35 + round(329 * (round(mhz) - 87.5) / 20.5)},{y},1,{h},-)"
+
+
+for name in ("scrim.fms", "scrim_p.fms"):
+    p = out / "wps" / name
+    s = p.read_text()
+    s, n1 = re.subn(r"%dr\((\d+),0,4,110,", lambda m: f"%dr({int(m[1]) * 5 // 4},0,5,165,", s)
+    s, n2 = re.subn(r"%dr\((\d+),110,4,130,", lambda m: f"%dr({int(m[1]) * 5 // 4},165,5,195,", s)
+    s, n3 = re.subn(r"%V\((\d+),(?:90|106|118),1,(40|24|12),-\)", tick, s)
+    s, n4 = re.subn(r"%dr\(0,0,1,(40|24|12),", lambda m: f"%dr(0,0,1,{int(m[1]) * 3 // 2},", s)
+    s, n5 = re.subn(r"%V\((\d+),62,40,22,4\)(.*)\n%ac(\d+)", lambda m:
+                    f"%V({15 + round(329 * (int(m[3]) - 87.5) / 20.5)},94,40,24,4){m[2]}\n%ac{m[3]}", s)
+    if (n1, n2, n3, n4, n5) != (80, 80, 21, 21, 6):
+        sys.exit(f"{name}: the dial has changed: {n1} {n2} {n3} {n4} {n5}")
+    # the signal's bars, by the right edge
+    s = re.sub(r"((?:%dr\(|%Vl\(S\d,))(29[256]|30[0348]),(1[02468]),", lambda m:
+               f"{m[1]}{int(m[2]) + 80},{m[3]},", s)
+    p.write_text(s)
+    edit(name, [
+        ("%dr(50,220,220,3,", "%dr(60,337,280,3,"),
+        ("%dr(12,54,296,100,", "%dr(12,82,376,150,"),
+        ("%dr(24,55,272,1,", "%dr(24,83,352,1,"),
+        ("%V(319,239,1,1,-)", "%V(399,359,1,1,-)"),
+        ("%V(36,13,248,36,2)", "%V(36,27,328,38,2)"),
+        ("%V(27,80,266,66,-)", "%V(34,120,332,100,-)"),
+        ("%pb(0,0,263,66,", "%pb(0,0,329,100,"),
+        ("%tP(1,58,264,4)", "%tP(1,88,330,5)"),
+        ("%Vl(On,15,166,290,24,5)", "%Vl(On,15,253,370,26,5)"),
+        ("%Vl(On,15,185,290,22,4)", "%Vl(On,15,279,370,24,4)"),
+        ("%Vl(Bar,15,214,30,14,3)", "%Vl(Bar,12,331,46,15,3)"),
+        ("%Vl(Bar,50,220,220,3,-)", "%Vl(Bar,60,337,280,3,-)"),
+        ("%Vl(Bar,275,214,30,14,3)", "%Vl(Bar,342,331,46,15,3)"),
+        ("%Vl(Vol,15,209,290,24,6)", "%Vl(Vol,15,325,370,26,6)"),
+        ("%Vl(Vol,50,220,220,3,-)", "%Vl(Vol,60,337,280,3,-)"),
+    ])
+
 # Everything a twelfth larger, with the fonts of x5_fonts.py: rows of 33 (52
 # with art), nine and six of them to a screen
 FONTS = [("24x24-icons", "26x26-icons"), ("18-noto-sans", "19-noto-sans"),
@@ -155,7 +203,7 @@ def fonts(name):
                  f"%Fl({m[1]},{dict(FONTS)[m[2]]}{m[3] or ''}.fnt)", p.read_text()))
 
 
-for f in ("scrim.sbs", "scrim.wps", "scrim_p.wps"):
+for f in ("scrim.sbs", "scrim.wps", "scrim_p.wps", "scrim.fms", "scrim_p.fms"):
     fonts(f)
 
 edit("scrim.sbs", [
@@ -265,6 +313,8 @@ s, n = re.subn(r"# Pause bars, centred.*?\n(?=# Volume overlay)", "", s, flags=r
 if n != 1:
     sys.exit("vinyl.wps: no pause bars")
 (out / "wps" / "vinyl.wps").write_text(s)
+s = (out / "wps" / "scrim_p.fms").read_text()
+(out / "wps" / "vinyl.fms").write_text(s.replace("#scrim_p\n", "#vinyl\n", 1))
 # The theme files name the fonts too: loading one must not undo the sizes above
 (out / "themes").mkdir(exist_ok=True)
 for name in ("scrim", "scrim_p"):
@@ -272,15 +322,14 @@ for name in ("scrim", "scrim_p"):
     s, n = re.subn(r"/18-noto-sans(-bold)?\.fnt", r"/19-noto-sans\1.fnt", s)
     if n != 2:
         sys.exit(f"{name}.cfg: fonts not found")
-    s = re.sub(r"(?m)^fms: .*\n", "", s)
     (out / "themes" / f"{name}.cfg").write_text(s)
-s = s.replace("#scrim_p\n", "#vinyl\n", 1).replace("wps: scrim_p\n", "wps: vinyl\n")
+s = s.replace("#scrim_p\n", "#vinyl\n", 1).replace("ms: scrim_p\n", "ms: vinyl\n") \
+    .replace("wps: scrim_p\n", "wps: vinyl\n")
 (out / "themes" / "vinyl.cfg").write_text(s)
 # What a player without a config.cfg starts with
 s = (src.parents[1] / "default-config.cfg").read_text()
 s, n = re.subn(r"/18-noto-sans(-bold)?\.fnt", r"/19-noto-sans\1.fnt", s)
 if n != 2:
     sys.exit("default-config.cfg: fonts not found")
-s = re.sub(r"(?m)^fms: .*\n", "", s)
 (out / "default-config.cfg").write_text(
     s + "\n# the X5 panel shows them at 62 Hz\nscreen transitions: slide\n")

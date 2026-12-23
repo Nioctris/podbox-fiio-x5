@@ -87,6 +87,7 @@ static inline void usb_audio_take_peak_levels(uint16_t *left, uint16_t *right)
     *right = MAX(beat * 3 / 4, 2000 + (current_tick * 6101) % 4000);
 }
 
+static inline bool usb_audio_get_active(void) { return true; }
 static inline bool usb_audio_get_muted(void) { return false; }
 static inline int usb_audio_get_buffer_capacity(void) { return 127; }
 static inline int usb_drv_port_speed(void) { return 0; }

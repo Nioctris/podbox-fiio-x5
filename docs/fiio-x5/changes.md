@@ -3,6 +3,15 @@
 Newest first. The numbers are those of the test builds; there are no releases yet. The original's
 changes are in [`docs/podbox/upgrade-notes.md`](../podbox/upgrade-notes.md).
 
+**31**
+- Merged with the original PodBox as of 3eed7dcdb0, 683 commits: Signal Path, On Repeat,
+  Radio (stations made of the library), rounded dialogs, tracks numbered by disc, a scroll bar
+  in the lists (Scroll Bar, off by default), sound and firmware fixes. See
+  [`docs/podbox/upgrade-notes.md`](../podbox/upgrade-notes.md).
+- The Scrim and vinyl themes follow the original's new Scrim, the Radio's tuner included.
+- The volume of a USB DAC uses the original's code now, with what the X5 port had besides.
+- Tried in the emulator only so far.
+
 **30**
 - The volume of a USB DAC follows the player's, where the DAC can set it. Before, the DAC stayed at
   its maximum and the player turned the samples down, so headphones with buttons announced "maximum

@@ -19,7 +19,7 @@ case "$TARGET" in
     ipodcolor|photo) TARGET=ipodcolor ;;
     erosqnative|h2) TARGET=erosqnative ;;
     *)
-        echo "Usage: $0 [ipod6g|6g|ipodvideo|5g|ipod4g|4g|ipodcolor|photo|erosqnative|h2] [native|win]"
+        echo "Usage: $0 [ipod6g|6g|ipodvideo|5g|fiiox5|x5|ipod4g|4g|ipodcolor|photo|erosqnative|h2] [native|win]"
         echo "  ipod6g / 6g      iPod Classic 6G/7G (default)"
         echo "  ipodvideo / 5g   iPod Video 5G/5.5G"
         echo "  ipod4g / 4g      iPod 4G, greyscale"

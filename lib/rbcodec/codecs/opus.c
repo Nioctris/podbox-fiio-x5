@@ -148,7 +148,8 @@ static int find_in_stream(uint64_t pos, const char *what, size_t len)
             break;
         /* where a copy can start in this block; the rest begins the next */
         const char *p = buf, *end = buf + got - len + 1;
-        while ((p = ci->memchr(p, what[0], end - p)) != NULL) {
+        /* in brackets, as a C23 libc has memchr as a macro too */
+        while ((p = (ci->memchr)(p, what[0], end - p)) != NULL) {
             if (memcmp(p, what, len) == 0) {
                 ci->seek_buffer(pos + (p - buf));
                 return 1;
