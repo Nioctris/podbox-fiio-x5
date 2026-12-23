@@ -164,6 +164,16 @@ if 'lcd_slide_rect' in sym: hook('lcd_slide_rect',slide)
 for f in ('backlight_hw_init',): hook(f,lambda:ret(1))
 hook('backlight_hw_brightness',lambda:ret())
 lit=[1]
+import os,atexit
+for f in filter(None,os.environ.get('TICKS','').split(',')): # TICKS=function,...: when each is called
+    L=[]; u.hook_add(UC_HOOK_CODE,lambda uc,a,n,L:L.append(tick),L,sym[f],sym[f])
+    atexit.register(lambda f=f,L=L:print('ticks',f,len(L),L[-400:]))
+for f in filter(None,os.environ.get('COUNT','').split(',')): # COUNT=function,...: instructions in it alone, per call
+    i=sorted(set(sym.values())); a0=sym[f]; a1=next(x for x in i if x>a0); c=[0,0]
+    def cnt(uc,a,n,c): c[0]+=n//4; c[1]+=(a&0x1fffffff)==(c_a[id(c)]&0x1fffffff)
+    c_a=globals().setdefault('c_a',{}); c_a[id(c)]=a0
+    u.hook_add(UC_HOOK_BLOCK,cnt,c,a0,a1-1)
+    atexit.register(lambda f=f,c=c:print('count',f,'calls',c[1],'instructions each',c[0]//max(c[1],1)))
 def light(v):
     if lit[0]!=v: print('  t%d light %s'%(tick,'on' if v else 'OFF'))
     lit[0]=v; ret()

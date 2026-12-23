@@ -277,6 +277,7 @@ struct skin_albumart {
     int slot;
 
     int draw_handle;
+    bool vinyl;
 
     /* The window the %Cd that asked for this draw wants, or NULL for the
      * whole art box. Pending state like draw_handle: the %Cd sets both, the
@@ -505,6 +506,7 @@ struct wps_data
 
     bool peak_meter_enabled;
     bool spectrum_enabled;
+    bool has_vinyl;     /* a %Cl labelled "vinyl", see vinyl.h */
     /* A scrolling %wt is part way through its text, and the WPS owes it a
      * SKIN_REFRESH_SCROLL at textbox_due. */
     bool textbox_moving;

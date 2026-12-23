@@ -361,6 +361,7 @@ skin/skin_engine.c
 skin/skin_parser.c
 skin/skin_render.c
 skin/skin_tokens.c
+skin/vinyl.c
 skin/statusbar.c
 skin/statusbar_skinned.c
 skin/theme_options.c

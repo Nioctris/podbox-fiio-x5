@@ -58,6 +58,7 @@
 #include "statusbar_skinned.h"
 #include "skin_display.h"
 #include "skin_albumart_color.h"
+#include "vinyl.h"
 
 void skin_render(struct gui_wps *gwps, unsigned refresh_mode);
 
@@ -1004,6 +1005,22 @@ void draw_album_art(struct gui_wps *gwps, struct skin_albumart *aa,
     if (!gwps || !gwps->data || !gwps->display || handle_id < 0 || !aa)
         return;
 
+#ifdef HAVE_LIST_ANIMATION
+    if (aa->vinyl)
+    {
+        struct bitmap *art = NULL;
+
+        if (clear)
+            return;
+        if (handle_id != SKIN_ART_BACKGROUND
+            && bufgetdata(handle_id, 0, (void *)&art) <= 0)
+            art = NULL;
+        vinyl_draw(gwps->display, art ? (const fb_data *)art->data : NULL,
+                   art ? art->width : 0, art ? art->height : 0);
+        return;
+    }
+#endif
+
     if (handle_id == SKIN_ART_BACKGROUND)
     {
         struct viewport *vp = *gwps->display->current_viewport;
@@ -1188,7 +1205,13 @@ int skin_wait_for_action(enum skinnable_screens skin, int context, int timeout)
     if (!lcd_active())
         pm = sb = tb = recolouring = pending = false;
 
-    if (pm || sb || tb || recolouring || pending) {
+    bool turning = false;
+#ifdef HAVE_LIST_ANIMATION
+    turning = skin_get_gwps(skin, SCREEN_MAIN)->data->has_vinyl
+              && vinyl_moving();
+#endif
+
+    if (pm || sb || tb || recolouring || pending || turning) {
         long next_pm_refresh = current_tick;
         long next_sb_refresh = current_tick;
         long next_recolour_refresh = current_tick;
@@ -1204,6 +1227,10 @@ int skin_wait_for_action(enum skinnable_screens skin, int context, int timeout)
             if (sb)
                 spectrum_meter_peek();
             sleep(0);   /* Sleep until end of current tick. */
+#ifdef HAVE_LIST_ANIMATION
+            if (turning)
+                vinyl_step();
+#endif
 
             if (pm && TIME_AFTER(current_tick, next_pm_refresh)) {
                 FOR_NB_SCREENS(i)

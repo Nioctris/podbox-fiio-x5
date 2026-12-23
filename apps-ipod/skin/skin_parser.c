@@ -61,6 +61,7 @@
 #include "font.h"
 
 #include "wps_internals.h"
+#include "vinyl.h"
 #include "custom_tokens.h"
 #include "skin_engine.h"
 #include "settings/settings.h"
@@ -1813,6 +1814,7 @@ static int parse_albumart_load(struct skin_element* element,
     aa->filter_avoid = -1;
     aa->slot = -1;
     aa->label = PTRTOSKINOFFSET(skin_buffer, NULL);
+    aa->vinyl = false;
     aa->draw_win = PTRTOSKINOFFSET(skin_buffer, NULL);
 
     /* The filter chain has to be compiled before the slot is claimed: a
@@ -1878,6 +1880,10 @@ static int parse_albumart_load(struct skin_element* element,
             return WPS_ERROR_INVALID_PARAM;
         }
         aa->label = PTRTOSKINOFFSET(skin_buffer, (void*)label);
+#ifdef HAVE_LIST_ANIMATION
+        if (!strcmp(label, VINYL_LABEL))
+            wps_data->has_vinyl = aa->vinyl = true;
+#endif
     }
 
     /* Slots dedupe by dimension, and a blurred %Cl claims its decimated size,
@@ -2242,6 +2248,7 @@ static void skin_data_reset(struct wps_data *wps_data)
 
     wps_data->peak_meter_enabled = false;
     wps_data->spectrum_enabled = false;
+    wps_data->has_vinyl = false;
     wps_data->textbox_moving = false;
     wps_data->draws_quickscreen = false;
     wps_data->wps_sb_tag = false;

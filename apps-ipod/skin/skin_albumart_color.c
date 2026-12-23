@@ -1803,6 +1803,8 @@ int skin_albumart_handle(const struct skin_albumart *aa)
 {
     int handle = playback_current_aa_hid(aa->slot);
 
+    if (handle < 0 && aa->vinyl)    /* it has a label of its own */
+        return SKIN_ART_BACKGROUND;
     if (handle < 0 && background_shown > BACKGROUND_BLACK &&
         aa->width >= LCD_WIDTH && aa->height >= LCD_HEIGHT)
         return SKIN_ART_BACKGROUND;

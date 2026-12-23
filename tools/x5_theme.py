@@ -221,3 +221,33 @@ edit("scrim_p.wps", [
     ("%V(318,6,76,24,4)", "%V(316,5,80,26,4)"),
     ("%Vl(Volume,8,6,384,24,4)", "%Vl(Volume,8,5,384,26,4)"),
 ])
+
+# A third look: scrim_p with a turning record (apps-ipod/skin/vinyl.c) for the
+# cover. The arm shows a pause, so the bars and the fade go.
+shutil.copytree(out / "wps" / "scrim_p", out / "wps" / "vinyl")
+s = (out / "wps" / "scrim_p.wps").read_text()
+s = s.replace("#scrim_p\n", "#vinyl\n", 1)
+for a, b in [
+    ("%Cl(80,16,240,240,c,c,-,8,original)%Cd(original)",
+     "%Cl(92,52,168,168,c,c,-,-,vinyl)%Cd(vinyl)"),
+    ("# Paused: fade the cover, under the pause bars below\n"
+     "%?mp<||%dr(80,16,240,240,!000000,-,8,8)||>\n#\n", ""),
+    ("# Pause bars over the cover while paused\n%?mp<||%Vd(Paused)||>\n#\n", ""),
+]:
+    if a not in s:
+        sys.exit(f"vinyl.wps: not found: {a}")
+    s = s.replace(a, b)
+s, n = re.subn(r"# Pause bars, centred.*?\n(?=# Volume overlay)", "", s, flags=re.S)
+if n != 1:
+    sys.exit("vinyl.wps: no pause bars")
+(out / "wps" / "vinyl.wps").write_text(s)
+# The theme files name the fonts too: loading one must not undo the sizes above
+(out / "themes").mkdir(exist_ok=True)
+for name in ("scrim", "scrim_p"):
+    s = (src / "themes" / f"{name}.cfg").read_text()
+    s, n = re.subn(r"/18-noto-sans(-bold)?\.fnt", r"/19-noto-sans\1.fnt", s)
+    if n != 2:
+        sys.exit(f"{name}.cfg: fonts not found")
+    (out / "themes" / f"{name}.cfg").write_text(s)
+s = s.replace("#noir\n", "#vinyl\n", 1).replace("wps: scrim_p\n", "wps: vinyl\n")
+(out / "themes" / "vinyl.cfg").write_text(s)
