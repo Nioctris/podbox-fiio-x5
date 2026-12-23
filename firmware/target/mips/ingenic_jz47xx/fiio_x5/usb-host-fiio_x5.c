@@ -12,8 +12,8 @@
  *  PE10  DRVVBUS, by the USB controller
  *
  * The controller is a Mentor MUSB. Everything is polled, transfers go
- * through the FIFO. There is no host interrupt. The port turns round by
- * itself when an adapter is plugged in.
+ * through the FIFO; only the sound for a USB DAC runs from the interrupt. The
+ * port turns round by itself when an adapter is plugged in.
  ****************************************************************************/
 
 #include <stdio.h>
@@ -33,6 +33,7 @@
 #include "usb.h"
 #include "usb-host-fiio_x5.h"
 #include "usb-drive-fiio_x5.h"
+#include "usb_host_audio.h"
 
 #define PIN_BOARD       (32 * 0 + 29)
 #define PIN_ID          (32 * 0 + 22)
@@ -111,6 +112,9 @@
 #define DRAIN_MAX       1400
 
 volatile bool fiiox5_usb_supply_on;
+
+static void iso_stop(void);
+static void iso_lost(void);
 
 static struct mutex host_mtx;
 static volatile bool host_active;
@@ -199,6 +203,7 @@ static void controller_quiet(void)
 
 static void drop_device(void)
 {
+    iso_lost();
     connected = false;
     reset_done = false;
     usb_host_enum_clear();
@@ -576,6 +581,313 @@ int fiiox5_host_bulk(bool in, void *data, int len, long timeout)
     return rc;
 }
 
+/*--- The sound stream, also on endpoint 1: a DAC is not a drive ---*/
+
+#define REG_FIFOSIZE    REG8(USB_BASE + 0x1f)   /* where it is fixed */
+#define CONFIG_DYNFIFO  0x04
+/* In the FIFO memory, behind what the endpoints have as a device */
+#define ISO_FIFO_TX     4096
+#define ISO_FIFO_RX     (ISO_FIFO_TX + 2 * ISO_PACKET)
+#define ISO_PACKET      1024
+
+static struct usb_drv_host_iso iso_cfg;
+static struct usb_drv_host_iso_stats iso_stats;
+static uint32_t iso_buf[ISO_PACKET / 4];
+static uint32_t iso_acc;                /* samples owed, 16.16 */
+static int iso_max;                     /* sample frames in a packet */
+static bool iso_high_speed, iso_busy;
+static int iso_frame, iso_ahead;
+static unsigned iso_elapsed;
+static bool iso_fifo_moved;
+static uint8_t fifo_sz_saved[2];
+static uint16_t fifo_add_saved[2];
+
+static bool fifo_can_move(void)
+{
+    REG_USB_INDEX = 0;
+    return (REG_USB_CONFIGDATA & CONFIG_DYNFIFO) &&
+           (4 << (REG_USB_RAMINFO & 15)) >= ISO_FIFO_RX + 64;
+}
+
+static void iso_feedback(void)
+{
+    unsigned csr = REG_RXCSR;
+    uint32_t v = 0, nom = iso_cfg.nominal;
+    int n;
+
+    if (csr & RXCSR_REQPKT && !(csr & (RXCSR_RXPKTRDY | RXCSR_ERROR)))
+        return;
+    if (csr & RXCSR_RXPKTRDY)
+    {
+        n = REG_USB_OUTCOUNT;
+        for (int i = 0; i < n; i++)
+        {
+            uint8_t b = REG8(USB_FIFO_EP(1));
+            if (i < 4)
+                v |= (uint32_t)b << (8 * i);
+        }
+        if (!iso_high_speed)
+            v = (v & 0xffffff) << 2;        /* 10.14 */
+        iso_stats.fb_raw = v;
+        /* More than an eighth off is noise, not a rate */
+        if (n >= 3 && v > nom - nom / 8 && v < nom + nom / 8)
+        {
+            iso_stats.feedback = MIN(v, ((uint32_t)iso_max << 16) /
+                                        iso_cfg.interval_out);
+            iso_stats.fb_ok++;
+        }
+        else
+            iso_stats.fb_bad++;
+    }
+    else if (csr & RXCSR_ERROR)
+        iso_stats.errors++;
+    REG_RXCSR = RXCSR_REQPKT;
+}
+
+/* With interrupts off and endpoint 1 selected */
+static void iso_service(void)
+{
+    const int per_ms = iso_high_speed ? 8 : 1;
+    int frame, ahead;
+
+    if (iso_cfg.ep_fb)
+        iso_feedback();
+
+    /* The FIFO has room for two packets */
+    for (int i = 0; i < 2 && !(REG_TXCSR & TXCSR_TXPKTRDY); i++)
+    {
+        const uint8_t *p = (const uint8_t *)iso_buf;
+        int n, bytes, b = 0;
+
+        if (iso_cfg.begin && !iso_cfg.begin())
+            return;
+        iso_acc += iso_stats.feedback * iso_cfg.interval_out;
+        n = MIN((int)(iso_acc >> 16), iso_max);
+        iso_acc -= (uint32_t)n << 16;
+        bytes = n * iso_cfg.frame_bytes;
+        iso_cfg.fill((uint8_t *)iso_buf, n);
+        for (; b + 4 <= bytes; b += 4)
+            REG32(USB_FIFO_EP(1)) = iso_buf[b / 4];
+        for (; b < bytes; b++)
+            REG8(USB_FIFO_EP(1)) = p[b];
+        /* Zeros would clear these two flags */
+        REG_TXCSR = TXCSR_MODE | TXCSR_NOTEMPTY | TXCSR_ERROR |
+                    TXCSR_TXPKTRDY;
+        iso_stats.frames++;
+    }
+
+    /* Packets given less those the bus had time for: it only falls when a
+     * frame went by without one. One interrupt more or less is no loss. */
+    frame = REG_USB_FRAME & 0x7ff;
+    iso_elapsed += ((frame - iso_frame) & 0x7ff) * per_ms;
+    iso_frame = frame;
+    ahead = (int)(iso_stats.frames - iso_elapsed / iso_cfg.interval_out);
+    if (iso_stats.frames <= 2 || ahead > iso_ahead)
+        iso_ahead = ahead;
+    else if (iso_ahead - ahead > per_ms)
+    {
+        iso_stats.underruns += iso_ahead - ahead;
+        iso_ahead = ahead;
+    }
+}
+
+void fiiox5_host_iso_kick(void)
+{
+    int oldlevel = disable_irq_save();
+
+    /* fill() can end up here again */
+    if (host_active && iso_stats.running && !iso_stats.lost && !iso_busy)
+    {
+        uint8_t index = REG_USB_INDEX;
+
+        iso_busy = true;
+        REG_USB_INDEX = 1;
+        iso_service();
+        REG_USB_INDEX = index;
+        iso_busy = false;
+    }
+    restore_irq(oldlevel);
+}
+
+bool fiiox5_host_irq(void)
+{
+    if (!host_active)
+        return false;
+    (void)REG_USB_INTRIN;
+    (void)REG_USB_INTROUT;
+    fiiox5_host_iso_kick();
+    return true;
+}
+
+static void iso_lost(void)
+{
+    if (iso_stats.running)
+        iso_stats.lost = true;
+}
+
+static void iso_flush(void)
+{
+    for (int i = 0; i < 2; i++)
+    {
+        REG_TXCSR = TXCSR_MODE | TXCSR_CLRTOGGLE |
+            (REG_TXCSR & (TXCSR_TXPKTRDY | TXCSR_NOTEMPTY) ? TXCSR_FLUSH : 0);
+        REG_RXCSR = RXCSR_CLRTOGGLE |
+            (REG_RXCSR & RXCSR_RXPKTRDY ? RXCSR_FLUSH : 0);
+    }
+    REG_TXCSR = TXCSR_MODE;
+    REG_RXCSR = 0;
+}
+
+/* The caller holds the lock */
+static void iso_stop(void)
+{
+    int oldlevel;
+
+    if (!iso_stats.running)
+        return;
+    tick_remove_task(fiiox5_host_iso_kick);
+    oldlevel = disable_irq_save();
+    iso_stats.running = false;
+    REG_USB_INTRINE = 0;
+    REG_USB_INTROUTE = 0;
+    REG_USB_INDEX = 1;
+    iso_flush();
+    if (iso_fifo_moved)
+    {
+        REG_TXFIFOSZ = fifo_sz_saved[0];
+        REG_RXFIFOSZ = fifo_sz_saved[1];
+        REG_TXFIFOADD = fifo_add_saved[0];
+        REG_RXFIFOADD = fifo_add_saved[1];
+        iso_fifo_moved = false;
+    }
+    REG_USB_INDEX = 0;
+    restore_irq(oldlevel);
+}
+
+static int log2_interval(int n)
+{
+    int i = 0;
+
+    while (n > 1)
+    {
+        n >>= 1;
+        i++;
+    }
+    return i;
+}
+
+bool usb_drv_host_iso_start(const struct usb_drv_host_iso *iso)
+{
+    const struct usb_drv_host_route *r = &routes[iso->addr];
+    int packet = usb_drv_host_iso_max_packet(r->high_speed,
+                                             iso->interval_out);
+    int type = (r->high_speed ? 0x40 : 0x80) | USB_ENDPOINT_XFER_ISOC << 4;
+    int oldlevel;
+
+    mutex_lock(&host_mtx);
+    iso_stop();
+    if (!host_active || !powered || !connected)
+    {
+        mutex_unlock(&host_mtx);
+        return false;
+    }
+    iso_cfg = *iso;
+    memset(&iso_stats, 0, sizeof(iso_stats));
+    iso_stats.feedback = iso->nominal;
+    iso_high_speed = r->high_speed;
+    iso_max = MIN(iso->mps_out, packet) / iso->frame_bytes;
+    iso_acc = 0;
+    iso_elapsed = 0;
+    iso_ahead = 0;
+
+    oldlevel = disable_irq_save();
+    iso_fifo_moved = fifo_can_move();
+    REG_USB_INDEX = 1;
+    iso_flush();
+    fifo_sz_saved[0] = REG_TXFIFOSZ;
+    fifo_sz_saved[1] = REG_RXFIFOSZ;
+    fifo_add_saved[0] = REG_TXFIFOADD;
+    fifo_add_saved[1] = REG_RXFIFOADD;
+    if (iso_fifo_moved)
+    {
+        REG_TXFIFOSZ = 0x10 | 7;            /* 2 * 1024 */
+        REG_RXFIFOSZ = 3;                   /* 64 */
+        REG_TXFIFOADD = ISO_FIFO_TX / 8;
+        REG_RXFIFOADD = ISO_FIFO_RX / 8;
+    }
+    REG_USB_INMAXP = iso->mps_out;
+    REG_USB_OUTMAXP = iso->ep_fb ? iso->mps_fb : 64;
+    REG_TXTYPE = type | iso->ep_out;
+    REG_RXTYPE = type | (iso->ep_fb & 0xf);
+    REG_TXINTERVAL = log2_interval(iso->interval_out) + 1;
+    REG_RXINTERVAL = log2_interval(iso->interval_fb) + 1;
+    REG_TXFUNCADDR1 = REG_RXFUNCADDR1 = iso->addr;
+    REG_TXHUBADDR1 = REG_RXHUBADDR1 = r->tt_hub;
+    REG_TXHUBPORT1 = REG_RXHUBPORT1 = r->tt_port;
+    REG_USB_INDEX = 0;
+    iso_frame = REG_USB_FRAME & 0x7ff;
+    iso_stats.running = true;
+    REG_USB_INTRINE = 1 << 1;
+    REG_USB_INTROUTE = iso->ep_fb ? 1 << 1 : 0;
+    fiiox5_host_iso_kick();
+    restore_irq(oldlevel);
+    /* Goes on after a refill that was skipped */
+    tick_add_task(fiiox5_host_iso_kick);
+    mutex_unlock(&host_mtx);
+
+    fiiox5_host_note("stream: %d bytes a sample, packets %d of %d, every %d, "
+                     "feedback %02x", iso->frame_bytes, iso->mps_out, packet,
+                     iso->interval_out, iso->ep_fb);
+    fiiox5_host_note("fifo: %s, was tx %02x at %04x, rx %02x at %04x",
+                     iso_fifo_moved ? "moved" : "fixed", fifo_sz_saved[0],
+                     fifo_add_saved[0], fifo_sz_saved[1], fifo_add_saved[1]);
+    return true;
+}
+
+void usb_drv_host_iso_stop(void)
+{
+    mutex_lock(&host_mtx);
+    iso_stop();
+    mutex_unlock(&host_mtx);
+}
+
+void usb_drv_host_iso_set_nominal(uint32_t nominal)
+{
+    int oldlevel = disable_irq_save();
+    iso_cfg.nominal = nominal;
+    iso_stats.feedback = nominal;
+    restore_irq(oldlevel);
+}
+
+int usb_drv_host_iso_max_packet(bool high_speed, int interval_out)
+{
+    int oldlevel, size = ISO_PACKET;
+    uint8_t index;
+
+    (void)interval_out;
+    if (!host_active)
+        return 0;
+    oldlevel = disable_irq_save();
+    index = REG_USB_INDEX;
+    if (!fifo_can_move())
+    {
+        REG_USB_INDEX = 1;
+        size = 1 << (REG_FIFOSIZE & 15);
+        /* A drive's packets have always fitted */
+        size = MIN(MAX(size, 512), ISO_PACKET);
+    }
+    REG_USB_INDEX = index;
+    restore_irq(oldlevel);
+    return high_speed ? size : MIN(size, 1023);
+}
+
+void usb_drv_host_iso_get_stats(struct usb_drv_host_iso_stats *st)
+{
+    int oldlevel = disable_irq_save();
+    *st = iso_stats;
+    restore_irq(oldlevel);
+}
+
 /*--- The port ---*/
 
 static void state(const char *when)
@@ -646,6 +958,8 @@ bool fiiox5_host_adapter(void)
 void usb_drv_host_stop(void)
 {
     mutex_lock(&host_mtx);
+    iso_lost();
+    iso_stop();
     host_active = false;
     power_down();
     controller_quiet();
@@ -811,6 +1125,98 @@ void fiiox5_host_get_info(struct fiiox5_host_info *i)
     *i = info;
 }
 
+/*--- Playback to a DAC ---*/
+
+static bool audio_auto = true;
+static volatile bool audio_wanted, audio_try;
+static volatile bool hub_watch;
+static int audio_device;
+
+void usb_set_dac_output(int mode)
+{
+    audio_auto = mode != 0;
+}
+
+/* The thread below does it: it may come from an interrupt */
+void usb_host_stream(bool on)
+{
+    audio_wanted = on;
+    audio_try = on;
+}
+
+void usb_host_hub_watch(bool on)
+{
+    hub_watch = on;
+}
+
+bool usb_dac_playing(void)
+{
+    return !strcmp(usb_host_audio_get_status()->state, "on");
+}
+
+void fiiox5_host_audio_note(void)
+{
+    const struct usb_host_audio_status *a = usb_host_audio_get_status();
+    struct usb_drv_host_iso_stats st;
+
+    usb_drv_host_iso_get_stats(&st);
+    if (!st.frames)
+        return;
+    fiiox5_host_note("sound now: %s, %lu Hz (reads %lu), %d cB, %u packets, "
+                     "%u lost, %u errors, feedback %u ok %u bad %08lx",
+                     a->state, (unsigned long)a->rate_set,
+                     (unsigned long)a->rate_read, a->gain_cb, st.frames,
+                     st.underruns, st.errors, st.fb_ok, st.fb_bad,
+                     (unsigned long)st.fb_raw);
+}
+
+static void audio_stop(void)
+{
+    fiiox5_host_audio_note();
+    usb_host_audio_stop();
+}
+
+/* now: which device there is, 0 for none */
+static void audio_update(int now)
+{
+    const struct usb_host_audio_status *a = usb_host_audio_get_status();
+    static long hub_tick;
+
+    if (now != audio_device)
+    {
+        if (usb_dac_playing())
+            audio_stop();
+        audio_device = now;
+        usb_host_stream(now && audio_auto);
+    }
+    if (usb_dac_playing())
+    {
+        if (hub_watch && TIME_AFTER(current_tick, hub_tick + HZ))
+        {
+            hub_tick = current_tick;
+            if (!usb_host_hub_device_present())
+                audio_wanted = false;
+        }
+        if (!audio_wanted)
+            audio_stop();
+    }
+    else if (now && audio_wanted && audio_try)
+    {
+        audio_try = false;
+        if (usb_host_audio_start())
+            fiiox5_host_note("sound: class %d, setting %d.%d, %d channels, "
+                             "%d of %d bits, %lu Hz", a->uac, a->iface,
+                             a->alt, a->channels, a->bits, a->subslot * 8,
+                             (unsigned long)a->rate_set);
+        else
+        {
+            fiiox5_host_note("sound: %s (%08lx)", a->state,
+                             (unsigned long)a->ctrl_status);
+            usb_drv_host_iso_stop();
+        }
+    }
+}
+
 /*--- The adapter ---*/
 
 /* The ID contact only tells whether an adapter is plugged in while the PHY is
@@ -833,12 +1239,19 @@ static void NORETURN_ATTR host_thread(void)
         on = usb_host_probe_active();
         if (on)
         {
+            int now;
+
             usb_drv_host_poll(&st);
-            fiiox5_drive_update(st.active && connected &&
-                                usb_host_get_enum()->result == 1 ? resets : 0);
+            now = st.active && connected &&
+                  usb_host_get_enum()->result == 1 ? resets : 0;
+            fiiox5_drive_update(now);
+            audio_update(now);
         }
         else
+        {
             fiiox5_drive_update(0);
+            audio_update(0);
+        }
 
         want = (on && info.adapter) ||
                (!fiiox5_external_power() && is_backlight_on(true) &&
@@ -854,7 +1267,7 @@ static void NORETURN_ATTR host_thread(void)
 
 void fiiox5_host_init(void)
 {
-    static long host_stack[(DEFAULT_STACK_SIZE * 2) / sizeof(long)];
+    static long host_stack[(DEFAULT_STACK_SIZE * 4) / sizeof(long)];
 
     mutex_init(&host_mtx);
     /* As the stock firmware sets it */

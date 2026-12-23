@@ -25,8 +25,15 @@ void fiiox5_host_init(void);
 void fiiox5_host_note(const char *fmt, ...) ATTRIBUTE_PRINTF(1, 2);
 const char *fiiox5_host_journal(size_t *len);
 void fiiox5_host_journal_clear(void);
+/* How the sound went, to the journal */
+void fiiox5_host_audio_note(void);
 
 bool fiiox5_host_adapter(void);
+
+/* From the controller's interrupt: true when the port is a host */
+bool fiiox5_host_irq(void);
+/* Refills the stream, where it could not be done from the interrupt */
+void fiiox5_host_iso_kick(void);
 
 /* Bulk transfers to one device at a time. The endpoint numbers are without
  * the direction bit. */

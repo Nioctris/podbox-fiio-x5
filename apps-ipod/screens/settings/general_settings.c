@@ -611,7 +611,7 @@ MENUITEM_SETTING(remote_track_skip, &global_settings.remote_track_skip,
 MENUITEM_SETTING(usb_hid, &global_settings.usb_hid, NULL);
 MENUITEM_SETTING(usb_keypad_mode, &global_settings.usb_keypad_mode, NULL);
 #endif
-#ifdef HAVE_USB_HOST_AUDIO
+#if defined(HAVE_USB_HOST_AUDIO) && !defined(FIIO_X5)
 MENUITEM_SETTING(usb_dac_output, &global_settings.usb_dac_output, NULL);
 
 /* Turn On searches for up to about two seconds; the splash for a DAC found

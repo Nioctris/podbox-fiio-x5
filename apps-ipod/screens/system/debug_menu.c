@@ -1422,7 +1422,7 @@ static int usb_info_callback(int btn, struct gui_synclist *lists)
     }
     simplelist_addline("Storage given up: %s",
                        r->storage_handed_over ? "Yes" : "No");
-#ifdef HAVE_USB_HOST_AUDIO
+#if defined(HAVE_USB_HOST_AUDIO) && !defined(FIIO_X5)
     const struct usb_dac_auto_record *d = usb_get_dac_auto_record();
     simplelist_addline("DAC auto: %s", d->step);
     simplelist_addline("  at %ld tick, resets %d, polls %d",
@@ -1552,7 +1552,8 @@ static void usb_host_probe_dac_lines(void)
                        (unsigned long)a->rate_read);
     simplelist_addline("  Volume: %d dB", a->gain_cb / 10);
     simplelist_addline("  Feedback: %lu Hz (%u ok, %u bad) %08lx",
-                       (unsigned long)(((uint64_t)iso.feedback * 8000) >> 16),
+                       (unsigned long)(((uint64_t)iso.feedback *
+                        (usb_host_get_enum()->high_speed ? 8000 : 1000)) >> 16),
                        iso.fb_ok, iso.fb_bad, (unsigned long)iso.fb_raw);
     simplelist_addline("  Frames %u, underruns %u, errors %u",
                        iso.frames, iso.underruns, iso.errors);
@@ -1639,6 +1640,13 @@ static int usb_host_probe_callback(int btn, struct gui_synclist *lists)
     if (kb)
         simplelist_addline("Read: %lu kB, %lu kB/s, %d errors", kb,
                            ticks ? kb * HZ / ticks : 0, errors);
+    const struct usb_host_audio_status *a = usb_host_audio_get_status();
+    if (dac_on)
+        simplelist_addline("Sound: %lu Hz, %d bits, %u lost",
+                           (unsigned long)a->rate_set, a->bits,
+                           iso.underruns);
+    else if (usb_host_get_enum()->result == 1)
+        simplelist_addline("Sound: %s", a->state);
     simplelist_addline("OTG adapter: %s", x5.adapter ? "Yes" : "no");
     simplelist_addline("Battery: %d mA", x5.drain_ma);
     simplelist_addline("Board: %s", x5.board);
@@ -1699,6 +1707,15 @@ static bool dbg_usb_host_probe(void)
     info.scroll_all = true;
     info.timeout = HZ/2;
     ret = simplelist_show_list(&info);
+#ifdef FIIO_X5
+    unsigned long kb, ticks;
+    int errors;
+    fiiox5_drive_speed(&kb, &ticks, &errors);
+    fiiox5_host_note("drive now: %s, %lu kB in %lu ticks, %d errors",
+                     fiiox5_drive_state(), kb, ticks, errors);
+    fiiox5_host_audio_note();
+    otg_save_journal();
+#endif
 #ifdef HAVE_USB_HOST_AUDIO
     /* Playback to the DAC outlives the screen, so the rest of the player
      * can be used: the port stays a host until SELECT here turns the
@@ -1706,14 +1723,7 @@ static bool dbg_usb_host_probe(void)
     if (!strcmp(usb_host_audio_get_status()->state, "on"))
         return ret;
 #endif
-#ifdef FIIO_X5
-    unsigned long kb, ticks;
-    int errors;
-    fiiox5_drive_speed(&kb, &ticks, &errors);
-    fiiox5_host_note("drive now: %s, %lu kB in %lu ticks, %d errors",
-                     fiiox5_drive_state(), kb, ticks, errors);
-    otg_save_journal();
-#else
+#ifndef FIIO_X5
     usb_set_host_probe(false);
 #endif
     return ret;

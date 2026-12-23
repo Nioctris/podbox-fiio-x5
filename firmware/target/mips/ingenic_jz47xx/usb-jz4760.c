@@ -34,6 +34,7 @@
 #include "usb.h"
 #ifdef FIIO_X5_USB_LOG
 #include "usb-fiio_x5.h"
+#include "usb-host-fiio_x5.h"
 #endif
 #ifdef FIIO_X5_PLL172_DIAGNOSTIC
 #include "pll172-diag-fiio-x5.h"
@@ -1376,6 +1377,10 @@ static void udc_reset(void)
 /* Interrupt handler */
 void OTG(void)
 {
+#ifdef HAVE_USB_HOST
+    if (fiiox5_host_irq())
+        return;
+#endif
     /* Read interrupt registers */
     unsigned char    intrUSB = REG_USB_INTRUSB;
     unsigned short   intrIn  = REG_USB_INTRIN;

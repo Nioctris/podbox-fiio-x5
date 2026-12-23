@@ -393,6 +393,10 @@ while not dead and time.time()-T0<LIMIT:
             usb.step()
             if otg: otg.step()
             if usb.irq(): call(sym['OTG'])
+            if otg and otg.sound and hostmode():
+                for _ in range(otg.frames(USTEP*UDIV)):
+                    otg.frame()
+                    if otg.irqs(): call(sym['OTG'])
         uslice+=1
         if uslice%UDIV: continue
     regs_tick=call(sym['TCU0']); tick+=1
@@ -408,6 +412,7 @@ while not dead and time.time()-T0<LIMIT:
             size=regs[D+8]*{0:4,1:1,2:2,3:16,4:32}[(regs[D+0x14]>>8)&7]; left+=size; cur=(regs[D],starts)
         if cur is None: gaps+=1
     if not step_script(): break
+if otg and otg.sound: print(otg.summary())
 print('end tick',tick,'real %.1f'%(time.time()-T0),'slices',slices,'idle',idle,stats,'pcm',pcm,'stops',gaps,'skipped',skipped,'kicks',kicks,'repeats',repeats[0],'dead',dead,'pc',where(pc))
 print('busy in',sorted(hist.items(),key=lambda x:-x[1])[:8])
 print('unknown regs',{hex(a):c for a,c in sorted(unknown.items(),key=lambda x:-x[1])[:12]})
@@ -420,6 +425,8 @@ for a,t,nm in STK+[('%x'%sym['stackbegin'],'b','main')]:
     if t not in 'bB' : continue
     e=sym['stackend'] if nm=='main' else allb[bisect.bisect(allb,a)]
     d=struct.unpack('<%dI'%((e-a)//4),u.mem_read(P(a),(e-a)//4*4)); f=0
+    while f<min(4,len(d)) and d[f]!=0xdeadbeef: f+=1     # a thread's stack starts at an aligned address
+    if f==min(4,len(d)): f=0
     while f<len(d) and d[f]==0xdeadbeef: f+=1
     if f: res[nm]='%d of %d free'%(f*4,e-a)
 print('stacks',res)

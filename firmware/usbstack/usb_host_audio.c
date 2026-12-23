@@ -46,6 +46,9 @@
 #include "usb_drv.h"
 #include "usb_host_audio.h"
 #include "usb_log.h"
+#ifdef FIIO_X5
+#include "usb-host-fiio_x5.h"
+#endif
 
 #define UAC_CS_INTERFACE    0x24
 #define UAC_CS_ENDPOINT     0x25
@@ -343,8 +346,8 @@ static void sink_fill(uint8_t *dst, int frames)
 
         for (int ch = 0; ch < status.channels; ch++)
         {
-            uint32_t v = ch < 2 ? (uint32_t)((src[ch] * gain) >> 16) << 16
-                                : 0;
+            /* All 32 bits: a wide slot keeps what the volume shifts down */
+            uint32_t v = ch < 2 ? (uint32_t)(src[ch] * gain) : 0;
             for (int b = 4 - status.subslot; b < 4; b++)
                 *dst++ = v >> (8 * b);
         }
@@ -409,6 +412,10 @@ static void sink_unlock(void)
     int oldlevel = disable_irq_save();
     locked--;
     restore_irq(oldlevel);
+#ifdef FIIO_X5
+    if (!locked)
+        fiiox5_host_iso_kick();
+#endif
 }
 
 static void sink_play(const void *addr, size_t size)
@@ -433,7 +440,11 @@ static void sink_stop(void)
  * the headphone socket. */
 static void sink_lost(void)
 {
+#ifdef FIIO_X5
+    usb_host_stream(false);
+#else
     usb_set_host_probe(false);
+#endif
 }
 
 static void sink_nop(void)
