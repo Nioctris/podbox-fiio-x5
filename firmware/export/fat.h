@@ -140,6 +140,7 @@ enum fat_remove_op           /* what should fat_remove(), remove? */
     FAT_RM_ALL        = 0x3, /* remove all of above */
 };
 int fat_remove(struct fat_file *file, enum fat_remove_op what);
+int fat_take_over(struct fat_file *from, struct fat_file *to, uint32_t size);
 int fat_rename(struct fat_file *parent, struct fat_file *file,
                const unsigned char *newname);
 int fat_modtime(struct fat_file *parent, struct fat_file *file,

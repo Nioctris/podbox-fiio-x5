@@ -71,6 +71,10 @@ before. Only packages signed with the key in `fiiox5_update_key.h` are taken: a 
 there, `make_update.py --key`. How it is made safe against a loss of power is told at the top of
 `apps-ipod/screens/system/fiiox5_update.c`. `X5_CUT=N` stops the emulator after N written sectors.
 
+The boot loader finds the player by the short name `FACTORY.X5`. A `rename()` over an existing
+`factory.x5` leaves `FACTOR~1.X5`, which it does not start: use `file_take_over()`, and look at the
+short name (`mdir`) after a test, as the emulator does not run the boot loader.
+
 ## Not done yet
 
 - lowering the processor's clock, or suspending it, when idle;

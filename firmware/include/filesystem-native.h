@@ -54,6 +54,7 @@ ssize_t rbfs_read(int fildes, void *buf, size_t nbyte);
 ssize_t rbfs_write(int fildes, const void *buf, size_t nbyte);
 int     rbfs_remove(const char *path);
 int     rbfs_rename(const char *old, const char *new);
+int     file_take_over(const char *from, const char *to);
 int     rbfs_modtime(const char *path, time_t modtime);
 off_t   rbfs_ffilesize(int fildes);
 int     rbfs_fsamefile(int fildes1, int fildes2);

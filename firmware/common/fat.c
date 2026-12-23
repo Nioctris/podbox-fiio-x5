@@ -2672,6 +2672,50 @@ fat_error:
     return rc;
 }
 
+/* Gives the data of 'from', of size bytes, to 'to'; the name 'from' is gone.
+   'to' keeps its directory entries, so its short name too, which fat_rename()
+   over an existing file does not: the old and the new entry are there together
+   for a while. One sector is written for the change, and each step is on the
+   disk before the next. A cut leaves 'to' with its old data or with the new,
+   and at worst clusters that belong to no file, never to two. */
+int fat_take_over(struct fat_file *from, struct fat_file *to, uint32_t size)
+{
+    struct bpb * const fat_bpb = FAT_BPB(to->volume);
+    if (!fat_bpb)
+        return -1;
+
+    int rc;
+    const long newcluster = from->firstcluster;
+    const long oldcluster = to->firstcluster;
+
+    if (!from->dircluster || !to->dircluster || fat_file_is_same(from, to)
+        IF_MV( || from->volume != to->volume ))
+        return -2;
+
+    rc = free_direntries(fat_bpb, from, true);
+    if (rc <= 0)
+        FAT_ERROR(rc * 10 - 3);
+    cache_commit(fat_bpb);
+
+    to->firstcluster = newcluster;
+    rc = update_short_entry(fat_bpb, to, size, NULL);
+    if (rc < 0)
+    {
+        to->firstcluster = oldcluster;
+        FAT_ERROR(rc * 10 - 4);
+    }
+    cache_commit(fat_bpb);
+
+    /* clusters that stay taken are no reason to call it failed */
+    if (oldcluster)
+        free_cluster_chain(fat_bpb, oldcluster);
+
+    rc = 0;
+fat_error:
+    cache_commit(fat_bpb);
+    return rc;
+}
+
 int fat_rename(struct fat_file *parent, struct fat_file *file,
                const unsigned char *newname)
 {

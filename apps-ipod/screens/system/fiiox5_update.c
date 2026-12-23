@@ -28,6 +28,7 @@
 #include "input/action.h"
 #include "audio.h"
 #include "backlight.h"
+#include "button.h"
 #include "dir.h"
 #include "file.h"
 #include "fiiox5_update.h"
@@ -236,8 +237,13 @@ static bool put_in_place(const char *dir, int n, const char *path)
     make_folders(path);
     if (strcmp(path, "/factory.x5"))
         return copy_file(from, path);
-    /* The stock firmware starts this one: it is never half written */
-    return copy_file(from, "/factory.new") && rename("/factory.new", path) >= 0;
+    /* The boot loader starts this one: it is never half written, and it keeps
+     * its directory entry. The loader wants the short name FACTORY.X5, and a
+     * rename() over the old file makes FACTOR~1.X5. */
+    return copy_file(from, "/factory.new")
+        && (file_exists(path) ? file_take_over("/factory.new", path)
+                              : rename("/factory.new", path)) >= 0
+        && same_as(from, path);
 }
 
 /* A `ready` file: the build it leads to, the one before, a path in each line
@@ -254,6 +260,15 @@ static int read_list(const char *file, int *to, int *from)
     if (*end != '\n' || *to <= 0 || *from <= 0)
         return -1;
     return end + 1 - list;
+}
+
+/* The boot loader starts the stock firmware when Shortcuts is not held */
+static void wait_shortcuts(void)
+{
+    const long end = current_tick + 20 * HZ;
+
+    while (!(button_status() & BUTTON_SHORTCUT) && TIME_BEFORE(current_tick, end))
+        sleep(HZ / 20);
 }
 
 void fiiox5_update_finish(void)
@@ -296,6 +311,12 @@ void fiiox5_update_finish(void)
     rename(READY_FILE, BACK_FILE);
     list[at - 1] = '\0';
     log_line("installed", list);
+    lcd_clear_display();
+    lcd_putsf(0, 0, "podbox%d is installed", to);
+    lcd_puts(0, 1, "Hold Shortcuts (upper left)");
+    lcd_puts(0, 2, "until the player starts");
+    lcd_update();
+    wait_shortcuts();
     system_reboot();
 }
 
@@ -591,7 +612,9 @@ static bool battery_ok(void)
 
 static void restart(void)
 {
-    splash(HZ, "Restarting to install");
+    backlight_on();
+    splash(0, "Hold Shortcuts (upper left) until the player starts");
+    wait_shortcuts();
     sys_reboot();
 }
 

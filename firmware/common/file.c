@@ -1165,6 +1165,38 @@ file_error:
 
 /** Extensions **/
 
+/* The file 'to' gets the data of 'from' and keeps its directory entries; 'from'
+ * is gone. See fat_take_over(). Both exist, on one volume, and nobody has them
+ * open. For the start of the player only: the directory cache is not told. */
+int file_take_over(const char *from, const char *to)
+{
+    int rc, open1rc = -1, open2rc = -1;
+    struct filestr_base fromstr, tostr;
+    struct path_component_info frominfo;
+
+    file_internal_lock_WRITER();
+
+    open1rc = open_stream_internal(from, FF_FILE, &fromstr, &frominfo);
+    if (open1rc <= 0)
+        FILE_ERROR(open1rc ? ERRNO : ENOENT, open1rc * 10 - 1);
+    open2rc = open_stream_internal(to, FF_FILE, &tostr, NULL);
+    if (open2rc <= 0)
+        FILE_ERROR(open2rc ? ERRNO : ENOENT, open2rc * 10 - 2);
+
+    rc = fat_take_over(&fromstr.infop->fatfile, &tostr.infop->fatfile,
+                       frominfo.filesize);
+    if (rc < 0)
+        FILE_ERROR(EIO, rc * 10 - 3);
+
+file_error:
+    if (open2rc >= 0)
+        close_stream_internal(&tostr);
+    if (open1rc >= 0)
+        close_stream_internal(&fromstr);
+    file_internal_unlock_WRITER();
+    return rc;
+}
+
 int rbfs_modtime(const char *path, time_t modtime)
 {
     DEBUGF("modtime(path=\"%s\",modtime=%d)\n", path, (int) modtime);
