@@ -327,6 +327,7 @@ while not dead and time.time()-T0<LIMIT:
         uslice+=1
         if uslice%UDIV: continue
     regs_tick=call(sym['TCU0']); tick+=1
+    if '--marks' in sys.argv and tick*62//100!=(tick-1)*62//100: call(sym['GPIO62'])   # the panel's frame mark; set lcd_bus and lcd_sync
     cs=regs.get(D+0x10,0)
     if cs&1 and not cs&8 and not w32(sym['play_lock']):
         if cur!=(regs.get(D),starts): cur=(regs.get(D),starts); left=regs.get(D+8,0)*{0:4,1:1,2:2,3:16,4:32}[(regs.get(D+0x14,0)>>8)&7]; size=left

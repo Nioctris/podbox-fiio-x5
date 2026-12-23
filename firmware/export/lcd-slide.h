@@ -55,4 +55,8 @@ bool lcd_slide_rect(int x, int y, int width, int height, int split,
 /* Counts the scans of the panel, 62 a second. Only with HAVE_LIST_ANIMATION. */
 unsigned int lcd_anim_clock(void);
 
+/* Sleeps until the next of those scans begins, to have all of it for the
+ * next picture; for a tick where the driver cannot tell. */
+void lcd_anim_wait(void);
+
 #endif /* LCD_SLIDE_H */

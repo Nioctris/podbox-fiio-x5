@@ -80,6 +80,7 @@
 #include "widgets/option_select.h"
 #include "playlist/viewer.h"
 #include "wps.h"
+#include "skin/vinyl.h"
 #include "skin/statusbar_skinned.h"
 #include "database/sound_mix.h"
 #include "database/tagcache.h"
@@ -815,7 +816,12 @@ long gui_wps_show(void)
         /* Exit if audio has stopped playing. This happens e.g. at end of
            playlist or if using the sleep timer. */
         if (!(audio_status() & AUDIO_STATUS_PLAY))
+        {
             exit = true;
+#ifdef HAVE_LIST_ANIMATION
+            vinyl_rest();
+#endif
+        }
         button = do_party_mode(button); /* block select actions in party mode */
 
         button = action_wpsab_single(button); /* iPods/X5/M5 */

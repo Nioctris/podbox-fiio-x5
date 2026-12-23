@@ -83,6 +83,7 @@ static int arm = ARM_REST, arm_drawn = -1;
 static int lift = SHADOW_MAX;   /* how far its shadow falls */
 static unsigned int last_scan;
 static bool ready, whole;
+static bool holding;            /* the updates of others */
 
 static unsigned int root(unsigned int n)
 {
@@ -470,7 +471,8 @@ void vinyl_step(void)
     int target = arm_target();
     int first = 0;
 
-    if (!ready || !scans)
+    /* A hold of somebody else's is a transition's */
+    if (!ready || !scans || (!holding && lcd_updates_held()))
         return;
     last_scan = now;
     for (; scans > 0; scans--)
@@ -507,5 +509,17 @@ void vinyl_step(void)
         lcd_update_rect(LEFT + CX - LABEL, TOP + CY - LABEL,
                         2 * LABEL + 2, 2 * LABEL + 1);
     whole = first != 0;
+    lcd_release_updates();
+    lcd_hold_updates(HZ / 10);
+    holding = true;
+}
+
+void vinyl_rest(void)
+{
+    if (holding)
+    {
+        holding = false;
+        lcd_release_updates();
+    }
 }
 #endif /* HAVE_LIST_ANIMATION */

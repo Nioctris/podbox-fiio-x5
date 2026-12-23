@@ -59,6 +59,7 @@
 #include "skin_display.h"
 #include "skin_albumart_color.h"
 #include "vinyl.h"
+#include "lcd-slide.h"
 
 void skin_render(struct gui_wps *gwps, unsigned refresh_mode);
 
@@ -1226,11 +1227,15 @@ int skin_wait_for_action(enum skinnable_screens skin, int context, int timeout)
                 peak_meter_peek();
             if (sb)
                 spectrum_meter_peek();
-            sleep(0);   /* Sleep until end of current tick. */
 #ifdef HAVE_LIST_ANIMATION
             if (turning)
+            {
+                lcd_anim_wait();
                 vinyl_step();
+            }
+            else
 #endif
+            sleep(0);   /* Sleep until end of current tick. */
 
             if (pm && TIME_AFTER(current_tick, next_pm_refresh)) {
                 FOR_NB_SCREENS(i)
@@ -1277,7 +1282,14 @@ int skin_wait_for_action(enum skinnable_screens skin, int context, int timeout)
        -> no additional screen updates needed */
     else
     {
+#ifdef HAVE_LIST_ANIMATION
+        vinyl_rest();
+#endif
         button = get_action(context, timeout);
     }
+#ifdef HAVE_LIST_ANIMATION
+    if (button != ACTION_NONE)
+        vinyl_rest();
+#endif
     return button;
 }

@@ -189,6 +189,8 @@ static struct { int left, top, right, bottom; } lcd_dma_stale;
 static bool lcd_sync = true;
 static volatile bool lcd_sync_pending; /* a frame waits for the mark */
 static volatile uint32_t lcd_sync_marks;
+static struct semaphore lcd_scan_started;   /* for lcd_anim_wait() */
+static volatile bool lcd_scan_awaited;
 static volatile uint16_t lcd_sync_time;   /* of the last mark, 3 MHz */
 static volatile uint16_t lcd_sync_period; /* between the last two */
 /* How many scans passed from one frame to the next: 0, 1, 2, 3, 4, more */
@@ -803,6 +805,7 @@ static bool lcd_dma_autostart(void);
 void lcd_init_device(void)
 {
     mutex_init(&lcd_mutex);
+    semaphore_init(&lcd_scan_started, 1, 0);
     lcd_ready = false;
     memset(lcd_shadow_valid, 0, sizeof(lcd_shadow_valid));
     lcd_bus = LCD_BUS_GPIO;
@@ -989,6 +992,11 @@ void LCD_FRAME_MARK_HANDLER(void)
         lcd_sync_pending = false;
         lcd_dma_kick();
     }
+    if (lcd_scan_awaited)
+    {
+        lcd_scan_awaited = false;
+        semaphore_release(&lcd_scan_started);
+    }
 }
 
 #define LCD_ANIM_HZ 62
@@ -1000,6 +1008,19 @@ unsigned int lcd_anim_clock(void)
                (unsigned long)(current_tick - lcd_sleep_tick) * LCD_ANIM_HZ / HZ;
     return lcd_sync && lcd_bus == LCD_BUS_DMA ? lcd_sync_marks :
            (unsigned long)current_tick * LCD_ANIM_HZ / HZ;
+}
+
+void lcd_anim_wait(void)
+{
+    if (lcd_asleep || !lcd_sync || lcd_bus != LCD_BUS_DMA)
+    {
+        sleep(0);
+        return;
+    }
+    lcd_scan_awaited = true;
+    /* One comes every 16 ms */
+    semaphore_wait(&lcd_scan_started, HZ/20);
+    lcd_scan_awaited = false;
 }
 
 static void lcd_sync_init(void)

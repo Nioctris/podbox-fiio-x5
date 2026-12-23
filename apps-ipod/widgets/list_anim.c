@@ -62,6 +62,11 @@ unsigned int lcd_anim_clock(void)
 {
     return (unsigned long)current_tick * 62 / HZ;
 }
+
+void lcd_anim_wait(void)
+{
+    sleep(0);
+}
 #endif
 
 void list_anim_background(const struct viewport *vp)
