@@ -10,7 +10,7 @@ changes are in [`docs/podbox/upgrade-notes.md`](../podbox/upgrade-notes.md).
   [`docs/podbox/upgrade-notes.md`](../podbox/upgrade-notes.md).
 - The Scrim and vinyl themes follow the original's new Scrim, the Radio's tuner included.
 - The volume of a USB DAC uses the original's code now, with what the X5 port had besides.
-- Tried in the emulator only so far.
+- Runs on the player.
 
 **30**
 - The volume of a USB DAC follows the player's, where the DAC can set it. Before, the DAC stayed at
