@@ -61,7 +61,7 @@ class Otg:
             if s.b1[0]!=(0x51 if s.hs else 0x91) or s.b1[1]!=s.addr: s.log('otg: BAD stream set-up %s addr %d'%(s.b1,s.addr))
             s.sent+=1; s.bytes+=len(p); s.sizes[len(p)]=s.sizes.get(len(p),0)+1
             if s.out_pcm: s.out_pcm.write(p)
-        elif s.started: s.missed+=1
+        elif s.started: s.missed+=1; s.log('otg: a frame without a packet%s'%(', the PCM lock is held' if s.env_locked() else ''))
         if s.hs and s.rxcsr&0x20 and s.fn%8==0:
             s.rxf=struct.pack('<I',s.rate*65536//8000+40); s.rxcnt=4; s.rxcsr=1; s.iout|=2
     def summary(s): return 'otg: DAC setting %d, %d Hz, %d packets, %d bytes, %d frames without one, sizes %s'%(s.alt,s.rate,s.sent,s.bytes,s.missed,s.sizes)
