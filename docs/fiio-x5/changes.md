@@ -3,6 +3,12 @@
 Newest first. The numbers are those of the test builds; there are no releases yet. The original's
 changes are in [`docs/podbox/upgrade-notes.md`](../podbox/upgrade-notes.md).
 
+**25**
+- A flash drive on an OTG adapter is one more drive: `<USB8>` under Files, read only, FAT32. The
+  player becomes a USB host when an adapter is plugged in and a device again when it is taken out.
+- USB OTG Test only shows the state now. Of the four ways back to a device the first one works on the
+  player: the session has to end while the PHY is still that of a host.
+
 **24**
 - USB OTG Test: on leaving, the player tries four ways to be a USB device again until the computer
   sees it, and notes which one worked. The one of 23 did not.

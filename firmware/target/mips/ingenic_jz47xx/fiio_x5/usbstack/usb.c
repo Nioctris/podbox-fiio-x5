@@ -47,6 +47,7 @@
 #include "powermgmt.h"
 #ifdef FIIO_X5
 #include "idle-fiio_x5.h"
+#include "usb-host-fiio_x5.h"
 #endif
 
 #ifndef BOOTLOADER
@@ -790,6 +791,10 @@ static void NORETURN_ATTR usb_thread(void)
 #if (CONFIG_STORAGE & STORAGE_MMC)
         case USB_REENABLE:
 #endif
+#if (CONFIG_STORAGE & STORAGE_USB)
+            if (ev.data == NUM_DRIVES - 1)
+                break;      /* the drive on this very socket */
+#endif
             usb_handle_hotswap(ev.id);
             break;
 #endif
@@ -1000,6 +1005,9 @@ void usb_init(void)
     usb_thread_entry = create_thread(usb_thread, usb_stack,
                        sizeof(usb_stack), 0, usb_thread_name
                        IF_PRIO(, PRIORITY_SYSTEM) IF_COP(, CPU));
+#ifdef HAVE_USB_HOST
+    fiiox5_host_init();
+#endif
 
 
 #ifndef USB_STATUS_BY_EVENT

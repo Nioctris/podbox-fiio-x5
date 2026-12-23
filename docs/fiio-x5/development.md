@@ -38,7 +38,7 @@ OPT="--usb --audio --marks" sh ../tools/x5emu/run.sh "w:2500,s:menu,d,w:30,k:SEL
 ```
 
 `X5_OTG=0` puts a flash drive on an OTG adapter; `h:22` in the script plugs the adapter in and `l:22`
-pulls it out. The faults it can have are listed in `x5otg.py`.
+pulls it out; `X5_OTG_IMG` is the image on it. The faults it can have are listed in `x5otg.py`.
 
 Screenshots go to `/tmp/x5emu/emu/a`. In the script, `w:N` waits N ticks of 10 ms, `k:BUTTON[:N]`
 presses a button, `u` and `d` turn the wheel, and `s:NAME` takes a screenshot. `run.sh` starts it
@@ -65,7 +65,7 @@ Others write to the hardware. Read `debug-fiio_x5.c` before using one you do not
 
 - lowering the processor's clock, or suspending it, when idle;
 - 24-bit output, 176.4 and 192 kHz, S/PDIF;
-- USB host mode (OTG). The connector can supply 5 V: the stock firmware used flash drives from 2.0 to
-  2.6. There is a driver, `usb-host-fiio_x5.c`, and a test screen, System → USB OTG Test, which keeps
-  a journal in `/.rockbox/otg.txt`. On the player it finds flash drives and USB
-  sound cards; using them is to follow.
+- USB sound cards on an OTG adapter. The port turns round by itself (`usb-host-fiio_x5.c`), and flash
+  drives are read (`usb-drive-fiio_x5.c`). A sound card is found but not used. System → USB OTG Test
+  shows the state and keeps a journal in `/.rockbox/otg.txt`.
+- Writing to a flash drive, and exFAT.

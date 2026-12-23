@@ -145,6 +145,11 @@ static int storage_event_send(unsigned int route, long id, intptr_t data)
         rc = ramdisk_event(id, data);
     }
 #endif
+#if (CONFIG_STORAGE & STORAGE_USB)
+    if (route & STORAGE_USB) {
+        rc = usbdrive_event(id, data);
+    }
+#endif
 
     return rc;
 }
@@ -352,6 +357,11 @@ int storage_init(void)
             (STORAGE_RAMDISK<<DRIVER_OFFSET) | (i << DRIVE_OFFSET);
     }
 #endif
+
+#if (CONFIG_STORAGE & STORAGE_USB)
+    /* One, plugged into a socket that is a host now and then */
+    storage_drivers[num_drives++] = STORAGE_USB<<DRIVER_OFFSET;
+#endif
 #else /* ndef CONFIG_STORAGE_MULTI */
     rc = STORAGE_FUNCTION(init)();
 #endif /* CONFIG_STORAGE_MULTI */
@@ -397,6 +407,11 @@ int storage_read_sectors(IF_MD(int drive,) sector_t start, int count,
     case STORAGE_RAMDISK:
         return ramdisk_read_sectors(IF_MD(ldrive,) start,count,buf);
 #endif
+
+#if (CONFIG_STORAGE & STORAGE_USB)
+    case STORAGE_USB:
+        return usbdrive_read_sectors(ldrive, start,count,buf);
+#endif
     }
 
     return -1;
@@ -438,6 +453,11 @@ int storage_write_sectors(IF_MD(int drive,) sector_t start, int count,
 #if (CONFIG_STORAGE & STORAGE_RAMDISK)
     case STORAGE_RAMDISK:
         return ramdisk_write_sectors(IF_MD(ldrive,)start,count,buf);
+#endif
+
+#if (CONFIG_STORAGE & STORAGE_USB)
+    case STORAGE_USB:
+        return usbdrive_write_sectors(ldrive,start,count,buf);
 #endif
     }
 
@@ -769,6 +789,11 @@ void storage_get_info(int drive, struct storage_info *info)
     case STORAGE_RAMDISK:
         return ramdisk_get_info(ldrive,info);
 #endif
+
+#if (CONFIG_STORAGE & STORAGE_USB)
+    case STORAGE_USB:
+        return usbdrive_get_info(ldrive,info);
+#endif
     }
 }
 #endif /* STORAGE_GET_INFO */
@@ -806,6 +831,11 @@ bool storage_removable(int drive)
         return false;
 #endif
 
+#if (CONFIG_STORAGE & STORAGE_USB)
+    case STORAGE_USB:
+        return true;
+#endif
+
     default:
         return false;
     }
@@ -841,6 +871,11 @@ bool storage_present(int drive)
 #if (CONFIG_STORAGE & STORAGE_RAMDISK)
     case STORAGE_RAMDISK:
         return true;
+#endif
+
+#if (CONFIG_STORAGE & STORAGE_USB)
+    case STORAGE_USB:
+        return usbdrive_present(ldrive);
 #endif
 
     default:

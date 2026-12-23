@@ -66,9 +66,15 @@
 
 #define CFG_EXTAL 12000000
 
-#define CONFIG_STORAGE STORAGE_SD
 #define HAVE_MULTIDRIVE
+#if !defined(BOOTLOADER) && !defined(SIMULATOR)
+/* Two slots, and a drive on the USB socket */
+#define CONFIG_STORAGE (STORAGE_SD | STORAGE_USB)
+#define NUM_DRIVES 3
+#else
+#define CONFIG_STORAGE STORAGE_SD
 #define NUM_DRIVES 2
+#endif
 #define HAVE_FLASH_STORAGE
 
 #ifndef BOOTLOADER

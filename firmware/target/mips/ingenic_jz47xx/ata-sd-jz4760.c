@@ -43,13 +43,20 @@
 #endif
 #define SD_AUTO_CLOCK 1
 
-#if NUM_DRIVES > 2
-#error "JZ4760 SD driver supports NUM_DRIVES <= 2 only"
+/* A drive on the USB socket comes after the slots */
+#if (CONFIG_STORAGE & STORAGE_USB)
+#define SD_SLOTS (NUM_DRIVES - 1)
+#else
+#define SD_SLOTS NUM_DRIVES
+#endif
+
+#if SD_SLOTS > 2
+#error "JZ4760 SD driver supports <= 2 slots only"
 #endif
 
 static long               last_disk_activity = -1;
-static tCardInfo          card[NUM_DRIVES];
-static char               active[NUM_DRIVES];
+static tCardInfo          card[SD_SLOTS];
+static char               active[SD_SLOTS];
 
 #if defined(CONFIG_STORAGE_MULTI) || defined(HAVE_HOTSWAP)
 static int                sd_drive_nr = 0;
@@ -57,30 +64,30 @@ static int                sd_drive_nr = 0;
 #define                   sd_drive_nr 0
 #endif
 
-static struct mutex       sd_mtx[NUM_DRIVES];
+static struct mutex       sd_mtx[SD_SLOTS];
 #if SD_DMA_INTERRUPT || SD_INTERRUPT
-static struct semaphore   sd_wakeup[NUM_DRIVES];
+static struct semaphore   sd_wakeup[SD_SLOTS];
 #endif
 
-static int                use_4bit[NUM_DRIVES];
-static int                use_sbc[NUM_DRIVES];
+static int                use_4bit[SD_SLOTS];
+static int                use_sbc[SD_SLOTS];
 
 #ifdef FIIO_X5
-static volatile int       sd_debug_last_cmd[NUM_DRIVES];
-static volatile int       sd_debug_last_result[NUM_DRIVES];
-static volatile int       sd_debug_init_result[NUM_DRIVES];
-static volatile int       sd_debug_last_unpack[NUM_DRIVES];
-static volatile uint32_t  sd_debug_last_status[NUM_DRIVES];
-static unsigned char      sd_debug_last_response[NUM_DRIVES][5];
+static volatile int       sd_debug_last_cmd[SD_SLOTS];
+static volatile int       sd_debug_last_result[SD_SLOTS];
+static volatile int       sd_debug_init_result[SD_SLOTS];
+static volatile int       sd_debug_last_unpack[SD_SLOTS];
+static volatile uint32_t  sd_debug_last_status[SD_SLOTS];
+static unsigned char      sd_debug_last_response[SD_SLOTS][5];
 static volatile uint32_t  sd_debug_bb_attempt;
 static volatile uint32_t  sd_debug_bb_stage;
 static volatile uint64_t  sd_debug_bb_cmd55;
 static volatile uint64_t  sd_debug_bb_cmd41;
 static volatile uint32_t  sd_debug_bb_ocr;
 static volatile uint32_t  sd_debug_res_words[3];
-static volatile uint32_t  sd_debug_cmd_stat[NUM_DRIVES];
-static volatile uint32_t  sd_debug_cmd_ireg_before[NUM_DRIVES];
-static volatile uint32_t  sd_debug_cmd_ireg_after[NUM_DRIVES];
+static volatile uint32_t  sd_debug_cmd_stat[SD_SLOTS];
+static volatile uint32_t  sd_debug_cmd_ireg_before[SD_SLOTS];
+static volatile uint32_t  sd_debug_cmd_ireg_after[SD_SLOTS];
 struct fiiox5_sd_wire_trace
 {
     uint32_t cmd;
@@ -1776,7 +1783,7 @@ int sd_init(void)
         inited = true;
     }
 
-    for (int drive = 0; drive < NUM_DRIVES; drive++) {
+    for (int drive = 0; drive < SD_SLOTS; drive++) {
         mutex_lock(&sd_mtx[drive]);
         __sd_init_device(drive);
         mutex_unlock(&sd_mtx[drive]);
@@ -1959,7 +1966,7 @@ bool sd_present(IF_MD_NONVOID(const int drive))
 int sd_num_drives(int first_drive)
 {
     sd_drive_nr = first_drive;
-    return NUM_DRIVES;
+    return SD_SLOTS;
 }
 #endif /* CONFIG_STORAGE_MULTI */
 

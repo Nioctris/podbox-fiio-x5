@@ -34,7 +34,9 @@
 #include "sd.h"
 #endif
 #if (CONFIG_STORAGE & STORAGE_USB)
-// TODO:  Doesn't matter until we're native
+#ifdef FIIO_X5
+#include "usb-drive-fiio_x5.h"
+#endif
 #endif
 #if (CONFIG_STORAGE & STORAGE_MMC)
 #include "mmc.h"
@@ -334,6 +336,11 @@ bool storage_removable(int drive);
 bool storage_present(int drive);
 #endif
 int storage_driver_type(int drive);
+#ifdef FIIO_X5_PODBOX_STUBS
+/* Cards: always as an SSD */
+#define storage_set_storage_mode(mode) do { (void)(mode); } while (0)
+#define storage_get_ssd_mode() (true)
+#endif
 
 #endif /* NOT CONFIG_STORAGE_MULTI and NOT SIMULATOR*/
 

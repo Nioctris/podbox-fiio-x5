@@ -9,6 +9,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include "gcc_extensions.h"
 
 struct fiiox5_host_info
 {
@@ -20,18 +21,25 @@ struct fiiox5_host_info
 };
 
 void fiiox5_host_get_info(struct fiiox5_host_info *info);
-void fiiox5_host_retry(void);
-void fiiox5_host_note_device(void);
+void fiiox5_host_init(void);
+void fiiox5_host_note(const char *fmt, ...) ATTRIBUTE_PRINTF(1, 2);
 const char *fiiox5_host_journal(size_t *len);
 void fiiox5_host_journal_clear(void);
 
-/* After the test: 5V off, then usb_set_host_probe(false) takes one of these
- * ways back to a device */
-#define FIIOX5_HOST_BACKS 4
-const char *fiiox5_host_set_back(int way);
-void fiiox5_host_power_off(void);
 bool fiiox5_host_adapter(void);
-bool fiiox5_host_computer(void);
+
+/* Bulk transfers to one device at a time. The endpoint numbers are without
+ * the direction bit. */
+#define FIIOX5_BULK_ERROR   (-1)
+#define FIIOX5_BULK_STALL   (-2)
+struct fiiox5_host_bulk
+{
+    int ep_in, ep_out;
+    int mps_in, mps_out;
+};
+void fiiox5_host_bulk_open(int addr, const struct fiiox5_host_bulk *b);
+void fiiox5_host_bulk_toggle(bool in);
+int fiiox5_host_bulk(bool in, void *data, int len, long timeout);
 
 /* The player feeds the socket: external power then is its own */
 extern volatile bool fiiox5_usb_supply_on;

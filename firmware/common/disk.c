@@ -94,9 +94,19 @@ static void mark_free_volume(struct volumeinfo *vi)
     vi->partition = -1;
 }
 
-static int get_free_volume(void)
+static int get_free_volume(IF_MD_NONVOID(int drive))
 {
-    for (int i = 0; i < NUM_VOLUMES; i++)
+    int first = 0;
+
+#if (CONFIG_STORAGE & STORAGE_USB) && defined(CONFIG_STORAGE_MULTI)
+    /* Always the same numbers, so that a card put in later gets those it has
+     * without the drive: they are in the paths of the database */
+    if (storage_driver_type(drive) == STORAGE_USB_NUM)
+        first = drive * NUM_VOLUMES_PER_DRIVE;
+#elif defined(HAVE_MULTIDRIVE)
+    (void)drive;
+#endif
+    for (int i = first; i < NUM_VOLUMES; i++)
         if (is_free_volume(&volumes[i]))
             return i;
 
@@ -106,6 +116,9 @@ static int get_free_volume(void)
 static void init_volume(struct volumeinfo *vi, int drive, int part)
 {
     vi->drive = drive;
+#if (CONFIG_STORAGE & STORAGE_USB) && defined(CONFIG_STORAGE_MULTI)
+    name_volume(vi - volumes);
+#endif
     vi->partition = part;
 }
 
@@ -412,7 +425,7 @@ int disk_mount(int drive)
 
     disk_writer_lock();
 
-    int volume = get_free_volume();
+    int volume = get_free_volume(IF_MD(drive));
 
     if (volume < 0)
     {
@@ -477,7 +490,7 @@ int disk_mount(int drive)
                     init_volume(&volumes[volume], drive, i);
                     disk_sector_multiplier[drive] = j;
                     volume_onmount_internal(IF_MV(volume));
-                    volume = get_free_volume(); /* prepare next entry */
+                    volume = get_free_volume(IF_MD(drive)); /* prepare next entry */
                     if (pinfo[i].type == 0) {
                         pinfo[i].type = PARTITION_TYPE_FAT32_LBA;
                         // XXX write the sector back.?
@@ -491,7 +504,7 @@ int disk_mount(int drive)
                 mounted++;
                 init_volume(&volumes[volume], drive, i);
                 volume_onmount_internal(IF_MV(volume));
-                volume = get_free_volume(); /* prepare next entry */
+                volume = get_free_volume(IF_MD(drive)); /* prepare next entry */
                 if (pinfo[i].type == 0) {
                     pinfo[i].type = PARTITION_TYPE_FAT32_LBA;
                     // XXX write the sector back.?

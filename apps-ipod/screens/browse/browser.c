@@ -1981,6 +1981,14 @@ static int dirbrowse(void)
                 break;
             }
 
+#ifdef HAVE_HOTSWAP
+            case SYS_FS_CHANGED:
+                /* A drive came or went. If the list was from there, that is
+                 * seen when it cannot be loaded. */
+                if (!id3db)
+                    reload_dir = true;
+                break;
+#endif
 
             default:
                 if (default_event_handler(button) == SYS_USB_CONNECTED)

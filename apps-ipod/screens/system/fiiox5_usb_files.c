@@ -687,8 +687,6 @@ static bool wait_for_computer(void)
             break;
         }
     }
-    if (!done)
-        usb_otg_note_device();
     fiiox5_usb_files_close();
     transition_begin(TRANSITION_BACK);
     transition_below(LOOK_BAR_H);

@@ -36,10 +36,23 @@ tick=0; dma=None; pcm=0; pcmsum=0; stats={'rd':0,'wr':0,'upd':0,'slide':0}
 OSTB=0
 acc={}
 usb=otg=None
+# A slice can end right after an access and before its instruction counts as done. It then runs
+# again with the same registers, which a FIFO must not see.
+# The PC inside of a hook can be that of the instruction before, so look at the one that is next.
+REGS=[2+i for i in range(1,32)]; access=[None,0,0]; again=[False]; repeats=[0]
+def once(a,f):
+    if again[0]: again[0]=False; repeats[0]+=1; return access[1]
+    access[0]=u.reg_read_batch(REGS); access[2]=a; access[1]=f(); return access[1]
+def repeated():
+    if access[0] is None or u.reg_read_batch(REGS)!=access[0]: return False
+    w=w32(R(PC)); b=w>>21&31; d=w&0xffff; d-=(d&0x8000)<<1
+    return w>>26 in (32,33,35,36,37,40,41,43) and b and access[0][b-1]+d&0x1fffffff==access[2]
 hostmode=lambda: u.mem_read(P(sym['host_active']),1)[0]
 def rd(uc,off,size,base):
     a=base+off
-    if usb and 0x13440000<=a<0x13441000: return (otg if otg and hostmode() else usb).rd(a&0xfff,size)
+    if usb and 0x13440000<=a<0x13441000:
+        if otg and hostmode(): return once(a,lambda: otg.rd(a&0xfff,size))
+        return usb.rd(a&0xfff,size)
     if 0x10010000<=a<0x10010600 and (a&0xff)==0:
         port=(a-0x10010000)>>8; v=0xffffffff
         for p in pins:
@@ -57,7 +70,10 @@ def rd(uc,off,size,base):
 def wr(uc,off,size,val,base):
     global dma
     a=base+off
-    if usb and 0x13440000<=a<0x13441000: (otg if otg and hostmode() else usb).wr(a&0xfff,size,val); return
+    if usb and 0x13440000<=a<0x13441000:
+        if otg and hostmode(): once(a,lambda: otg.wr(a&0xfff,size,val))
+        else: usb.wr(a&0xfff,size,val)
+        return
     if '--audio' in sys.argv and (a<0x10000100 or 0x10020000<=a<0x10021000 or 0x13420300<=a<0x13420400) and tick<3000:
         seq.write('t%d %x=%x %s\n'%(tick,a,val,where(R(PC)).split()[1].split('+')[0]))
     if '--audio' in sys.argv:
@@ -360,7 +376,7 @@ while not dead and time.time()-T0<LIMIT:
         if not dead and e.errno==UC_ERR_READ_UNMAPPED and 0x80000000<=R(PC)<0x84000000 and soft<1e9:
             soft+=1
         else: print('!!',e,'at',where(R(PC)),'ra',where(R(RA)),[hex(R(2+i)) for i in range(32)]); dead.append('uc'); break
-    pc=R(PC); slices+=1; k=where(pc).split()[1].split('+')[0]; hist[k]=hist.get(k,0)+1
+    pc=R(PC); again[0]=repeated(); access[0]=None; slices+=1; k=where(pc).split()[1].split('+')[0]; hist[k]=hist.get(k,0)+1
     os.pwrite(trace,('%08x ra %08x tick %d %-300s\n'%(pc,R(RA),tick,lastcodec[0])).encode(),0)
     if dead: break
     if flush[0]==1: u.ctl_flush_tb(); flush[0]=2; continue
@@ -390,7 +406,7 @@ while not dead and time.time()-T0<LIMIT:
             size=regs[D+8]*{0:4,1:1,2:2,3:16,4:32}[(regs[D+0x14]>>8)&7]; left+=size; cur=(regs[D],starts)
         if cur is None: gaps+=1
     if not step_script(): break
-print('end tick',tick,'real %.1f'%(time.time()-T0),'slices',slices,'idle',idle,stats,'pcm',pcm,'stops',gaps,'skipped',skipped,'kicks',kicks,'dead',dead,'pc',where(pc))
+print('end tick',tick,'real %.1f'%(time.time()-T0),'slices',slices,'idle',idle,stats,'pcm',pcm,'stops',gaps,'skipped',skipped,'kicks',kicks,'repeats',repeats[0],'dead',dead,'pc',where(pc))
 print('busy in',sorted(hist.items(),key=lambda x:-x[1])[:8])
 print('unknown regs',{hex(a):c for a,c in sorted(unknown.items(),key=lambda x:-x[1])[:12]})
 shot('last')

@@ -12,7 +12,8 @@
  *  PE10  DRVVBUS, by the USB controller
  *
  * The controller is a Mentor MUSB. Everything is polled, transfers go
- * through the FIFO. There is no host interrupt.
+ * through the FIFO. There is no host interrupt. The port turns round by
+ * itself when an adapter is plugged in.
  ****************************************************************************/
 
 #include <stdio.h>
@@ -28,7 +29,9 @@
 #include "usb_drv.h"
 #include "idle-fiio_x5.h"
 #include "power-fiio_x5.h"
+#include "usb.h"
 #include "usb-host-fiio_x5.h"
+#include "usb-drive-fiio_x5.h"
 
 #define PIN_BOARD       (32 * 0 + 29)
 #define PIN_ID          (32 * 0 + 22)
@@ -71,6 +74,34 @@
 #define CSR0_NOPING     0x0800
 #define CSR0_FAILED     (CSR0_RXSTALL | CSR0_ERROR | CSR0_NAKTIMEOUT)
 
+/* Endpoint 1 of a host, indexed; both directions are bulk */
+#define REG_TXCSR       REG_USB_INCSR
+#define REG_RXCSR       REG_USB_OUTCSR
+#define REG_TXTYPE      REG8(USB_BASE + 0x1a)
+#define REG_TXINTERVAL  REG8(USB_BASE + 0x1b)
+#define REG_RXTYPE      REG8(USB_BASE + 0x1c)
+#define REG_RXINTERVAL  REG8(USB_BASE + 0x1d)
+#define REG_TXFUNCADDR1 REG8(USB_BASE + 0x88)
+#define REG_TXHUBADDR1  REG8(USB_BASE + 0x8a)
+#define REG_TXHUBPORT1  REG8(USB_BASE + 0x8b)
+#define REG_RXFUNCADDR1 REG8(USB_BASE + 0x8c)
+#define REG_RXHUBADDR1  REG8(USB_BASE + 0x8e)
+#define REG_RXHUBPORT1  REG8(USB_BASE + 0x8f)
+#define TXCSR_TXPKTRDY  0x0001
+#define TXCSR_NOTEMPTY  0x0002
+#define TXCSR_ERROR     0x0004
+#define TXCSR_FLUSH     0x0008
+#define TXCSR_STALL     0x0020
+#define TXCSR_CLRTOGGLE 0x0040
+#define TXCSR_MODE      0x2000
+#define RXCSR_RXPKTRDY  0x0001
+#define RXCSR_ERROR     0x0004
+#define RXCSR_DATAERR   0x0008
+#define RXCSR_FLUSH     0x0010
+#define RXCSR_REQPKT    0x0020
+#define RXCSR_STALL     0x0040
+#define RXCSR_CLRTOGGLE 0x0080
+
 #define CONTROL_TIMEOUT HZ
 #define BATTERY_MIN     3600
 /* From the battery, in mA: the player itself and 500 mA at 5V are less */
@@ -79,14 +110,12 @@
 volatile bool fiiox5_usb_supply_on;
 
 static struct mutex host_mtx;
-static bool host_mtx_ready;
 static volatile bool host_active;
 static bool powered;
 static bool connected;
 static bool reset_done;
 static int resets;
-static bool announced;          /* in the journal; 5V is next */
-static bool stopped;            /* after a fault, waiting for a retry */
+static bool stopped;            /* after a fault, until it is plugged in again */
 static uint32_t usbpcr_saved, usbvbfil_saved, usbrdt_saved;
 static uint32_t last_status;
 static struct fiiox5_host_info info;
@@ -96,7 +125,7 @@ static struct usb_drv_host_route routes[USB_DRV_HOST_ADDRS];
 static char journal[6144];
 static size_t journal_len;
 
-static void note(const char *fmt, ...)
+void fiiox5_host_note(const char *fmt, ...)
 {
     va_list ap;
     int n;
@@ -128,7 +157,7 @@ static void measure(const char *when)
     info.vbus_mv = fiiox5_usb_voltage(false);
     info.acin_mv = fiiox5_usb_voltage(true);
     info.drain_ma = fiiox5_battery_drain() / 2;
-    note("%s: vbus %d mV, acin %d mV, battery %d mA %d mV, "
+    fiiox5_host_note("%s: vbus %d mV, acin %d mV, battery %d mA %d mV, "
          "devctl %02x power %02x", when, info.vbus_mv, info.acin_mv,
          info.drain_ma, _battery_voltage(), REG_DEVCTL, REG_USB_POWER);
 }
@@ -186,7 +215,7 @@ static void power_down(void)
     fiiox5_usb_supply_on = false;
     powered = false;
     drop_device();
-    note("5V off, external power %d", fiiox5_external_power());
+    fiiox5_host_note("5V off, external power %d", fiiox5_external_power());
 }
 
 static void power_up(void)
@@ -214,7 +243,7 @@ static void power_up(void)
     REG_DEVCTL |= DEVCTL_SESSION;
     if (REG_DEVCTL & DEVCTL_BDEVICE)
         REG_DEVCTL |= DEVCTL_HOSTREQ;
-    note("usbpcr %08lx", (unsigned long)REG_CPM_USBPCR);
+    fiiox5_host_note("usbpcr %08lx", (unsigned long)REG_CPM_USBPCR);
     sleep(HZ/10);
     measure("session");
 }
@@ -346,7 +375,7 @@ static int host_control(int addr, int reqtype, int req, int value, int index,
     return done;
 
 fail:
-    note("control %02x %02x %04x to %d failed: %08lx", reqtype, req, value,
+    fiiox5_host_note("control %02x %02x %04x to %d failed: %08lx", reqtype, req, value,
          addr, (unsigned long)last_status);
     ep0_clear();
     return -1;
@@ -366,21 +395,188 @@ int usb_drv_host_control(int addr, int reqtype, int req, int value,
     return n;
 }
 
+/*--- Bulk transfers, on endpoint 1 ---*/
+
+static int bulk_mps_in, bulk_mps_out;
+
+void fiiox5_host_bulk_toggle(bool in)
+{
+    mutex_lock(&host_mtx);
+    if (!host_active)
+    {
+        mutex_unlock(&host_mtx);
+        return;
+    }
+    REG_USB_INDEX = 1;
+    /* The FIFO can hold two packets */
+    for (int i = 0; i < 2; i++)
+    {
+        if (in)
+            REG_RXCSR = RXCSR_CLRTOGGLE |
+                (REG_RXCSR & RXCSR_RXPKTRDY ? RXCSR_FLUSH : 0);
+        else
+            REG_TXCSR = TXCSR_MODE | TXCSR_CLRTOGGLE |
+                (REG_TXCSR & TXCSR_NOTEMPTY ? TXCSR_FLUSH : 0);
+    }
+    if (in)
+        REG_RXCSR = 0;
+    else
+        REG_TXCSR = TXCSR_MODE;
+    mutex_unlock(&host_mtx);
+}
+
+void fiiox5_host_bulk_open(int addr, const struct fiiox5_host_bulk *b)
+{
+    const struct usb_drv_host_route *r = &routes[addr];
+    int type = (r->high_speed ? 0x40 : 0x80) | USB_ENDPOINT_XFER_BULK << 4;
+
+    mutex_lock(&host_mtx);
+    bulk_mps_in = b->mps_in;
+    bulk_mps_out = b->mps_out;
+    if (!host_active)
+    {
+        mutex_unlock(&host_mtx);
+        return;
+    }
+    REG_USB_INDEX = 1;
+    REG_USB_INMAXP = b->mps_out;
+    REG_USB_OUTMAXP = b->mps_in;
+    REG_TXTYPE = type | b->ep_out;
+    REG_RXTYPE = type | b->ep_in;
+    /* No limit of NAKs: the time is limited here */
+    REG_TXINTERVAL = 0;
+    REG_RXINTERVAL = 0;
+    REG_TXFUNCADDR1 = addr;
+    REG_RXFUNCADDR1 = addr;
+    REG_TXHUBADDR1 = REG_RXHUBADDR1 = r->tt_hub;
+    REG_TXHUBPORT1 = REG_RXHUBPORT1 = r->tt_port;
+    mutex_unlock(&host_mtx);
+    fiiox5_host_bulk_toggle(true);
+    fiiox5_host_bulk_toggle(false);
+}
+
+/* Until `bits` are gone (out) or there (in): 0, or FIIOX5_BULK_... */
+static int bulk_wait(bool in, long end)
+{
+    const unsigned stall = in ? RXCSR_STALL : TXCSR_STALL;
+    const unsigned error = in ? RXCSR_ERROR | RXCSR_DATAERR : TXCSR_ERROR;
+
+    for (int spins = 0; ; spins++)
+    {
+        unsigned csr = in ? REG_RXCSR : REG_TXCSR;
+
+        if (csr & stall)
+            return FIIOX5_BULK_STALL;
+        if (csr & error)
+            return FIIOX5_BULK_ERROR;
+        if (in ? csr & RXCSR_RXPKTRDY :
+                 !(csr & (TXCSR_TXPKTRDY | TXCSR_NOTEMPTY)))
+            return 0;
+        /* The next packet of a transfer is a few microseconds away, the
+         * first one the time the drive takes */
+        if (spins < 200)
+            continue;
+        if (TIME_AFTER(current_tick, end) || !(REG_DEVCTL & DEVCTL_HM) ||
+            __gpio_get_pin(PIN_ID))
+            return FIIOX5_BULK_ERROR;
+        yield();
+    }
+}
+
+static int bulk_out(const uint8_t *p, int len, long end)
+{
+    int done = 0;
+
+    while (done < len)
+    {
+        int n = MIN(len - done, bulk_mps_out), rc, i = 0;
+
+        if (!((uintptr_t)p & 3))
+            for (; i + 4 <= n; i += 4)
+                REG32(USB_FIFO_EP(1)) = *(const uint32_t *)(p + i);
+        for (; i < n; i++)
+            REG8(USB_FIFO_EP(1)) = p[i];
+        REG_TXCSR = TXCSR_MODE | TXCSR_TXPKTRDY;
+        rc = bulk_wait(false, end);
+        if (rc < 0)
+            return rc;
+        p += n;
+        done += n;
+    }
+    return done;
+}
+
+static int bulk_in(uint8_t *p, int len, long end)
+{
+    int done = 0;
+
+    for (int packets = 1; done < len; packets++)
+    {
+        int n, rc, i = 0;
+
+        REG_RXCSR = RXCSR_REQPKT;
+        rc = bulk_wait(true, end);
+        if (rc < 0)
+            return rc;
+        n = REG_USB_OUTCOUNT;
+        if (n > len - done)
+            return FIIOX5_BULK_ERROR;
+        if (!((uintptr_t)p & 3))
+            for (; i + 4 <= n; i += 4)
+                *(uint32_t *)(p + i) = REG32(USB_FIFO_EP(1));
+        for (; i < n; i++)
+            p[i] = REG8(USB_FIFO_EP(1));
+        REG_RXCSR = 0;
+        p += n;
+        done += n;
+        if (n < bulk_mps_in)
+            break;
+        if (packets % 8 == 0)
+            yield();
+    }
+    return done;
+}
+
+/* Bytes, or FIIOX5_BULK_... Endpoint 0 keeps its own index, so that both can
+ * be used in turn. */
+int fiiox5_host_bulk(bool in, void *data, int len, long timeout)
+{
+    int rc = FIIOX5_BULK_ERROR;
+
+    if (!host_active)
+        return rc;
+    mutex_lock(&host_mtx);
+    if (host_active && powered && connected)
+    {
+        long end = current_tick + timeout;
+
+        REG_USB_INDEX = 1;
+        rc = in ? bulk_in(data, len, end) : bulk_out(data, len, end);
+        if (rc < 0)
+        {
+            last_status = in ? REG_RXCSR : REG_TXCSR;
+            if (in)
+                REG_RXCSR = REG_RXCSR & RXCSR_RXPKTRDY ? RXCSR_FLUSH : 0;
+            else
+                REG_TXCSR = TXCSR_MODE |
+                    (REG_TXCSR & TXCSR_NOTEMPTY ? TXCSR_FLUSH : 0);
+        }
+        REG_USB_INDEX = 0;
+    }
+    mutex_unlock(&host_mtx);
+    return rc;
+}
+
 /*--- The port ---*/
 
 static void state(const char *when)
 {
-    note("  %s: devctl %02x power %02x usbpcr %08lx", when, REG_DEVCTL,
+    fiiox5_host_note("  %s: devctl %02x power %02x usbpcr %08lx", when, REG_DEVCTL,
          REG_USB_POWER, (unsigned long)REG_CPM_USBPCR);
 }
 
 void usb_drv_host_start(void)
 {
-    if (!host_mtx_ready)
-    {
-        mutex_init(&host_mtx);
-        host_mtx_ready = true;
-    }
     mutex_lock(&host_mtx);
     fiiox5_usb_phy(true);
     __cpm_start_otg();
@@ -392,68 +588,21 @@ void usb_drv_host_start(void)
         usbrdt_saved = REG_CPM_USBRDT;
     }
     __gpio_as_input(PIN_BOARD);
-    /* An input with its pull-up, as the stock firmware reads it */
-    __gpio_as_input(PIN_ID);
-    __gpio_enable_pull(PIN_ID);
 
     info.board = __gpio_get_pin(PIN_BOARD) ? "V03" : "M00";
-    note("start: board %s hwvers %04x epinfo %02x raminfo %02x opcr %08lx",
+    fiiox5_host_note("start: board %s hwvers %04x epinfo %02x raminfo %02x opcr %08lx",
          info.board, REG_USB_HWVERS, REG_USB_EPINFO, REG_USB_RAMINFO,
          (unsigned long)REG_CPM_OPCR);
     state("start");
     powered = false;
-    announced = false;
     stopped = false;
-    resets = 0;
     drop_device();
     host_active = true;
     mutex_unlock(&host_mtx);
 }
 
-/* Which of these makes a device of the controller again is being found out:
- * the test screen goes through them until a computer gives an address. */
-static const char * const backs[FIIOX5_HOST_BACKS] =
-{
-    "session closed first",
-    "PHY as in FW2.6",      /* stays as for a host, VBUS is the real one */
-    "controller reset",
-    "PHY and clock off",
-};
-static int back;
-
-/* The reset forgets how the FIFO memory is divided, if that can be set */
-static void controller_reset(void)
-{
-    uint8_t size[3][2];
-    uint16_t addr[3][2];
-
-    for (int ep = 1; ep < 3; ep++)
-    {
-        REG_USB_INDEX = ep;
-        size[ep][0] = REG_TXFIFOSZ;
-        size[ep][1] = REG_RXFIFOSZ;
-        addr[ep][0] = REG_TXFIFOADD;
-        addr[ep][1] = REG_RXFIFOADD;
-        note("  fifo %d: tx %02x at %04x, rx %02x at %04x", ep, size[ep][0],
-             addr[ep][0], size[ep][1], addr[ep][1]);
-    }
-    REG_SOFT_RST = 0x03;
-    sleep(HZ/20);
-    note("  reset register %02x", REG_SOFT_RST);
-    for (int ep = 1; ep < 3; ep++)
-    {
-        REG_USB_INDEX = ep;
-        REG_TXFIFOSZ = size[ep][0];
-        REG_RXFIFOSZ = size[ep][1];
-        REG_TXFIFOADD = addr[ep][0];
-        REG_RXFIFOADD = addr[ep][1];
-    }
-    controller_quiet();
-}
-
 static void device_mode(void)
 {
-    note("back %d: %s", back, backs[back]);
     state("from");
 
     /* The session has to end while the PHY is still that of a host. High
@@ -464,65 +613,21 @@ static void device_mode(void)
     sleep(HZ/2);
     state("closed");
 
-    if (back == 1)
-    {
-        /* Without a cable the controller opens the session when it comes */
-        if (!fiiox5_external_power())
-            return;
-        goto session;
-    }
-    if (back == 3)
-    {
-        __cpm_suspend_otgphy();
-        REG_CPM_USBPCR |= USBPCR_POR;
-        __cpm_stop_otg();
-        sleep(HZ/2);
-        __cpm_start_otg();
-        __cpm_resume_otgphy();
-        sleep(HZ/20);
-    }
-
     phy_mode(~USBPCR_POR, usbpcr_saved & ~(USBPCR_POR | USBPCR_VBUSVLDEXT));
-    if (back == 2)
-        controller_reset();
     sleep(HZ/20);
     REG_CPM_USBPCR |= usbpcr_saved & USBPCR_VBUSVLDEXT;
     sleep(HZ/20);
-    state("device");
-session:
     if (!(REG_DEVCTL & DEVCTL_SESSION))
     {
         REG_DEVCTL = DEVCTL_SESSION;
         sleep(HZ/20);
-        state("session by hand");
     }
-}
-
-const char *fiiox5_host_set_back(int way)
-{
-    back = way;
-    return backs[way];
-}
-
-/* A computer has given the player an address */
-bool fiiox5_host_computer(void)
-{
-    return REG_USB_FADDR != 0;
+    state("device");
 }
 
 bool fiiox5_host_adapter(void)
 {
     return !__gpio_get_pin(PIN_ID);
-}
-
-void fiiox5_host_power_off(void)
-{
-    if (!host_active)
-        return;
-    mutex_lock(&host_mtx);
-    stopped = true;
-    power_down();
-    mutex_unlock(&host_mtx);
 }
 
 void usb_drv_host_stop(void)
@@ -534,23 +639,6 @@ void usb_drv_host_stop(void)
     REG_CPM_USBVBFIL = usbvbfil_saved;
     REG_CPM_USBRDT = usbrdt_saved;
     device_mode();
-    mutex_unlock(&host_mtx);
-}
-
-/* What the controller is like as a device again */
-void fiiox5_host_note_device(void)
-{
-    note("device mode: devctl %02x power %02x faddr %02x usbpcr %08lx "
-         "opcr %08lx", REG_DEVCTL, REG_USB_POWER, REG_USB_FADDR,
-         (unsigned long)REG_CPM_USBPCR, (unsigned long)REG_CPM_OPCR);
-}
-
-void fiiox5_host_retry(void)
-{
-    if (!host_active)
-        return;
-    mutex_lock(&host_mtx);
-    stopped = false;
     mutex_unlock(&host_mtx);
 }
 
@@ -574,13 +662,13 @@ static void reset_and_enumerate(void)
         sleep(HZ*6/100);
         REG_USB_POWER &= ~POWER_RESET;
         sleep(HZ/50);
-        note("reset: devctl %02x power %02x", REG_DEVCTL, REG_USB_POWER);
+        fiiox5_host_note("reset: devctl %02x power %02x", REG_DEVCTL, REG_USB_POWER);
         if (!(REG_DEVCTL & DEVCTL_HM))
             continue;
         usb_host_enumerate();
         if (e->result == 1)
         {
-            note("device %02x%02x:%02x%02x \"%s\" \"%s\", %s speed", e->dev[9],
+            fiiox5_host_note("device %02x%02x:%02x%02x \"%s\" \"%s\", %s speed", e->dev[9],
                  e->dev[8], e->dev[11], e->dev[10], e->manufacturer,
                  e->product, e->high_speed ? "high" : "full");
             for (int i = 0; i + 2 <= e->cfg_len && e->cfg[i] >= 2;
@@ -591,18 +679,18 @@ static void reset_and_enumerate(void)
                 if (i + c[0] > e->cfg_len)
                     break;
                 if (c[1] == USB_DT_CONFIG && c[0] >= 9)
-                    note("config: %d mA", c[8] * 2);
+                    fiiox5_host_note("config: %d mA", c[8] * 2);
                 else if (c[1] == USB_DT_INTERFACE && c[0] >= 9)
-                    note("interface %d.%d %02x/%02x/%02x", c[2], c[3], c[5],
+                    fiiox5_host_note("interface %d.%d %02x/%02x/%02x", c[2], c[3], c[5],
                          c[6], c[7]);
                 else if (c[1] == USB_DT_ENDPOINT && c[0] >= 7)
-                    note("endpoint %02x type %d size %d", c[2], c[3] & 3,
+                    fiiox5_host_note("endpoint %02x type %d size %d", c[2], c[3] & 3,
                          (c[4] | c[5] << 8) & 0x7ff);
             }
             measure("in use");
             return;
         }
-        note("enumeration failed at \"%s\"", e->step ? e->step : "?");
+        fiiox5_host_note("enumeration failed at \"%s\"", e->step ? e->step : "?");
     }
 }
 
@@ -626,7 +714,7 @@ void usb_drv_host_poll(struct usb_drv_host_status *st)
     if (info.adapter != !__gpio_get_pin(PIN_ID))
     {
         info.adapter = !info.adapter;
-        note("adapter %s", info.adapter ? "in" : "out");
+        fiiox5_host_note("adapter %s", info.adapter ? "in" : "out");
         stopped = false;
     }
 
@@ -640,24 +728,15 @@ void usb_drv_host_poll(struct usb_drv_host_status *st)
     else if (!powered && _battery_voltage() < BATTERY_MIN)
         info.state = "Battery too low";
     else if (stopped)
-        info.state = "Overload, 5V off. Select: try again";
-    else if (!powered && !announced)
-    {
-        /* The caller saves the journal before 5V goes on: should the player
-         * not survive that, the card tells */
-        note("switching 5V on");
-        announced = true;
-        info.state = "Switching 5V on";
-    }
+        info.state = "Overload, 5V off. Plug it in again";
     else
     {
-        announced = false;
         if (!powered)
             power_up();
 
         irq = REG_USB_INTRUSB;
         if (irq & ~USB_INTR_SOF)
-            note("event %02x: devctl %02x power %02x", irq, REG_DEVCTL,
+            fiiox5_host_note("event %02x: devctl %02x power %02x", irq, REG_DEVCTL,
                  REG_USB_POWER);
         if (irq & USB_INTR_DISCONNECT)
             drop_device();
@@ -706,4 +785,54 @@ void usb_drv_host_poll(struct usb_drv_host_status *st)
 void fiiox5_host_get_info(struct fiiox5_host_info *i)
 {
     *i = info;
+}
+
+/*--- The adapter ---*/
+
+/* Turns the port round when an adapter is plugged in and back when it is
+ * taken out, and tells the drive what is there */
+static void NORETURN_ATTR host_thread(void)
+{
+    struct usb_drv_host_status st;
+    int stable = 0;
+
+    while (1)
+    {
+        bool on = usb_host_probe_active();
+        bool want;
+
+        sleep(on ? HZ/5 : HZ/2);
+        on = usb_host_probe_active();
+        want = fiiox5_host_adapter() &&
+               (on || (!fiiox5_external_power() &&
+                       usb_get_mode() != USB_MODE_MASS_STORAGE));
+        if (on)
+        {
+            usb_drv_host_poll(&st);
+            fiiox5_drive_update(st.active && connected &&
+                                usb_host_get_enum()->result == 1 ? resets : 0);
+        }
+        else
+            fiiox5_drive_update(0);
+
+        stable = want == on ? 0 : stable + 1;
+        if (stable >= 2)
+        {
+            stable = 0;
+            usb_set_host_probe(want);
+        }
+    }
+}
+
+void fiiox5_host_init(void)
+{
+    static long host_stack[(DEFAULT_STACK_SIZE * 2) / sizeof(long)];
+
+    mutex_init(&host_mtx);
+    /* An input with its pull-up, as the stock firmware reads it */
+    __gpio_as_input(PIN_ID);
+    __gpio_enable_pull(PIN_ID);
+    fiiox5_drive_init();
+    create_thread(host_thread, host_stack, sizeof(host_stack), 0, "usb host"
+                  IF_PRIO(, PRIORITY_USER_INTERFACE) IF_COP(, CPU));
 }

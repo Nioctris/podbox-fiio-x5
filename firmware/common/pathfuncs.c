@@ -113,21 +113,25 @@ static const unsigned char storage_dec_indexes[STORAGE_NUM_TYPES+1] =
 };
 
 /* builds a list of drive/volume specifiers <volstr#> */
+/* After the kind of the drive it is on */
+void name_volume(int volume)
+{
+    int type = storage_driver_type(volume_drive(volume));
+
+    if (type < 0 || type > STORAGE_NUM_TYPES)
+        type = STORAGE_NUM_TYPES;
+    snprintf(vol_dec_strings[volume], VOL_MAX_LEN + 1, "%c%s%d%c",
+             VOL_START_TOK, storage_dec_names[storage_dec_indexes[type]],
+             volume, VOL_END_TOK);
+}
+
 void init_volume_names(void)
 {
     DEBUGF("%s: ", __func__);
     FOR_EACH_VOLUME(-1, volume)
     {
-        const char *voldec = "";
-        char *buffer = vol_dec_strings[volume];
-
-        int type = storage_driver_type(volume_drive(volume));
-        if (type < 0 || type > STORAGE_NUM_TYPES)
-            type = STORAGE_NUM_TYPES;
-        voldec = storage_dec_names[storage_dec_indexes[type]];
-        snprintf(buffer, VOL_MAX_LEN + 1, "%c%s%d%c",
-                VOL_START_TOK, voldec, volume, VOL_END_TOK);
-        DEBUGF("vol<%d> = %s ", volume, buffer);
+        name_volume(volume);
+        DEBUGF("vol<%d> = %s ", volume, vol_dec_strings[volume]);
     }
     DEBUGF("\n");
 }

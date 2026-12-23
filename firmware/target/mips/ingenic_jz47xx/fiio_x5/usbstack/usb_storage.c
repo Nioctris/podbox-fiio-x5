@@ -39,6 +39,13 @@
 #include "core_alloc.h"
 #include "panic.h"
 
+/* A drive on the player's own socket is never there for a computer */
+#if (CONFIG_STORAGE & STORAGE_USB)
+#define CARDS (NUM_DRIVES - 1)
+#else
+#define CARDS storage_num_drives()
+#endif
+
 #ifdef USB_USE_RAMDISK
 #define RAMDISK_SIZE 2048
 #endif
@@ -602,7 +609,7 @@ static int usb_storage_init_connection(void)
                              sizeof(struct command_block_wrapper));
 
     int i;
-    for(i=0;i<storage_num_drives();i++) {
+    for(i=0;i<CARDS;i++) {
         locked[i] = false;
         ejected[i] = !check_disk_present(IF_MD(i));
         queue_broadcast(SYS_USB_LUN_LOCKED, (i<<16)+0);
@@ -840,7 +847,7 @@ static bool usb_storage_control_request(struct usb_ctrlrequest* req, uint8_t* re
 
     switch (req->bRequest) {
         case USB_BULK_GET_MAX_LUN: {
-            *tb.max_lun = storage_num_drives() - 1;
+            *tb.max_lun = CARDS - 1;
 #if defined(HAVE_MULTIDRIVE)
             if(skip_first) (*tb.max_lun) --;
 #endif
@@ -1004,14 +1011,14 @@ static void handle_scsi(struct command_block_wrapper* cbw)
             logf("scsi report luns %d",lun);
             unsigned int allocation_length=0;
             int i;
-            unsigned int response_length = 8+8*storage_num_drives();
+            unsigned int response_length = 8+8*CARDS;
             allocation_length|=(cbw->command_block[6]<<24);
             allocation_length|=(cbw->command_block[7]<<16);
             allocation_length|=(cbw->command_block[8]<<8);
             allocation_length|=(cbw->command_block[9]);
             memset(tb.lun_data,0,sizeof(struct report_lun_data));
-            tb.lun_data->lun_list_length=htobe32(8*storage_num_drives());
-            for(i=0;i<storage_num_drives();i++)
+            tb.lun_data->lun_list_length=htobe32(8*CARDS);
+            for(i=0;i<CARDS;i++)
             {
                 if(storage_removable(i))
                     tb.lun_data->luns[i][1]=1;
