@@ -3,9 +3,14 @@
 Newest first. The numbers are those of the test builds; there are no releases yet. The original's
 changes are in [`docs/podbox/upgrade-notes.md`](../podbox/upgrade-notes.md).
 
+**22**
+- USB OTG Test: the player goes back to being a USB device afterwards, which on the player took a
+  restart. 5 V stays on while the adapter is in, and devices can be changed.
+
 **21**
 - System → USB OTG Test: the player as a USB host. It switches 5 V on for a device on an OTG adapter
-  and shows what the device says about itself. Nothing uses the device yet. Not tried on the player.
+  and shows what the device says about itself. Nothing uses the device yet. On the player it found
+  a flash drive and a USB headphone adapter.
 - One script builds everything for the card, `factory.x5` included.
 - The About screen says that this is an unofficial port and links to it.
 

@@ -66,22 +66,9 @@
 #define CSR0_FAILED     (CSR0_RXSTALL | CSR0_ERROR | CSR0_NAKTIMEOUT)
 
 #define CONTROL_TIMEOUT HZ
-#define CONNECT_TIMEOUT (3*HZ)
-#define ROUNDS          2
 #define BATTERY_MIN     3600
-/* A device takes the battery's voltage down through the converter; less
- * than this on the connector is an overload */
-#define VBUS_MIN        4000
 /* From the battery, in mA: the player itself and 500 mA at 5V are less */
 #define DRAIN_MAX       1400
-
-/* What is not known yet is which of these the X5 needs. */
-static const char * const ways[] =
-{
-    "As FW2.6",             /* USB_MODE 1, ID pull-up */
-    "5V switched by hand",  /* the same, but PE10 is set here */
-    "USB_MODE 0",           /* as FW2.6 on the board V03 */
-};
 
 volatile bool fiiox5_usb_supply_on;
 
@@ -91,13 +78,10 @@ static volatile bool host_active;
 static bool powered;
 static bool connected;
 static bool reset_done;
-static bool vbus_seen;          /* the power chip can see our 5V */
 static int resets;
-static int way;
-static int rounds;
-static bool announced;          /* the way is in the journal, 5V is next */
-static bool stopped;            /* all ways tried, waiting for a retry */
-static long way_tick;
+static bool announced;          /* in the journal; 5V is next */
+static bool stopped;            /* after a fault, waiting for a retry */
+static uint8_t power_saved, devctl_saved;
 static uint32_t usbpcr_saved, usbvbfil_saved, usbrdt_saved;
 static uint32_t last_status;
 static struct fiiox5_host_info info;
@@ -197,8 +181,6 @@ static void power_up(void)
 
     fiiox5_usb_supply_on = true;
     powered = true;
-    way_tick = current_tick;
-    vbus_seen = false;
     /* Stops charging: the battery would be charged from itself */
     power_input_status();
 
@@ -207,22 +189,13 @@ static void power_up(void)
     sleep(HZ/20);
     measure("supply on");
 
-    if (way == 2)
-        phy_mode(USBPCR_USB_MODE | 0x3f, USBPCR_VBUSVLDEXT | 0x7f);
-    else
-        phy_mode(USBPCR_VBUSVLDEXT | USBPCR_VBUSVLDEXTSEL |
-                 USBPCR_OTG_DISABLE | 0x3f,
-                 USBPCR_USB_MODE | (3u << 28) | 0x7f);
+    phy_mode(USBPCR_VBUSVLDEXT | USBPCR_VBUSVLDEXTSEL |
+             USBPCR_OTG_DISABLE | 0x3f,
+             USBPCR_USB_MODE | (3u << 28) | 0x7f);
     controller_quiet();
     REG_USB_POWER = 0x80 | USB_POWER_SOFTCONN | USB_POWER_HSENAB;
 
-    if (way == 1)
-    {
-        __gpio_set_pin(PIN_DRVVBUS);
-        __gpio_as_output(PIN_DRVVBUS);
-    }
-    else
-        __gpio_as_func0(PIN_DRVVBUS);
+    __gpio_as_func0(PIN_DRVVBUS);
     REG_DEVCTL |= DEVCTL_SESSION;
     if (REG_DEVCTL & DEVCTL_BDEVICE)
         REG_DEVCTL |= DEVCTL_HOSTREQ;
@@ -391,6 +364,8 @@ void usb_drv_host_start(void)
     fiiox5_usb_phy(true);
     __cpm_start_otg();
     controller_quiet();
+    power_saved = REG_USB_POWER;
+    devctl_saved = REG_DEVCTL;
     usbpcr_saved = REG_CPM_USBPCR;
     usbvbfil_saved = REG_CPM_USBVBFIL;
     usbrdt_saved = REG_CPM_USBRDT;
@@ -404,13 +379,12 @@ void usb_drv_host_start(void)
          (unsigned long)usbpcr_saved, (unsigned long)REG_CPM_OPCR,
          REG_USB_HWVERS, REG_USB_EPINFO, REG_USB_RAMINFO);
     info.board = __gpio_get_pin(PIN_BOARD) ? "V03" : "M00";
+    note("devctl %02x power %02x", devctl_saved, power_saved);
     note("board %s, usbvbfil %08lx usbrdt %08lx", info.board,
          (unsigned long)usbvbfil_saved, (unsigned long)usbrdt_saved);
     powered = false;
     announced = false;
     stopped = false;
-    way = 0;
-    rounds = 0;
     resets = 0;
     drop_device();
     host_active = true;
@@ -423,11 +397,33 @@ void usb_drv_host_stop(void)
     host_active = false;
     power_down();
     controller_quiet();
-    REG_USB_POWER = 0;
+    REG_USB_POWER = power_saved & USB_POWER_HSENAB;
     REG_CPM_USBVBFIL = usbvbfil_saved;
     REG_CPM_USBRDT = usbrdt_saved;
-    phy_mode(~USBPCR_POR, usbpcr_saved & ~USBPCR_POR);
+    /* A device connects only within a session, and the controller opens one
+     * by itself only when VBUS becomes valid. On the X5 that is a bit set by
+     * hand, so it has to go low first. */
+    phy_mode(~USBPCR_POR, usbpcr_saved & ~(USBPCR_POR | USBPCR_VBUSVLDEXT));
+    sleep(HZ/20);
+    REG_CPM_USBPCR |= usbpcr_saved & USBPCR_VBUSVLDEXT;
+    sleep(HZ/20);
+    note("back: devctl %02x power %02x usbpcr %08lx", REG_DEVCTL,
+         REG_USB_POWER, (unsigned long)REG_CPM_USBPCR);
+    if ((devctl_saved & ~REG_DEVCTL) & DEVCTL_SESSION)
+    {
+        REG_DEVCTL = DEVCTL_SESSION;
+        sleep(HZ/20);
+        note("session by hand: devctl %02x", REG_DEVCTL);
+    }
     mutex_unlock(&host_mtx);
+}
+
+/* What the controller is like as a device again */
+void fiiox5_host_note_device(void)
+{
+    note("device mode: devctl %02x power %02x faddr %02x usbpcr %08lx "
+         "opcr %08lx", REG_DEVCTL, REG_USB_POWER, REG_USB_FADDR,
+         (unsigned long)REG_CPM_USBPCR, (unsigned long)REG_CPM_OPCR);
 }
 
 void fiiox5_host_retry(void)
@@ -435,25 +431,15 @@ void fiiox5_host_retry(void)
     if (!host_active)
         return;
     mutex_lock(&host_mtx);
-    if (stopped)
-    {
-        stopped = false;
-        way = 0;
-        rounds = 0;
-    }
+    stopped = false;
     mutex_unlock(&host_mtx);
 }
 
-static void next_way(const char *why)
+static void fault(const char *why)
 {
     measure(why);
     power_down();
-    if (++way == (int)ARRAYLEN(ways))
-    {
-        way = 0;
-        if (++rounds == ROUNDS)
-            stopped = true;
-    }
+    stopped = true;
 }
 
 static void reset_and_enumerate(void)
@@ -523,8 +509,6 @@ void usb_drv_host_poll(struct usb_drv_host_status *st)
         info.adapter = !info.adapter;
         note("adapter %s", info.adapter ? "in" : "out");
         stopped = false;
-        way = 0;
-        rounds = 0;
     }
 
     if (!info.adapter)
@@ -537,12 +521,12 @@ void usb_drv_host_poll(struct usb_drv_host_status *st)
     else if (!powered && _battery_voltage() < BATTERY_MIN)
         info.state = "Battery too low";
     else if (stopped)
-        info.state = "Nothing found. Select: try again";
+        info.state = "Overload, 5V off. Select: try again";
     else if (!powered && !announced)
     {
         /* The caller saves the journal before 5V goes on: should the player
-         * not survive that, the card tells which way it was */
-        note("way %d: %s", way, ways[way]);
+         * not survive that, the card tells */
+        note("switching 5V on");
         announced = true;
         info.state = "Switching 5V on";
     }
@@ -561,31 +545,25 @@ void usb_drv_host_poll(struct usb_drv_host_status *st)
         if (irq & USB_INTR_CONNECT)
         {
             drop_device();
-            connected = true;
+            /* A device pulled out can give both events at once */
+            connected = REG_DEVCTL & (DEVCTL_FSDEV | DEVCTL_LSDEV);
         }
 
         info.vbus_mv = fiiox5_usb_voltage(false);
         info.acin_mv = fiiox5_usb_voltage(true);
         info.drain_ma = fiiox5_battery_drain() / 2;
 
-        bool vbus_good = MAX(info.vbus_mv, info.acin_mv) >= VBUS_MIN;
-
         if (irq & USB_INTR_VBUS_ERR)
-            next_way("VBUS error");
-        else if (info.drain_ma > DRAIN_MAX || (vbus_seen && !vbus_good))
-            next_way("overload");
+            fault("VBUS error");
+        else if (info.drain_ma > DRAIN_MAX)
+            fault("overload");
         else if (connected && !reset_done)
             reset_and_enumerate();
-        else if (!connected &&
-                 TIME_AFTER(current_tick, way_tick + CONNECT_TIMEOUT))
-            next_way("no device");
-        vbus_seen = powered && (vbus_seen || vbus_good);
         info.state = !connected ? "Looking for a device" :
                      usb_host_get_enum()->result < 0 ? "Device does not answer" :
                      "Device connected";
     }
 
-    info.way = ways[way];
     devctl = REG_DEVCTL;
     speed = !connected ? 0 : (REG_USB_POWER & USB_POWER_HSMODE) ? 3 :
             (devctl & DEVCTL_LSDEV) ? 1 : (devctl & DEVCTL_FSDEV) ? 2 : 0;

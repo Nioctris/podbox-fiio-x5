@@ -67,4 +67,5 @@ Others write to the hardware. Read `debug-fiio_x5.c` before using one you do not
 - 24-bit output, 176.4 and 192 kHz, S/PDIF;
 - USB host mode (OTG). The connector can supply 5 V: the stock firmware used flash drives from 2.0 to
   2.6. There is a driver, `usb-host-fiio_x5.c`, and a test screen, System → USB OTG Test, which keeps
-  a journal in `/.rockbox/otg.txt`. Not tried on the player yet; flash drives and DACs are to follow.
+  a journal in `/.rockbox/otg.txt`. On the player it finds flash drives and USB
+  sound cards; using them is to follow.

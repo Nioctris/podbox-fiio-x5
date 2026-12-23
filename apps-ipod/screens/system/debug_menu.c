@@ -1637,9 +1637,8 @@ static int usb_host_probe_callback(int btn, struct gui_synclist *lists)
     else
         simplelist_addline("%s", x5.state);
     simplelist_addline("OTG adapter: %s", x5.adapter ? "Yes" : "no");
-    simplelist_addline("Socket: %d mV (ACIN %d mV)", x5.vbus_mv, x5.acin_mv);
     simplelist_addline("Battery: %d mA", x5.drain_ma);
-    simplelist_addline("Way: %s, board %s", x5.way, x5.board);
+    simplelist_addline("Board: %s", x5.board);
 #endif
     simplelist_addline("Host mode: %s", st.host_mode ? "Yes" : "NO");
     simplelist_addline("VBUS: %s", st.vbus ? "Yes" : "no");
@@ -1707,6 +1706,9 @@ static bool dbg_usb_host_probe(void)
     /* After 5V is off, so that this is in it too */
     for (int i = 0; i < 30 && usb_host_probe_active(); i++)
         sleep(HZ/10);
+    otg_save_journal();
+    sleep(HZ);
+    fiiox5_host_note_device();
     otg_save_journal();
 #endif
     return ret;

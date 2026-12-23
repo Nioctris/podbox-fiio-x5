@@ -32,9 +32,7 @@ class Usb:
         i=s.idx
         if o==0: s.faddr=v
         elif o==1:
-            was=s.power&0x40; s.power=(s.power&0x10)|(v&~0x10)
-            if v&0x40 and not was: s.log('host: device attached'); s.on=True; s.host=s.env(s)
-            if was and not v&0x40: s.log('host: device gone'); s.on=False; s.host=None
+            s.power=(s.power&0x10)|(v&~0x10); s.link()
         elif o==6: s.inte[0]=v
         elif o==8: s.inte[1]=v
         elif o==0xb: s.usbe=v
@@ -63,7 +61,16 @@ class Usb:
             e=(o-0x20)//4; b=v.to_bytes(4,'little')[:n]
             if e==0: s.f0i+=b
             else: s.fi[e]+=b
-        else: s.regs[o]=v
+        else: s.regs[o]=v; s.link()
+    # As on the player: the pull-up needs a session (DEVCTL bit 0), which the controller
+    # opens by itself only when VBUS becomes valid. The X5 sets that by hand in USBPCR.
+    def vbus(s,valid):
+        if valid!=s.valid: s.valid=valid; s.regs[0x60]=0x91 if valid else 0x80; s.link()
+    valid=True
+    def link(s):
+        on=bool(s.power&0x40 and s.regs.get(0x60,0x91)&1)
+        if on and not s.on: s.log('host: device attached'); s.on=True; s.host=s.env(s)
+        elif s.on and not on: s.log('host: device gone'); s.on=False; s.host=None
     # host side: generators which yield while they wait. An interrupt is a set bit in iin/iout/iusb.
     def irq(s): return s.on and bool(s.iusb&s.usbe or s.iin&s.inte[0] or s.iout&s.inte[1])
     def step(s):

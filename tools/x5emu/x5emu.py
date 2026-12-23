@@ -77,10 +77,12 @@ def wr(uc,off,size,val,base):
             if o in(8,12): old=acc.get(4,(0,0)); acc[4]=(old[0]|val if o==8 else old[0]&~val,old[1]|val)
     if a==0x10003000+0x3c: regs[a]=val|0x80000000; return
     regs[a]=val
+    if usb and a==0x1000003c: usb.vbus(bool(val>>24&1))
 AIC=0
 if '--usb' in sys.argv:
     sys.path.insert(0,os.path.dirname(os.path.abspath(sys.argv[0]))); import x5usb
-    usb=x5usb.Usb(x5usb.host,lambda m:print('  t%d usb: %s'%(tick,m))); usb.card=open(sys.argv[3],'rb',buffering=0)
+    regs.update({0x1000003c:0x439921ff,0x10000040:0x02000120,0x10000044:0x80})   # as read on the player
+    usb=x5usb.Usb(x5usb.host,lambda m:print('  t%d usb: %s'%(tick,m))); usb.card=open(sys.argv[3],'rb',buffering=0); usb.regs[0x60]=0x91
 u.mmio_map(0x10000000,0x100000,rd,0x10000000,wr,0x10000000)
 u.mmio_map(0x13000000,0x500000,rd,0x13000000,wr,0x13000000)
 DIE=('panicf','UIE','exception_handler','cache_error','tlb_refill_handler','system_reboot','power_off')
@@ -322,7 +324,7 @@ m=bytes(u.mem_read(0x4000,0x280000)); o=-1
 while (o:=m.find(struct.pack('<I',0x42000020),o+1))>=0:
     if o%4==0: u.hook_add(UC_HOOK_CODE,onwait,None,0x80004000+o,0x80004000+o)
 if 'X5_OTG' in os.environ:
-    import x5otg; otg=x5otg.Otg(regs,acc,pins,axp,lambda m:print('  t%d %s'%(tick,m)))
+    import x5otg; otg=x5otg.Otg(regs,acc,pins,axp,lambda m:print('  t%d %s'%(tick,m))); otg.usb=usb
 KEYS={'POWER': 59, 'SELECT': 171, 'SHORTCUT': 123, 'BACK': 137, 'PREV': 113, 'NEXT': 136, 'VOL_UP': 95, 'VOL_DOWN': 93}
 flush=[0]; trace=os.open(out+'/trace.txt',os.O_CREAT|os.O_WRONLY|os.O_TRUNC); lastcodec=['']
 def oncodec(uc,a,sz,d): lastcodec[0]=(lastcodec[0]+' '+rdstr(R(A0)))[-300:]

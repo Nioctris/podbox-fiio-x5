@@ -1,6 +1,6 @@
 """The other way round: a flash drive on the player's socket, the MUSB as a host.
-X5_OTG=N: the drive answers in the driver's way N only (0-2). X5_OTG_FAULT=
-vbus (VBUS error), stall (no strings), dead (no answer to SETUP), sag (5V falls)."""
+X5_OTG=0. X5_OTG_FAULT=
+vbus (VBUS error), stall (no strings), dead (no answer to SETUP)."""
 import os, struct
 DEV=bytes([18,1,0,2,0,0,0,64,0x81,7,0x67,0x55,0,1,1,2,3,1])
 CFG=bytes([9,2,32,0,1,1,0,0x80,100, 9,4,0,0,2,8,6,0x50,0, 7,5,0x81,2,0,2,0, 7,5,2,2,0,2,0])
@@ -22,7 +22,6 @@ class Otg:
             if lit and 22 not in s.pins: s.log('otg: BAD 5V WITHOUT ADAPTER')
             s.axp[0]=s.axp[0]&~0x20|(0x20 if lit else 0); s.wait=0
         v=(5000 if lit else 0)
-        if lit and s.on and s.fault=='sag': v=3000
         v=v*10//17; s.axp[0x5a],s.axp[0x5b]=v>>4,v&15
         if not lit or 22 not in s.pins:
             if s.on: s.on=False; s.irq|=0x20; s.log('otg: device gone')
@@ -51,7 +50,7 @@ class Otg:
             if v&8 and not s.power&8: s.log('otg: bus reset')
             if s.power&8 and not v&8: s.was=True; s.addr=0
             s.power=v&~0x10
-        elif o==0x60: s.ses=bool(v&1); s.was=s.was and s.ses
+        elif o==0x60: s.usb.regs[0x60]=v&1|0x90; s.ses=bool(v&1); s.was=s.was and s.ses
         elif o==0x20: s.fifo+=v.to_bytes(4,'little')[:n]
         elif o==0x12: s.csr0(v)
     def csr0(s,v):
