@@ -3,6 +3,11 @@
 Newest first. The numbers are those of the test builds; there are no releases yet. The original's
 changes are in [`docs/podbox/upgrade-notes.md`](../podbox/upgrade-notes.md).
 
+**27**
+- 26 still went on and off: the contact can only be read while the PHY is that of a host. The port now
+  waits as a host, without 5 V, while there is no cable and the screen is lit.
+- The DAC screen no longer says "Playing" after the cable was pulled out.
+
 **26**
 - Without a cable or an adapter 25 went on and off as a USB host every 2.5 seconds: the ID contact
   has its pull-up in the PHY, which a device has off. It is switched on now to look at the contact.

@@ -57,8 +57,8 @@ def rd(uc,off,size,base):
         port=(a-0x10010000)>>8; v=0xffffffff
         for p in pins:
             if p>>5==port: v&=~(1<<(p&31))
-        # The ID contact floats low, as on the player, unless the PHY pulls it up
-        if otg and port==0 and not (regs.get(0x1000003c,0)>>28&3==3 and not regs[0x1000003c]>>20&1 and regs.get(0x10000024,0)&0x80): v&=~(1<<22)
+        # The ID contact floats low, as on the player, unless the PHY is that of a host
+        if otg and port==0 and not (regs.get(0x1000003c,0)>>28==0xf and regs.get(0x10000024,0)&0x80): v&=~(1<<22)
         return v
     if a==0x10002000+0xe4: return int((time.time()*3e6)%30000)      # OST counter
     if a==0x10002000+0x10: return 0

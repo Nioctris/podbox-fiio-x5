@@ -1240,7 +1240,8 @@ int fiiox5_usb_dac_screen(void)
         uint16_t peak_l = 0;
         uint16_t peak_r = 0;
         usb_audio_get_debug_snapshot(&snapshot);
-        bool streaming = snapshot.active && snapshot.playing &&
+        bool streaming = snapshot.active && usb_audio_get_active() &&
+                         snapshot.playing &&
                          snapshot.alternate == 1;
         /* While the meters move the panel sets the pace: an update waits
          * until the frame before it has been sent. */
@@ -1360,7 +1361,8 @@ int fiiox5_usb_dac_screen(void)
         next_text = current_tick + HZ / 10;
 
         usb_audio_get_debug_snapshot(&snapshot);
-        streaming = snapshot.active && snapshot.playing &&
+        streaming = snapshot.active && usb_audio_get_active() &&
+                    snapshot.playing &&
                     snapshot.alternate == 1;
         if (usb_audio_get_muted())
             dash_set(FIELD_VOLUME, DASH_AMBER, "MUTE");

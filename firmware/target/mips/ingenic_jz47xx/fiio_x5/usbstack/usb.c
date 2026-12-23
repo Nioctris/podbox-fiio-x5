@@ -48,6 +48,7 @@
 #ifdef FIIO_X5
 #include "idle-fiio_x5.h"
 #include "usb-host-fiio_x5.h"
+#include "power-fiio_x5.h"
 #endif
 
 #ifndef BOOTLOADER
@@ -718,7 +719,10 @@ static void NORETURN_ATTR usb_thread(void)
                 usb_drv_host_stop();
                 fiiox5_usb_phy(false);
                 usb_host_on = false;
-                queue_post(&usb_queue, USB_UNPARK, 0);
+                /* Without a cable it stays off until the power thread sees
+                 * one */
+                if (fiiox5_external_power())
+                    queue_post(&usb_queue, USB_UNPARK, 0);
                 break;
             }
             if (usb_parked)

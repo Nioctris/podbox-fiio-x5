@@ -24,6 +24,7 @@
 #include "kernel.h"
 #include "cpu.h"
 #include "power.h"
+#include "backlight.h"
 #include "powermgmt.h"
 #include "usb_ch9.h"
 #include "usb_drv.h"
@@ -103,6 +104,8 @@
 #define RXCSR_CLRTOGGLE 0x0080
 
 #define CONTROL_TIMEOUT HZ
+/* For the pull-up of the ID contact to work */
+#define ID_SETTLE       (HZ*6/10)
 #define BATTERY_MIN     3600
 /* From the battery, in mA: the player itself and 500 mA at 5V are less */
 #define DRAIN_MAX       1400
@@ -112,6 +115,8 @@ volatile bool fiiox5_usb_supply_on;
 static struct mutex host_mtx;
 static volatile bool host_active;
 static bool powered;
+static bool was_powered;        /* since the port became a host */
+static long start_tick;
 static bool connected;
 static bool reset_done;
 static int resets;
@@ -220,7 +225,11 @@ static void power_down(void)
 
 static void power_up(void)
 {
+    fiiox5_host_note("board %s hwvers %04x epinfo %02x raminfo %02x opcr %08lx",
+         info.board, REG_USB_HWVERS, REG_USB_EPINFO, REG_USB_RAMINFO,
+         (unsigned long)REG_CPM_OPCR);
     measure("before");
+    was_powered = true;
 
     REG_CPM_USBVBFIL = 0x08000080;
     REG_CPM_USBRDT |= USBRDT_VBFIL_LD_EN;
@@ -571,6 +580,8 @@ int fiiox5_host_bulk(bool in, void *data, int len, long timeout)
 
 static void state(const char *when)
 {
+    if (!was_powered)
+        return;
     fiiox5_host_note("  %s: devctl %02x power %02x usbpcr %08lx", when, REG_DEVCTL,
          REG_USB_POWER, (unsigned long)REG_CPM_USBPCR);
 }
@@ -590,10 +601,12 @@ void usb_drv_host_start(void)
     __gpio_as_input(PIN_BOARD);
 
     info.board = __gpio_get_pin(PIN_BOARD) ? "V03" : "M00";
-    fiiox5_host_note("start: board %s hwvers %04x epinfo %02x raminfo %02x opcr %08lx",
-         info.board, REG_USB_HWVERS, REG_USB_EPINFO, REG_USB_RAMINFO,
-         (unsigned long)REG_CPM_OPCR);
-    state("start");
+    REG_DEVCTL = 0;
+    REG_USB_POWER = 0;
+    phy_host();
+    start_tick = current_tick;
+    info.adapter = false;
+    was_powered = false;
     powered = false;
     stopped = false;
     drop_device();
@@ -711,7 +724,18 @@ void usb_drv_host_poll(struct usb_drv_host_status *st)
         return;
     }
 
-    if (info.adapter != !__gpio_get_pin(PIN_ID))
+    static bool id_noted;
+    bool low = fiiox5_host_adapter();
+
+    if (!low && !id_noted)
+    {
+        id_noted = true;
+        fiiox5_host_note("ID contact: high after %ld ticks as a host",
+                         current_tick - start_tick);
+    }
+    if (TIME_BEFORE(current_tick, start_tick + ID_SETTLE))
+        low = false;
+    if (info.adapter != low)
     {
         info.adapter = !info.adapter;
         fiiox5_host_note("adapter %s", info.adapter ? "in" : "out");
@@ -789,55 +813,17 @@ void fiiox5_host_get_info(struct fiiox5_host_info *i)
 
 /*--- The adapter ---*/
 
-/* The pull-up of the ID contact is in the PHY. The PHY of a device has it
- * off, and then the contact is low without an adapter too. */
-static bool adapter_plugged_in(void)
-{
-    const uint32_t mask = USBPCR_OTG_DISABLE | (3u << 28);
-    static bool noted;
-    uint32_t before;
-    bool low = true;
-
-    if (!fiiox5_host_adapter())
-        return false;
-    /* The port does not turn round meanwhile */
-    mutex_lock(&host_mtx);
-    if (host_active)
-    {
-        mutex_unlock(&host_mtx);
-        return true;
-    }
-    fiiox5_usb_phy(true);
-    __cpm_resume_otgphy();      /* whatever it was at the start */
-    before = REG_CPM_USBPCR & mask;
-    REG_CPM_USBPCR = (REG_CPM_USBPCR & ~mask) | (3u << 28);
-    for (int i = 0; i < 6 && low; i++)
-    {
-        udelay(200);
-        low = fiiox5_host_adapter();
-        if (low)
-            sleep(HZ/100);
-    }
-    REG_CPM_USBPCR = (REG_CPM_USBPCR & ~mask) | before;
-    /* A cable may have come meanwhile */
-    if (fiiox5_usb_parked())
-        fiiox5_usb_phy(false);
-    mutex_unlock(&host_mtx);
-    if (!low && !noted)
-    {
-        noted = true;
-        fiiox5_host_note("ID contact: low only without its pull-up");
-    }
-    return low;
-}
-
-/* Turns the port round when an adapter is plugged in and back when it is
- * taken out, and tells the drive what is there */
+/* The ID contact only tells whether an adapter is plugged in while the PHY is
+ * that of a host: a device's has no pull-up there, and then it is low all the
+ * time. So the port waits as a host, without 5V, as long as there is no cable
+ * and somebody looks at the screen. */
 static void NORETURN_ATTR host_thread(void)
 {
     struct usb_drv_host_status st;
     int stable = 0;
 
+    /* Until the power chip has told whether there is a cable */
+    sleep(3*HZ);
     while (1)
     {
         bool on = usb_host_probe_active();
@@ -845,10 +831,6 @@ static void NORETURN_ATTR host_thread(void)
 
         sleep(on ? HZ/5 : HZ/2);
         on = usb_host_probe_active();
-        want = on ? fiiox5_host_adapter() :
-               !fiiox5_external_power() &&
-               usb_get_mode() != USB_MODE_MASS_STORAGE &&
-               adapter_plugged_in();
         if (on)
         {
             usb_drv_host_poll(&st);
@@ -858,6 +840,9 @@ static void NORETURN_ATTR host_thread(void)
         else
             fiiox5_drive_update(0);
 
+        want = (on && info.adapter) ||
+               (!fiiox5_external_power() && is_backlight_on(true) &&
+                usb_get_mode() != USB_MODE_MASS_STORAGE);
         stable = want == on ? 0 : stable + 1;
         if (stable >= 2)
         {
