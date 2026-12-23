@@ -25,6 +25,7 @@
 
 #ifdef FIIO_X5_HWSTUB_RECOVERY
 extern void fiiox5_recovery_tick(void);
+extern void fiiox5_lag_tick(void);
 #endif
 
 #ifdef FIIO_X5_SYSTEM_METERS
@@ -137,6 +138,7 @@ void TCU0(void)
 #endif
 
 #ifdef FIIO_X5_HWSTUB_RECOVERY
+    fiiox5_lag_tick();
     fiiox5_recovery_tick();
 #endif
 

@@ -19,6 +19,12 @@ void fiiox5_lag_stopped(unsigned int slot);
 enum { LAG_WAKE, LAG_DRAW, LAG_SEND, LAG_REST, LAG_STAGES };
 void fiiox5_lag_stage(int stage, unsigned int usec);
 
+/* From the tick: notes where a thread is that has run for long. */
+void fiiox5_lag_tick(void);
+/* Writes the places it was found at most, address/caller=times. What does not
+ * fit comes with the next call. */
+void fiiox5_lag_places(char *text, size_t size);
+
 /* Writes everything since the last call as text and starts anew. */
 void fiiox5_lag_report(char *text, size_t size);
 

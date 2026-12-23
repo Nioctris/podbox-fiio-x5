@@ -25,6 +25,61 @@ struct lag { unsigned int count, total, longest, slow; };
 static struct lag threads[MAXTHREADS], stages[LAG_STAGES];
 static unsigned long started, since;
 
+/* Longer than the record takes to draw */
+#define STUCK_USEC  6000
+/* Instructions of one cache line count as one place */
+#define PLACE_MASK  (~31ul)
+static struct { unsigned long pc, ra; unsigned int count; } places[128];
+/* What _exception_enter in crt0.S saved: $31 of the interrupted code */
+extern unsigned long _irqstackend[];
+#define SAVED_RA    (((volatile unsigned long *)_irqstackend)[(0x70 - 0x84) / 4])
+static unsigned int ticks_stuck, ticks_lost;
+
+void fiiox5_lag_tick(void)
+{
+    unsigned long pc, ra = SAVED_RA;
+
+    if (USEC_TIMER - started < STUCK_USEC)
+        return;
+    asm volatile("mfc0 %0, $14" : "=r" (pc)); /* EPC: what this interrupted */
+    pc &= PLACE_MASK;
+    ++ticks_stuck;
+    for (unsigned int i = 0; i < ARRAYLEN(places); i++)
+    {
+        if (!places[i].count)
+            places[i].pc = pc, places[i].ra = ra;
+        if (places[i].pc == pc && places[i].ra == ra)
+        {
+            ++places[i].count;
+            return;
+        }
+    }
+    ++ticks_lost;
+}
+
+void fiiox5_lag_places(char *text, size_t size)
+{
+    int level = disable_irq_save();
+    size_t n = snprintf(text, size, "PLACES ticks=%u lost=%u", ticks_stuck,
+                        ticks_lost);
+
+    ticks_stuck = ticks_lost = 0;
+    while (n + 30 < size)
+    {
+        unsigned int most = 0;
+
+        for (unsigned int i = 1; i < ARRAYLEN(places); i++)
+            if (places[i].count > places[most].count)
+                most = i;
+        if (!places[most].count)
+            break;
+        n += snprintf(text + n, size - n, " %lx/%lx=%u", places[most].pc,
+                      places[most].ra, places[most].count);
+        places[most].count = 0;
+    }
+    restore_irq(level);
+}
+
 static void note(struct lag *l, unsigned int usec)
 {
     ++l->count;
