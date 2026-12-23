@@ -8,6 +8,9 @@
  * in order, shows the boot screen, then hands control to the root menu and
  * never returns.
  ****************************************************************************/
+#ifdef FIIO_X5
+#include "screens/system/fiiox5_update.h"
+#endif
 #include "config.h"
 #include "system.h"
 
@@ -836,6 +839,10 @@ static void init(void)
     pcm_init();
 #endif
     dsp_init();
+
+#if defined(FIIO_X5) && defined(HAVE_USB_HOST) && !defined(SIMULATOR)
+    fiiox5_update_finish();
+#endif
 
     boot_progress(BOOT_SETTINGS, 0, 0, NULL);
     CHART(">settings_load");

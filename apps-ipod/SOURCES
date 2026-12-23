@@ -228,6 +228,11 @@ screens/system/usb_screen.c
 screens/system/fiiox5_usb_ui.c
 screens/system/fiiox5_usb_files.c
 screens/system/fiiox5_look.c
+#if defined(HAVE_USB_HOST) && !defined(SIMULATOR)
+screens/system/fiiox5_update.c
+system/ed25519_verify.c
+system/sha256.c
+#endif
 #endif
 #ifdef HAVE_HOTSWAP_STORAGE_AS_MAIN
 screens/system/card_screen.c

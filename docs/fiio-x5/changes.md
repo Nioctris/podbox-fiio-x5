@@ -3,6 +3,14 @@
 Newest first. The numbers are those of the test builds; 31 is the first release. The original's
 changes are in [`docs/podbox/upgrade-notes.md`](../podbox/upgrade-notes.md).
 
+**35**
+- Updates from a drive on the OTG adapter: the main menu offers a newer build, System → Update
+  installs one and goes back to the build before. Packages are signed, only files that differ are
+  copied, and a loss of power in between does no harm. The internal memory is not touched.
+
+**34**
+- A skip silences the old track at once. It was heard until the next file was open.
+
 **33**
 - An album's image is found whatever its name: `Front.jpg`, `cover8.jpg`, or the only image in the
   folder. It is used when there is no `cover` or `folder` image and none inside the file.

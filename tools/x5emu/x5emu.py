@@ -120,8 +120,9 @@ CI=sym['card']
 def sdinit():
     ret(0)
 import re
-secs=600*2048
+secs=max(600*2048,*(os.path.getsize(f.name)//512 for f in (card,card2) if f))
 def info(drive): pass
+CUT=int(os.environ.get('X5_CUT','1000000000'))
 def rw(write):
     drive,start,cnt,buf=R(A0),R(A1),R(A2),R(A3)
     sp=R(SP)
@@ -129,7 +130,11 @@ def rw(write):
     if (drive!=0 and not (drive==1 and card2)) or start+cnt>secs or cnt<=0: print('BAD card access',drive,start,cnt,where(R(RA))); ret(-1); return
     if 'last_disk_activity' in sym: u.mem_write(P(sym['last_disk_activity']),struct.pack('<I',tick))
     f=card2 if drive else card; f.flush(); f.seek(start*512)
-    if write: f.write(bytes(u.mem_read(P(buf),cnt*512))); f.flush(); stats['wr']+=cnt
+    if write and 'X5_WRITES' in os.environ: print('write',stats['wr'],cnt)
+    if write:
+        n=min(cnt,CUT-stats['wr'])      # X5_CUT=N: the power is lost after N sectors
+        f.write(bytes(u.mem_read(P(buf),n*512))); f.flush(); stats['wr']+=cnt
+        if n<cnt or stats['wr']==CUT: print('power lost, tick',tick,'after',CUT,'sectors',flush=True); os._exit(0)
     else: u.mem_write(P(buf),f.read(cnt*512)); stats['rd']+=cnt
     ret(0)
 WIDE='--wide' in sys.argv

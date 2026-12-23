@@ -27,6 +27,9 @@
 #include "widgets/yesno.h"
 #include "widgets/keyboard.h"
 #include "screens/system/debug_menu.h"
+#ifdef FIIO_X5
+#include "screens/system/fiiox5_update.h"
+#endif
 #include "screens/system/bg_task_info.h"
 #include "screens/system/signal_path.h"
 #include "screens/system/system_info.h"
@@ -181,6 +184,16 @@ MENUITEM_FUNCTION(usb_otg_test, MENU_FUNC_CHECK_RETVAL, "USB OTG Test",
                   usb_otg_test_item, NULL, Icon_System_menu);
 #endif
 
+#if defined(FIIO_X5) && defined(HAVE_USB_HOST) && !defined(SIMULATOR)
+static int update_item_fn(void)
+{
+    return fiiox5_update_screen() ? MENU_ATTACHED_USB : 0;
+}
+
+MENUITEM_FUNCTION(update_item, MENU_FUNC_CHECK_RETVAL, "Update",
+                  update_item_fn, NULL, Icon_System_menu);
+#endif
+
 static int signal_path_item_fn(void)
 {
     return signal_path_screen() ? MENU_ATTACHED_USB : 0;
@@ -196,6 +209,9 @@ MAKE_MENU(info_menu, ID2P(LANG_SYSTEM), 0, Icon_System_menu,
           &debug_menu_item
 #if defined(FIIO_X5) && defined(HAVE_USB_HOST)
           , &usb_otg_test
+#endif
+#if defined(FIIO_X5) && defined(HAVE_USB_HOST) && !defined(SIMULATOR)
+          , &update_item
 #endif
           );
 

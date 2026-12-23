@@ -13,6 +13,7 @@
 | `apps-ipod/skin/vinyl.c` | the turning record |
 | `tools/x5_theme.py`, `tools/x5_fonts.py` | make the 400×360 theme from the 320×240 one |
 | `tools/x5_factory/` | makes `factory.x5` |
+| `tools/x5_update/` | makes a signed update that the player installs from a drive |
 | `tools/x5emu/` | the emulator |
 
 The interface stays as close to the original as possible, so that its changes can be merged.
@@ -60,6 +61,15 @@ lists them. Some that only read:
 - `charge`, `storage`, `audioclk`, `clock`: state of the charger, the cards and the clocks.
 
 Others write to the hardware. Read `debug-fiio_x5.c` before using one you do not know.
+
+## Updates from a drive
+
+`tools/x5_update/make_update.py CARD NUMBER OUT.x5u` packs a build. The player finds it on a drive on
+its OTG adapter as `/X5 Link/Player update.x5u` and offers it in the main menu when NUMBER is higher
+than its own `FIIOX5_BUILD`; System → Update installs it at any time and goes back to the build
+before. Only packages signed with the key in `fiiox5_update_key.h` are taken: a fork puts its own
+there, `make_update.py --key`. How it is made safe against a loss of power is told at the top of
+`apps-ipod/screens/system/fiiox5_update.c`. `X5_CUT=N` stops the emulator after N written sectors.
 
 ## Not done yet
 

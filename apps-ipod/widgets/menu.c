@@ -64,6 +64,9 @@
 #include "draw/transition.h"
 #include "dialog_prose.h"                  /* Explain */
 #include "splash.h"
+#ifdef FIIO_X5
+#include "screens/system/fiiox5_update.h"
+#endif
 #include "screens/settings/settings_help.h"
 #include "screens/settings/sound_settings.h"
 #include "screens/playback/quick_screen.h"
@@ -880,6 +883,17 @@ int do_menu(const struct menu_item_ex *start_menu, int *start_selected,
             action = get_action(CONTEXT_MAINMENU|ALLOW_SOFTLOCK,
                                 list_do_action_timeout(&lists, HZ));
             /* HZ so the status bar redraws corectly */
+
+#if defined(FIIO_X5) && defined(HAVE_USB_HOST) && !defined(SIMULATOR)
+        if (action == ACTION_NONE && menu == &root_menu_ && !carried
+            && fiiox5_update_poll())
+        {
+            init_menu_lists(menu, &lists,
+                get_menu_selection(gui_synclist_get_sel_pos(&lists), menu),
+                false, vps, buf, sizeof buf);
+            gui_synclist_draw_settled(&lists);
+        }
+#endif
 
         /* query audio status to see if it changed */
         redraw_lists = query_audio_status(&old_audio_status);
