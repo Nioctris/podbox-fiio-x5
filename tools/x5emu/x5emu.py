@@ -76,7 +76,8 @@ def wr(uc,off,size,val,base):
             o=a&0x3f
             if o in(8,12): old=acc.get(4,(0,0)); acc[4]=(old[0]|val if o==8 else old[0]&~val,old[1]|val)
     if a==0x10003000+0x3c: regs[a]=val|0x80000000; return
-    regs[a]=val
+    was=regs.get(a,0); regs[a]=val
+    if usb and a==0x1000003c and was&~val&1<<22 and not val>>31: usb.phy_reset()
     if usb and a==0x1000003c: usb.vbus(bool(val>>24&1))
 AIC=0
 if '--usb' in sys.argv:

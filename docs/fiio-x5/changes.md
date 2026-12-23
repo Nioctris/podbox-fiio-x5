@@ -3,9 +3,12 @@
 Newest first. The numbers are those of the test builds; there are no releases yet. The original's
 changes are in [`docs/podbox/upgrade-notes.md`](../podbox/upgrade-notes.md).
 
+**23**
+- USB OTG Test: the player goes back to being a USB device afterwards. It took a restart, as the
+  controller believed that it was still running at high speed.
+
 **22**
-- USB OTG Test: the player goes back to being a USB device afterwards, which on the player took a
-  restart. 5 V stays on while the adapter is in, and devices can be changed.
+- USB OTG Test: 5 V stays on while the adapter is in, and devices can be changed.
 
 **21**
 - System → USB OTG Test: the player as a USB host. It switches 5 V on for a device on an OTG adapter

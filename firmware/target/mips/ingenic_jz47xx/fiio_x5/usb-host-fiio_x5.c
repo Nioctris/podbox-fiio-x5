@@ -391,30 +391,44 @@ void usb_drv_host_start(void)
     mutex_unlock(&host_mtx);
 }
 
+/* A device's pull-up needs two things of the controller. It must be within a
+ * session, which it opens by itself only when VBUS becomes valid; on the X5
+ * that is a bit set by hand, so it has to go low first. And it must not
+ * believe that it already runs at high speed, which it does after a reset of
+ * the PHY with high speed enabled. usb_drv_init() enables it again. */
+static void device_mode(void)
+{
+    for (int i = 0; i < 4; i++)
+    {
+        REG_USB_POWER = 0;
+        REG_DEVCTL = 0;
+        phy_mode(~USBPCR_POR,
+                 usbpcr_saved & ~(USBPCR_POR | USBPCR_VBUSVLDEXT));
+        sleep(HZ/20);
+        REG_CPM_USBPCR |= usbpcr_saved & USBPCR_VBUSVLDEXT;
+        sleep(HZ/20);
+        if (!(REG_DEVCTL & DEVCTL_SESSION))
+        {
+            REG_DEVCTL = DEVCTL_SESSION;
+            sleep(HZ/20);
+        }
+        note("back: devctl %02x power %02x usbpcr %08lx", REG_DEVCTL,
+             REG_USB_POWER, (unsigned long)REG_CPM_USBPCR);
+        if ((REG_DEVCTL & DEVCTL_SESSION) &&
+            !(REG_USB_POWER & USB_POWER_HSMODE))
+            break;
+    }
+}
+
 void usb_drv_host_stop(void)
 {
     mutex_lock(&host_mtx);
     host_active = false;
     power_down();
     controller_quiet();
-    REG_USB_POWER = power_saved & USB_POWER_HSENAB;
     REG_CPM_USBVBFIL = usbvbfil_saved;
     REG_CPM_USBRDT = usbrdt_saved;
-    /* A device connects only within a session, and the controller opens one
-     * by itself only when VBUS becomes valid. On the X5 that is a bit set by
-     * hand, so it has to go low first. */
-    phy_mode(~USBPCR_POR, usbpcr_saved & ~(USBPCR_POR | USBPCR_VBUSVLDEXT));
-    sleep(HZ/20);
-    REG_CPM_USBPCR |= usbpcr_saved & USBPCR_VBUSVLDEXT;
-    sleep(HZ/20);
-    note("back: devctl %02x power %02x usbpcr %08lx", REG_DEVCTL,
-         REG_USB_POWER, (unsigned long)REG_CPM_USBPCR);
-    if ((devctl_saved & ~REG_DEVCTL) & DEVCTL_SESSION)
-    {
-        REG_DEVCTL = DEVCTL_SESSION;
-        sleep(HZ/20);
-        note("session by hand: devctl %02x", REG_DEVCTL);
-    }
+    device_mode();
     mutex_unlock(&host_mtx);
 }
 

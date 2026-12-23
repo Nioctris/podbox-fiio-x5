@@ -28,6 +28,7 @@
 #include "fat.h"
 #include "fiiox5_look.h"
 #include "fiiox5_usb_ui.h"
+#include "screens/system/debug_menu.h"
 #include "font.h"
 #include "kernel.h"
 #include "mv.h"
@@ -686,6 +687,8 @@ static bool wait_for_computer(void)
             break;
         }
     }
+    if (!done)
+        usb_otg_note_device();
     fiiox5_usb_files_close();
     transition_begin(TRANSITION_BACK);
     transition_below(LOOK_BAR_H);

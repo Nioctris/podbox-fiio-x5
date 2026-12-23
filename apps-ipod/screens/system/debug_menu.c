@@ -1579,6 +1579,17 @@ static void otg_save_journal(void)
         saved = len;
     close(fd);
 }
+
+void usb_otg_note_device(void)
+{
+    size_t len;
+
+    fiiox5_host_journal(&len);
+    if (len == 0)       /* no test since the start */
+        return;
+    fiiox5_host_note_device();
+    otg_save_journal();
+}
 #endif
 
 /* The USB host probe: the controller turned round to be a host, and what
@@ -1708,8 +1719,7 @@ static bool dbg_usb_host_probe(void)
         sleep(HZ/10);
     otg_save_journal();
     sleep(HZ);
-    fiiox5_host_note_device();
-    otg_save_journal();
+    usb_otg_note_device();
 #endif
     return ret;
 }

@@ -9,7 +9,7 @@ class Usb:
     def rd(s,o,n):
         i=s.idx
         if o==0: return s.faddr
-        if o==1: return s.power
+        if o==1: return s.power|(0x10 if s.stuck else 0)
         if o==2: v=s.iin; s.iin=0; return v
         if o==4: v=s.iout; s.iout=0; return v
         if o==6: return s.inte[0]
@@ -66,11 +66,14 @@ class Usb:
     # opens by itself only when VBUS becomes valid. The X5 sets that by hand in USBPCR.
     def vbus(s,valid):
         if valid!=s.valid: s.valid=valid; s.regs[0x60]=0x91 if valid else 0x80; s.link()
-    valid=True
+    # A PHY reset with high speed enabled leaves HSMODE set, and then there is no pull-up.
+    def phy_reset(s): s.stuck=bool(s.power&0x20)
+    valid=True; stuck=False
     def link(s):
-        on=bool(s.power&0x40 and s.regs.get(0x60,0x91)&1)
+        if not s.regs.get(0x60,0x91)&1: s.stuck=False
+        on=bool(s.power&0x40 and s.regs.get(0x60,0x91)&1 and not s.stuck)
         if on and not s.on: s.log('host: device attached'); s.on=True; s.host=s.env(s)
-        elif s.on and not on: s.log('host: device gone'); s.on=False; s.host=None
+        elif s.on and not on: s.log('host: device gone'); s.on=False; s.host=None; s.power&=~0x10
     # host side: generators which yield while they wait. An interrupt is a set bit in iin/iout/iusb.
     def irq(s): return s.on and bool(s.iusb&s.usbe or s.iin&s.inte[0] or s.iout&s.inte[1])
     def step(s):

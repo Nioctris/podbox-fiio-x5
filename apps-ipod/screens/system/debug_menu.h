@@ -21,6 +21,8 @@ bool run_debug_screen(char* screen);
 #ifdef FIIO_X5
 /* The player as a USB host: what is on the OTG adapter */
 bool usb_otg_test_screen(void);
+/* The state of the controller to the journal, if there was a test */
+void usb_otg_note_device(void);
 #endif
 
 #endif
