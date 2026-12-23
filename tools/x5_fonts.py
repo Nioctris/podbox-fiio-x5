@@ -127,7 +127,7 @@ def main():
             wid.append(w)
             data += pack(g)
         if not weight:
-            assert old.first + old.n == ord("\u0127")  # as x5_theme.py names it
+            assert old.first + old.n == ord("\u012d")  # as x5_theme.py names it
             off.append(len(data))
             wid.append(h)
             data += pack(usb_icon(h))

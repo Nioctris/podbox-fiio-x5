@@ -38,6 +38,9 @@ def edit(name, pairs):
 shutil.rmtree(out, ignore_errors=True)
 (out / "wps").mkdir(parents=True)
 shutil.copytree(src / "wps", out / "wps", dirs_exist_ok=True)
+# The X5 has no tuner
+for p in ("scrim.fms", "scrim_p.fms", "scrim/dial_needle.bmp", "scrim_p/dial_needle.bmp"):
+    (out / "wps" / p).unlink()
 for d in ("scrim", "scrim_p"):
     for f in ("volband", "volfill"):
         bar(out / "wps" / d / f"{f}.bmp")
@@ -53,7 +56,7 @@ volume = [
 p = out / "wps" / "scrim.sbs"
 s = p.read_text()
 s, n = re.subn(r"%\?if\(%Lk,=,10\)<\u010b\|(.*)", lambda m:
-               "%?if(%ss(0,4,%LT),=,USB:)<\u0127|" + m[0] + ">", s)
+               "%?if(%ss(0,4,%LT),=,USB:)<\u012d|" + m[0] + ">", s)
 if n != 1:
     sys.exit("scrim.sbs: no row icons")
 p.write_text(s)
@@ -87,7 +90,7 @@ edit("scrim.sbs", volume + [
     ("%Vl(Rows,60,14,206,", "%Vl(Rows,60,14,286,"),
     ("%Vl(Notes,13,194,294,", "%Vl(Notes,13,314,374,"),
     ("%Vl(AlbumHead,74,46,233,", "%Vl(AlbumHead,74,46,313,"),
-    ("%Vl(AlbumHead,74,66,233,", "%Vl(AlbumHead,74,66,313,"),
+    ("%Vl(AlbumArtist,74,66,233,", "%Vl(AlbumArtist,74,66,313,"),
     ("%Vl(AlbumHead,74,86,233,", "%Vl(AlbumHead,74,86,313,"),
     ("%Vl(ShowHead,68,49,239,", "%Vl(ShowHead,68,49,319,"),
     ("%Vl(ShowHead,68,70,239,", "%Vl(ShowHead,68,70,319,"),
@@ -109,6 +112,8 @@ edit("scrim.wps", volume + [
     (",>,230)", ",>,380)"),
     ("%dr(0,50,240,90,dominant<30:000000,-,10)|%dr(0,77,240,63,dominant<30:000000,-,10)",
      "%dr(0,215,400,145,dominant<30:000000,-,13)|%dr(0,243,400,117,dominant<30:000000,-,13)"),
+    # the panel goes on under the bar here, and needs no line to end it
+    ("%dr(0,145,240,1,dominant<30:000000,-,10)", ""),
     ("%dr(0,140,240,5,", "%dr(10,307,380,5,"),
     ("%Vl(Short,5,85,230,28,", "%Vl(Short,10,251,380,28,"),
     ("%Vl(Tall,5,58,230,55,", "%Vl(Tall,10,223,380,55,"),
@@ -178,6 +183,24 @@ edit("scrim.sbs", [
     ("%Vl(Rows,12,5,364,20,-)", "%Vl(Rows,12,6,364,22,-)"),
     ("%Vl(Rows,12,5,333,20,-)", "%Vl(Rows,12,6,330,22,-)"),
     ("%Vl(Rows,352,3,24,24,2)", "%Vl(Rows,350,3,26,26,2)"),
+    # tracks numbered after their disc
+    ("%Vl(Rows,5,5,39,20,3)", "%Vl(Rows,5,6,43,22,3)"),
+    ("%Vl(Rows,10,3,24,24,2)", "%Vl(Rows,11,3,26,26,2)"),
+    ("%Vl(Rows,46,0,3,30,-)", "%Vl(RowsBar,50,0,3,33,-)"),
+    ("%Vl(Rows,56,5,240,20,-)", "%Vl(Rows,61,6,315,22,-)"),
+    ("%Vl(Rows,56,5,209,20,-)", "%Vl(Rows,61,6,281,22,-)"),
+    # the scroll bar's track and thumb, beside each of the list's places
+    ("%dr(315,46,1,184,", "%dr(395,49,1,297,"),
+    ("%dr(315,46,1,122,", "%dr(395,41,1,264,"),
+    ("%dr(315,114,1,120,", "%dr(395,119,1,231,"),
+    ("%dr(315,100,1,90,", "%dr(395,105,1,198,"),
+    ("%dr(315,41,1,192,", "%dr(395,42,1,312,"),
+    ("%V(314,0,3,240,-)", "%V(394,0,3,360,-)"),
+    ("%LB(0,46,3,184,", "%LB(0,49,3,297,"),
+    ("%LB(0,46,3,122,", "%LB(0,41,3,264,"),
+    ("%LB(0,114,3,120,", "%LB(0,119,3,231,"),
+    ("%LB(0,100,3,90,", "%LB(0,105,3,198,"),
+    ("%LB(0,41,3,192,", "%LB(0,42,3,312,"),
     # rows with art
     ("%Vl(Rows,10,12,24,24,2)", "%Vl(Rows,11,13,26,26,2)"),
     ("%Vl(Rows,0,2,44,44,-)", "%Vl(Rows,0,2,48,48,-)"),
@@ -188,7 +211,8 @@ edit("scrim.sbs", [
     ("%Vl(Rows,352,12,24,24,2)", "%Vl(Rows,350,13,26,26,2)"),
     # headers
     ("%Vl(AlbumHead,74,46,313,20,3)", "%Vl(AlbumHead,74,44,313,21,3)"),
-    ("%Vl(AlbumHead,74,66,313,20,4)", "%Vl(AlbumHead,74,65,313,21,4)"),
+    ("%Vl(AlbumArtist,74,66,313,20,4)", "%Vl(AlbumArtist,74,65,313,21,4)"),
+    ("%Vk(46,60)", "%Vk(44,63)"),
     ("%Vl(AlbumHead,74,86,313,20,4)", "%Vl(AlbumHead,74,86,313,21,4)"),
     ("%Vl(ShowHead,68,49,319,20,3)", "%Vl(ShowHead,68,48,319,21,3)"),
     ("%Vl(ShowHead,68,70,319,20,4)", "%Vl(ShowHead,68,70,319,21,4)"),
@@ -248,13 +272,15 @@ for name in ("scrim", "scrim_p"):
     s, n = re.subn(r"/18-noto-sans(-bold)?\.fnt", r"/19-noto-sans\1.fnt", s)
     if n != 2:
         sys.exit(f"{name}.cfg: fonts not found")
+    s = re.sub(r"(?m)^fms: .*\n", "", s)
     (out / "themes" / f"{name}.cfg").write_text(s)
-s = s.replace("#noir\n", "#vinyl\n", 1).replace("wps: scrim_p\n", "wps: vinyl\n")
+s = s.replace("#scrim_p\n", "#vinyl\n", 1).replace("wps: scrim_p\n", "wps: vinyl\n")
 (out / "themes" / "vinyl.cfg").write_text(s)
 # What a player without a config.cfg starts with
 s = (src.parents[1] / "default-config.cfg").read_text()
 s, n = re.subn(r"/18-noto-sans(-bold)?\.fnt", r"/19-noto-sans\1.fnt", s)
 if n != 2:
     sys.exit("default-config.cfg: fonts not found")
+s = re.sub(r"(?m)^fms: .*\n", "", s)
 (out / "default-config.cfg").write_text(
     s + "\n# the X5 panel shows them at 62 Hz\nscreen transitions: slide\n")

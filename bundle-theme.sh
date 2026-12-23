@@ -41,6 +41,10 @@ if [ "$MODEL" = ipod4g ]; then
 elif [ "$MODEL" = ipodcolor ]; then
     THEMES="iclassic220 scrim220"
     DEFAULT_CONFIG="default-config-ipodcolor.cfg"
+elif [ "$MODEL" = fiiox5 ]; then
+    # tools/x5_theme.py fits Scrim to the 400x360 screen, and only that
+    THEMES="scrim"
+    DEFAULT_CONFIG="default-config.cfg"
 else
     THEMES="iclassic_square scrim"
     DEFAULT_CONFIG="default-config.cfg"

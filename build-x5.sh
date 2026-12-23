@@ -35,6 +35,8 @@ python3 "$ROOT/tools/x5_fonts.py" "$ROOT/themes/scrim/.rockbox/fonts" theme-x5/.
 mkdir card
 unzip -q rockbox.zip -d card
 cp -R theme-x5/.rockbox card/
+# no tuner
+rm -f card/.rockbox/wps/*.fms card/.rockbox/wps/*/dial_needle.bmp
 rm card/.rockbox/rockbox.x5     # it is inside factory.x5
 if [ -n "$RECOVERY" ]; then
     python3 "$ROOT/tools/x5_factory/make_factory.py" rockbox.x5 "$RECOVERY" card/factory.x5
