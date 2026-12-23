@@ -3,6 +3,10 @@
 Newest first. The numbers are those of the test builds; there are no releases yet. The original's
 changes are in [`docs/podbox/upgrade-notes.md`](../podbox/upgrade-notes.md).
 
+**24**
+- USB OTG Test: on leaving, the player tries four ways to be a USB device again until the computer
+  sees it, and notes which one worked. The one of 23 did not.
+
 **23**
 - USB OTG Test: the player goes back to being a USB device afterwards. It took a restart, as the
   controller believed that it was still running at high speed.

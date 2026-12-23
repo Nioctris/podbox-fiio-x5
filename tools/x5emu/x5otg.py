@@ -13,6 +13,14 @@ class Otg:
         s.ses=s.on=s.lit=False; s.wait=0; s.irq=0; s.power=0; s.csr=0; s.fifo=b''; s.out=b''; s.reply=b''; s.addr=s.newaddr=0; s.faddr=0; s.cnt=0
     def bit(s,g,b): return s.acc.get(g,(0,0))[0]>>b&1
     def step(s):
+        # as a device with the PHY of a host: VBUS is the real one
+        host=s.regs.get(0x1000003c,0)>>31
+        s.usb.closed=s.usb.closed+1 if host and not s.usb.regs[0x60]&1 and 22 not in s.pins else 0
+        if s.regs.get(0x10000020,0)&4: s.usb.cure(4)
+        if host and not s.ses:
+            real=bool(s.axp[0]&0x20) and not s.lit
+            if real and s.usb.power&0x40: s.usb.cure(2)
+            s.usb.vbus(real)
         # 5V: the supply, and DRVVBUS by the controller or by hand
         func=s.bit(0x10010440,10); high=s.bit(0x10010410,10) and s.bit(0x10010460,10)
         lit=bool(s.bit(0x10010210,28) and (s.ses and func or high))
@@ -50,7 +58,10 @@ class Otg:
             if v&8 and not s.power&8: s.log('otg: bus reset')
             if s.power&8 and not v&8: s.was=True; s.addr=0
             s.power=v&~0x10
-        elif o==0x60: s.usb.regs[0x60]=v&1|0x90; s.ses=bool(v&1); s.was=s.was and s.ses
+        elif o==0x60:
+            s.usb.regs[0x60]=v&1|0x90; s.ses=bool(v&1)
+            if v&1: s.usb.stuck=True
+            s.was=s.was and s.ses
         elif o==0x20: s.fifo+=v.to_bytes(4,'little')[:n]
         elif o==0x12: s.csr0(v)
     def csr0(s,v):

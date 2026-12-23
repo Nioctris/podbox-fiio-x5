@@ -61,16 +61,22 @@ class Usb:
             e=(o-0x20)//4; b=v.to_bytes(4,'little')[:n]
             if e==0: s.f0i+=b
             else: s.fi[e]+=b
-        else: s.regs[o]=v; s.link()
+        else:
+            if o==0x7f: s.cure(3); return
+            s.regs[o]=v; s.link()
     # As on the player: the pull-up needs a session (DEVCTL bit 0), which the controller
     # opens by itself only when VBUS becomes valid. The X5 sets that by hand in USBPCR.
     def vbus(s,valid):
         if valid!=s.valid: s.valid=valid; s.regs[0x60]=0x91 if valid else 0x80; s.link()
-    # A PHY reset with high speed enabled leaves HSMODE set, and then there is no pull-up.
-    def phy_reset(s): s.stuck=bool(s.power&0x20)
+    # After it has been a host HSMODE stays set, and then there is no pull-up. What clears it
+    # on the player is not known: X5_OTG_BACK=1-4 takes one of the driver's ways, 0 none.
+    way=int(os.environ.get('X5_OTG_BACK','1')); closed=0
+    def cure(s,way):
+        if s.stuck and way==s.way: s.stuck=False; s.log('host mode forgotten'); s.link()
+    def phy_reset(s):
+        if s.closed>=30: s.cure(1)
     valid=True; stuck=False
     def link(s):
-        if not s.regs.get(0x60,0x91)&1: s.stuck=False
         on=bool(s.power&0x40 and s.regs.get(0x60,0x91)&1 and not s.stuck)
         if on and not s.on: s.log('host: device attached'); s.on=True; s.host=s.env(s)
         elif s.on and not on: s.log('host: device gone'); s.on=False; s.host=None; s.power&=~0x10

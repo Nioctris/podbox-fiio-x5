@@ -53,6 +53,12 @@
 #define REG_TXHUBADDR0  REG8(USB_BASE + 0x82)
 #define REG_TXHUBPORT0  REG8(USB_BASE + 0x83)
 #define REG_RXFUNCADDR0 REG8(USB_BASE + 0x84)
+/* Indexed: the FIFO memory of an endpoint */
+#define REG_TXFIFOSZ    REG8(USB_BASE + 0x62)
+#define REG_RXFIFOSZ    REG8(USB_BASE + 0x63)
+#define REG_TXFIFOADD   REG16(USB_BASE + 0x64)
+#define REG_RXFIFOADD   REG16(USB_BASE + 0x66)
+#define REG_SOFT_RST    REG8(USB_BASE + 0x7f)
 #define CSR0_RXPKTRDY   0x0001
 #define CSR0_TXPKTRDY   0x0002
 #define CSR0_RXSTALL    0x0004
@@ -81,7 +87,6 @@ static bool reset_done;
 static int resets;
 static bool announced;          /* in the journal; 5V is next */
 static bool stopped;            /* after a fault, waiting for a retry */
-static uint8_t power_saved, devctl_saved;
 static uint32_t usbpcr_saved, usbvbfil_saved, usbrdt_saved;
 static uint32_t last_status;
 static struct fiiox5_host_info info;
@@ -105,6 +110,11 @@ static void note(const char *fmt, ...)
     journal_len += MIN(n, 139);
     journal[journal_len++] = '\n';
     journal[journal_len] = '\0';
+}
+
+void fiiox5_host_journal_clear(void)
+{
+    journal_len = 0;
 }
 
 const char *fiiox5_host_journal(size_t *len)
@@ -132,6 +142,13 @@ static void phy_mode(uint32_t clear, uint32_t set)
     udelay(30);
     REG_CPM_USBPCR &= ~USBPCR_POR;
     udelay(300);
+}
+
+static void phy_host(void)
+{
+    phy_mode(USBPCR_VBUSVLDEXT | USBPCR_VBUSVLDEXTSEL |
+             USBPCR_OTG_DISABLE | 0x3f,
+             USBPCR_USB_MODE | (3u << 28) | 0x7f);
 }
 
 static void controller_quiet(void)
@@ -189,9 +206,7 @@ static void power_up(void)
     sleep(HZ/20);
     measure("supply on");
 
-    phy_mode(USBPCR_VBUSVLDEXT | USBPCR_VBUSVLDEXTSEL |
-             USBPCR_OTG_DISABLE | 0x3f,
-             USBPCR_USB_MODE | (3u << 28) | 0x7f);
+    phy_host();
     controller_quiet();
     REG_USB_POWER = 0x80 | USB_POWER_SOFTCONN | USB_POWER_HSENAB;
 
@@ -353,6 +368,12 @@ int usb_drv_host_control(int addr, int reqtype, int req, int value,
 
 /*--- The port ---*/
 
+static void state(const char *when)
+{
+    note("  %s: devctl %02x power %02x usbpcr %08lx", when, REG_DEVCTL,
+         REG_USB_POWER, (unsigned long)REG_CPM_USBPCR);
+}
+
 void usb_drv_host_start(void)
 {
     if (!host_mtx_ready)
@@ -364,24 +385,22 @@ void usb_drv_host_start(void)
     fiiox5_usb_phy(true);
     __cpm_start_otg();
     controller_quiet();
-    power_saved = REG_USB_POWER;
-    devctl_saved = REG_DEVCTL;
-    usbpcr_saved = REG_CPM_USBPCR;
-    usbvbfil_saved = REG_CPM_USBVBFIL;
-    usbrdt_saved = REG_CPM_USBRDT;
+    if (!usbpcr_saved)
+    {
+        usbpcr_saved = REG_CPM_USBPCR;
+        usbvbfil_saved = REG_CPM_USBVBFIL;
+        usbrdt_saved = REG_CPM_USBRDT;
+    }
     __gpio_as_input(PIN_BOARD);
     /* An input with its pull-up, as the stock firmware reads it */
     __gpio_as_input(PIN_ID);
     __gpio_enable_pull(PIN_ID);
 
-    journal_len = 0;
-    note("start: usbpcr %08lx opcr %08lx hwvers %04x epinfo %02x raminfo %02x",
-         (unsigned long)usbpcr_saved, (unsigned long)REG_CPM_OPCR,
-         REG_USB_HWVERS, REG_USB_EPINFO, REG_USB_RAMINFO);
     info.board = __gpio_get_pin(PIN_BOARD) ? "V03" : "M00";
-    note("devctl %02x power %02x", devctl_saved, power_saved);
-    note("board %s, usbvbfil %08lx usbrdt %08lx", info.board,
-         (unsigned long)usbvbfil_saved, (unsigned long)usbrdt_saved);
+    note("start: board %s hwvers %04x epinfo %02x raminfo %02x opcr %08lx",
+         info.board, REG_USB_HWVERS, REG_USB_EPINFO, REG_USB_RAMINFO,
+         (unsigned long)REG_CPM_OPCR);
+    state("start");
     powered = false;
     announced = false;
     stopped = false;
@@ -391,33 +410,119 @@ void usb_drv_host_start(void)
     mutex_unlock(&host_mtx);
 }
 
-/* A device's pull-up needs two things of the controller. It must be within a
- * session, which it opens by itself only when VBUS becomes valid; on the X5
- * that is a bit set by hand, so it has to go low first. And it must not
- * believe that it already runs at high speed, which it does after a reset of
- * the PHY with high speed enabled. usb_drv_init() enables it again. */
+/* Which of these makes a device of the controller again is being found out:
+ * the test screen goes through them until a computer gives an address. */
+static const char * const backs[FIIOX5_HOST_BACKS] =
+{
+    "session closed first",
+    "PHY as in FW2.6",      /* stays as for a host, VBUS is the real one */
+    "controller reset",
+    "PHY and clock off",
+};
+static int back;
+
+/* The reset forgets how the FIFO memory is divided, if that can be set */
+static void controller_reset(void)
+{
+    uint8_t size[3][2];
+    uint16_t addr[3][2];
+
+    for (int ep = 1; ep < 3; ep++)
+    {
+        REG_USB_INDEX = ep;
+        size[ep][0] = REG_TXFIFOSZ;
+        size[ep][1] = REG_RXFIFOSZ;
+        addr[ep][0] = REG_TXFIFOADD;
+        addr[ep][1] = REG_RXFIFOADD;
+        note("  fifo %d: tx %02x at %04x, rx %02x at %04x", ep, size[ep][0],
+             addr[ep][0], size[ep][1], addr[ep][1]);
+    }
+    REG_SOFT_RST = 0x03;
+    sleep(HZ/20);
+    note("  reset register %02x", REG_SOFT_RST);
+    for (int ep = 1; ep < 3; ep++)
+    {
+        REG_USB_INDEX = ep;
+        REG_TXFIFOSZ = size[ep][0];
+        REG_RXFIFOSZ = size[ep][1];
+        REG_TXFIFOADD = addr[ep][0];
+        REG_RXFIFOADD = addr[ep][1];
+    }
+    controller_quiet();
+}
+
 static void device_mode(void)
 {
-    for (int i = 0; i < 4; i++)
+    note("back %d: %s", back, backs[back]);
+    state("from");
+
+    /* The session has to end while the PHY is still that of a host. High
+     * speed stays on for ever otherwise, and with it there is no pull-up. */
+    phy_host();
+    REG_DEVCTL = 0;
+    REG_USB_POWER = 0;
+    sleep(HZ/2);
+    state("closed");
+
+    if (back == 1)
     {
-        REG_USB_POWER = 0;
-        REG_DEVCTL = 0;
-        phy_mode(~USBPCR_POR,
-                 usbpcr_saved & ~(USBPCR_POR | USBPCR_VBUSVLDEXT));
-        sleep(HZ/20);
-        REG_CPM_USBPCR |= usbpcr_saved & USBPCR_VBUSVLDEXT;
-        sleep(HZ/20);
-        if (!(REG_DEVCTL & DEVCTL_SESSION))
-        {
-            REG_DEVCTL = DEVCTL_SESSION;
-            sleep(HZ/20);
-        }
-        note("back: devctl %02x power %02x usbpcr %08lx", REG_DEVCTL,
-             REG_USB_POWER, (unsigned long)REG_CPM_USBPCR);
-        if ((REG_DEVCTL & DEVCTL_SESSION) &&
-            !(REG_USB_POWER & USB_POWER_HSMODE))
-            break;
+        /* Without a cable the controller opens the session when it comes */
+        if (!fiiox5_external_power())
+            return;
+        goto session;
     }
+    if (back == 3)
+    {
+        __cpm_suspend_otgphy();
+        REG_CPM_USBPCR |= USBPCR_POR;
+        __cpm_stop_otg();
+        sleep(HZ/2);
+        __cpm_start_otg();
+        __cpm_resume_otgphy();
+        sleep(HZ/20);
+    }
+
+    phy_mode(~USBPCR_POR, usbpcr_saved & ~(USBPCR_POR | USBPCR_VBUSVLDEXT));
+    if (back == 2)
+        controller_reset();
+    sleep(HZ/20);
+    REG_CPM_USBPCR |= usbpcr_saved & USBPCR_VBUSVLDEXT;
+    sleep(HZ/20);
+    state("device");
+session:
+    if (!(REG_DEVCTL & DEVCTL_SESSION))
+    {
+        REG_DEVCTL = DEVCTL_SESSION;
+        sleep(HZ/20);
+        state("session by hand");
+    }
+}
+
+const char *fiiox5_host_set_back(int way)
+{
+    back = way;
+    return backs[way];
+}
+
+/* A computer has given the player an address */
+bool fiiox5_host_computer(void)
+{
+    return REG_USB_FADDR != 0;
+}
+
+bool fiiox5_host_adapter(void)
+{
+    return !__gpio_get_pin(PIN_ID);
+}
+
+void fiiox5_host_power_off(void)
+{
+    if (!host_active)
+        return;
+    mutex_lock(&host_mtx);
+    stopped = true;
+    power_down();
+    mutex_unlock(&host_mtx);
 }
 
 void usb_drv_host_stop(void)

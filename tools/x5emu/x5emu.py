@@ -78,7 +78,7 @@ def wr(uc,off,size,val,base):
     if a==0x10003000+0x3c: regs[a]=val|0x80000000; return
     was=regs.get(a,0); regs[a]=val
     if usb and a==0x1000003c and was&~val&1<<22 and not val>>31: usb.phy_reset()
-    if usb and a==0x1000003c: usb.vbus(bool(val>>24&1))
+    if usb and a==0x1000003c and not val>>31: usb.vbus(bool(val>>24&1))
 AIC=0
 if '--usb' in sys.argv:
     sys.path.insert(0,os.path.dirname(os.path.abspath(sys.argv[0]))); import x5usb

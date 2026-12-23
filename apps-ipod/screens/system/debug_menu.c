@@ -109,6 +109,7 @@
 #endif
 #if defined(HAVE_USB_HOST) && defined(FIIO_X5)
 #include "usb-host-fiio_x5.h"
+#include "power-fiio_x5.h"
 #include "backlight.h"
 #endif
 #ifdef USB_ENABLE_AUDIO
@@ -1558,34 +1559,110 @@ static void usb_host_probe_dac_lines(void)
 #endif
 
 #ifdef FIIO_X5
-/* What is new in the driver's journal, to the card */
+static bool otg_tested;
+
+/* The driver's journal to the card, and then it starts over */
 static void otg_save_journal(void)
 {
-    static size_t saved;
     size_t len;
     const char *journal = fiiox5_host_journal(&len);
     int fd;
 
-    if (len < saved)
-        saved = 0;
-    if (len == saved)
+    if (len == 0)
         return;
+    otg_tested = true;
     fd = open(ROCKBOX_DIR "/otg.txt", O_WRONLY|O_CREAT|O_APPEND, 0666);
     if (fd < 0)
         return;
-    if (saved == 0)
-        write(fd, "\n", 1);
-    if (write(fd, journal + saved, len - saved) == (ssize_t)(len - saved))
-        saved = len;
+    if (write(fd, journal, len) == (ssize_t)len)
+        fiiox5_host_journal_clear();
     close(fd);
+}
+
+/* Until done() or Back; true if done */
+static bool otg_wait(const char *text, bool (*done)(void), long ticks)
+{
+    long end = current_tick + ticks;
+
+    lcd_clear_display();
+    splashf(0, "%s", text);
+    while (!done())
+    {
+        int action = get_action(CONTEXT_STD, HZ/10);
+
+        backlight_on();
+        reset_poweroff_timer();
+        if (action == ACTION_STD_CANCEL || TIME_AFTER(current_tick, end))
+            return false;
+        default_event_handler(action);
+    }
+    return true;
+}
+
+static bool otg_adapter_out(void)
+{
+    return !fiiox5_host_adapter();
+}
+
+static bool otg_computer_seen(void)
+{
+    return fiiox5_external_power() && fiiox5_host_computer();
+}
+
+static void otg_host_probe(bool on)
+{
+    usb_set_host_probe(on);
+    for (int i = 0; i < 50 && usb_host_probe_active() != on; i++)
+    {
+        sleep(HZ/10);
+        if (on)
+            usb_set_host_probe(true);
+    }
+}
+
+/* Which way back to a device works is not known: until a computer sees the
+ * player, they are tried one after another. */
+static void otg_leave(void)
+{
+    fiiox5_host_power_off();
+    otg_save_journal();
+    otg_wait("Take the OTG adapter out", otg_adapter_out, 60*HZ);
+    for (int way = 0; way < FIIOX5_HOST_BACKS; way++)
+    {
+        char text[80];
+        const char *name = fiiox5_host_set_back(way);
+        bool seen;
+
+        if (way > 0)
+            otg_host_probe(true);
+        otg_host_probe(false);
+        otg_save_journal();
+        if (way == 0 &&
+            !otg_wait("Now connect the player to the computer. Back: leave",
+                      fiiox5_external_power, 60*HZ))
+            break;
+        snprintf(text, sizeof(text), "Way back %d of %d: %s", way + 1,
+                 FIIOX5_HOST_BACKS, name);
+        seen = otg_wait(text, otg_computer_seen, 6*HZ);
+        fiiox5_host_note_device();
+        otg_save_journal();
+        if (seen)
+        {
+            lcd_clear_display();
+            splashf(3*HZ, "The computer sees the player: way %d", way + 1);
+            return;
+        }
+        if (way == FIIOX5_HOST_BACKS - 1)
+        {
+            lcd_clear_display();
+            splashf(3*HZ, "No way worked. Restart the player");
+        }
+    }
 }
 
 void usb_otg_note_device(void)
 {
-    size_t len;
-
-    fiiox5_host_journal(&len);
-    if (len == 0)       /* no test since the start */
+    if (!otg_tested)
         return;
     fiiox5_host_note_device();
     otg_save_journal();
@@ -1712,14 +1789,13 @@ static bool dbg_usb_host_probe(void)
     if (!strcmp(usb_host_audio_get_status()->state, "on"))
         return ret;
 #endif
-    usb_set_host_probe(false);
 #ifdef FIIO_X5
-    /* After 5V is off, so that this is in it too */
-    for (int i = 0; i < 30 && usb_host_probe_active(); i++)
-        sleep(HZ/10);
-    otg_save_journal();
-    sleep(HZ);
-    usb_otg_note_device();
+    if (!ret)
+        otg_leave();
+    else
+        usb_set_host_probe(false);
+#else
+    usb_set_host_probe(false);
 #endif
     return ret;
 }
