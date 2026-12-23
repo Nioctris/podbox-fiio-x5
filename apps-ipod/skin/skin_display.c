@@ -1230,7 +1230,6 @@ int skin_wait_for_action(enum skinnable_screens skin, int context, int timeout)
 #ifdef HAVE_LIST_ANIMATION
             if (turning)
             {
-                lcd_anim_wait();
                 vinyl_step();
             }
             else

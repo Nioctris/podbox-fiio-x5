@@ -63,8 +63,9 @@ unsigned int lcd_anim_clock(void)
     return (unsigned long)current_tick * 62 / HZ;
 }
 
-void lcd_anim_wait(void)
+void lcd_anim_wait(unsigned int scan)
 {
+    (void)scan;
     sleep(0);
 }
 #endif

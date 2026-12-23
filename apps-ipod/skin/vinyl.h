@@ -24,7 +24,7 @@ void vinyl_draw(struct screen *display, const fb_data *pixels,
 /* False once the record has stopped and the arm is at rest. */
 bool vinyl_moving(void);
 
-/* Sends the next picture if the panel has started another scan. What others
+/* Waits for the panel's next scan and sends a picture for it. What others
  * draw meanwhile goes out with it: a picture of theirs would take a scan from
  * the record, which would stand still for it. */
 void vinyl_step(void);

@@ -31,6 +31,10 @@
 #include "draw/screen_access.h"
 #include "skin_albumart_color.h"
 #include "vinyl.h"
+#if defined(FIIO_X5) && !defined(SIMULATOR)
+#include "lag-fiio_x5.h"
+#define LAG_STAGE_TIMES
+#endif
 
 /* The part of the screen it takes; all else is relative to this */
 #define LEFT        44
@@ -466,6 +470,14 @@ bool vinyl_moving(void)
 
 void vinyl_step(void)
 {
+#ifdef LAG_STAGE_TIMES
+    static unsigned long sent;
+
+    if (holding)
+        fiiox5_lag_stage(LAG_REST, USEC_TIMER - sent);
+#endif
+    lcd_anim_wait(last_scan);
+
     unsigned int now = lcd_anim_clock();
     int scans = MIN(now - last_scan, 4u);
     int target = arm_target();
@@ -473,7 +485,11 @@ void vinyl_step(void)
 
     /* A hold of somebody else's is a transition's */
     if (!ready || !scans || (!holding && lcd_updates_held()))
+    {
+        /* last_scan stays behind, so the next wait would not sleep */
+        sleep(0);
         return;
+    }
     last_scan = now;
     for (; scans > 0; scans--)
     {
@@ -501,7 +517,15 @@ void vinyl_step(void)
         && TIME_BEFORE(current_tick, global_status.last_volume_change
                                      + 3 * HZ + HZ / 3))
         first = 36 - TOP;
+#ifdef LAG_STAGE_TIMES
+    unsigned long before = USEC_TIMER;
+#endif
     draw_moving(FBADDR(LEFT, TOP), LCD_WIDTH, first);
+#ifdef LAG_STAGE_TIMES
+    unsigned long drawn = USEC_TIMER;
+
+    fiiox5_lag_stage(LAG_DRAW, drawn - before);
+#endif
     if (!holding)
     {
         lcd_hold_updates(HZ / 10);
@@ -516,6 +540,10 @@ void vinyl_step(void)
     whole = first != 0;
     lcd_release_updates();
     lcd_hold_updates(HZ / 10);
+#ifdef LAG_STAGE_TIMES
+    sent = USEC_TIMER;
+    fiiox5_lag_stage(LAG_SEND, sent - drawn);
+#endif
 }
 
 void vinyl_rest(void)

@@ -27,6 +27,9 @@
 #undef _FORTIFY_SOURCE
 #endif
 
+#if defined(FIIO_X5) && !defined(BOOTLOADER)
+#include "lag-fiio_x5.h"
+#endif
 #include "thread-internal.h"
 #include "kernel.h"
 #include "cpu.h"
@@ -1015,6 +1018,9 @@ void switch_thread(void)
 
     if (thread)
     {
+#if defined(FIIO_X5) && !defined(BOOTLOADER)
+        fiiox5_lag_stopped(THREAD_ID_SLOT(thread->id));
+#endif
 #ifdef RB_PROFILE
         profile_thread_stopped(THREAD_ID_SLOT(thread->id));
 #endif
@@ -1100,6 +1106,10 @@ void switch_thread(void)
 
 #ifdef RB_PROFILE
     profile_thread_started(THREAD_ID_SLOT(thread->id));
+#endif
+
+#if defined(FIIO_X5) && !defined(BOOTLOADER)
+    fiiox5_lag_started();
 #endif
 
     /* And finally, give control to the next thread. */

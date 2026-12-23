@@ -7,6 +7,7 @@
 
 #include "config.h"
 #include "idle-fiio_x5.h"
+#include "lag-fiio_x5.h"
 
 #include "audiohw.h"
 #include "cpu.h"
@@ -1209,6 +1210,14 @@ void fiiox5_debug_serial_receive(const unsigned char *data, int length)
                  c[9], c[10]);
         debug_send(reply);
     }
+    else if (!strcmp(command, "lag"))
+    {
+        static char text[400];
+
+        fiiox5_lag_report(text, sizeof(text) - 2);
+        strcat(text, "\r\n");
+        debug_send(text);
+    }
     else if (!strcmp(command, "idle"))
     {
         static const char *const names[] = { "screen", "sound", "dark", "idle" };
@@ -1461,7 +1470,7 @@ void fiiox5_debug_serial_receive(const unsigned char *data, int length)
     }
     else if (!strcmp(command, "help"))
     {
-        debug_send("commands: ping lcd storage sector0 sdstate sdpower sdtrace sdprobe power idle hpfp hpfpa hpfps clock audio lcd-dma <0-3> lcd-part <a-k|=> lcd-peek <hex> lcd-test lcd-sync [0|1] lcd-mark <line> [us] lcd-tear lcd-clock <hex> lcd-pace usb-log <n> lcd-bench lcd-gpio <nops> key-* fb-info fb <offset> fs-info fs-stat fs-mkdir fs-put fs-abort hwstub help\r\n");
+        debug_send("commands: ping lcd storage sector0 sdstate sdpower sdtrace sdprobe power idle lag hpfp hpfpa hpfps clock audio lcd-dma <0-3> lcd-part <a-k|=> lcd-peek <hex> lcd-test lcd-sync [0|1] lcd-mark <line> [us] lcd-tear lcd-clock <hex> lcd-pace usb-log <n> lcd-bench lcd-gpio <nops> key-* fb-info fb <offset> fs-info fs-stat fs-mkdir fs-put fs-abort hwstub help\r\n");
     }
     else
     {

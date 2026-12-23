@@ -15,6 +15,7 @@
 #include "cpu.h"
 #include "kernel.h"
 #include "events.h"
+#include "lag-fiio_x5.h"
 #include "lcd.h"
 #include "lcd-slide.h"
 #include "system.h"
@@ -192,6 +193,7 @@ static volatile bool lcd_sync_pending; /* a frame waits for the mark */
 static volatile uint32_t lcd_sync_marks;
 static struct semaphore lcd_scan_started;   /* for lcd_anim_wait() */
 static volatile bool lcd_scan_awaited;
+static volatile unsigned long lcd_scan_usec;
 static volatile uint16_t lcd_sync_time;   /* of the last mark, 3 MHz */
 static volatile uint16_t lcd_sync_period; /* between the last two */
 /* How many scans passed from one frame to the next: 0, 1, 2, 3, 4, more */
@@ -996,6 +998,7 @@ void LCD_FRAME_MARK_HANDLER(void)
     if (lcd_scan_awaited)
     {
         lcd_scan_awaited = false;
+        lcd_scan_usec = USEC_TIMER;
         semaphore_release(&lcd_scan_started);
     }
 }
@@ -1011,7 +1014,7 @@ unsigned int lcd_anim_clock(void)
            (unsigned long)current_tick * LCD_ANIM_HZ / HZ;
 }
 
-void lcd_anim_wait(void)
+void lcd_anim_wait(unsigned int scan)
 {
     if (lcd_asleep || !lcd_sync || lcd_bus != LCD_BUS_DMA)
     {
@@ -1019,8 +1022,15 @@ void lcd_anim_wait(void)
         return;
     }
     lcd_scan_awaited = true;
+    /* Begun already: waiting for one more would cost a picture */
+    if (lcd_sync_marks != scan)
+    {
+        lcd_scan_awaited = false;
+        return;
+    }
     /* One comes every 16 ms */
-    semaphore_wait(&lcd_scan_started, HZ/20);
+    if (semaphore_wait(&lcd_scan_started, HZ/20) == OBJ_WAIT_SUCCEEDED)
+        fiiox5_lag_stage(LAG_WAKE, USEC_TIMER - lcd_scan_usec);
     lcd_scan_awaited = false;
 }
 
