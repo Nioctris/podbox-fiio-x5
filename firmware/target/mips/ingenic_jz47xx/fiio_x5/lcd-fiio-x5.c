@@ -970,6 +970,12 @@ static bool lcd_flush_rect_locked(int x, int y, int width, int height,
 
 /* ---- Frame transfer by the LCD controller ---- */
 
+static inline bool lcd_dma_busy(void)
+{
+    return (REG_SLCD_CTRL & SLCD_CTRL_DMA_START) ||
+           (REG_SLCD_STATE & SLCD_STATE_BUSY);
+}
+
 static void lcd_dma_kick(void)
 {
     uint32_t scans = lcd_sync_marks - lcd_pace_mark;
@@ -988,7 +994,9 @@ void LCD_FRAME_MARK_HANDLER(void)
     lcd_sync_period = now - lcd_sync_time;
     lcd_sync_time = now;
     ++lcd_sync_marks;
-    if (lcd_sync_pending)
+    /* While the frame before is still being sent this one waits for the next
+     * mark */
+    if (lcd_sync_pending && !lcd_dma_busy())
     {
         if (lcd_sync_delay_us)
             udelay(lcd_sync_delay_us);
@@ -1041,6 +1049,22 @@ static void lcd_sync_init(void)
     system_enable_irq(LCD_FRAME_MARK_IRQ);
 }
 
+/* Wait for the end of the transfer. Bounded, and safe with interrupts off. A
+ * frame takes 14 ms. */
+static bool lcd_dma_idle(void)
+{
+    for (unsigned int i = 0; i < 5000; ++i)
+    {
+        if (!lcd_dma_busy())
+            return true;
+        udelay(20);
+        if (read_c0_status() & ST0_IE)
+            yield();
+    }
+    lcd_dma_stuck = (REG_SLCD_CTRL << 16) | (REG_SLCD_STATE << 8);
+    return false;
+}
+
 /* Send the waiting frame, without the mark if that does not come. */
 static void lcd_sync_wait(void)
 {
@@ -1053,6 +1077,10 @@ static void lcd_sync_wait(void)
         udelay(20);
         yield();
     }
+
+    /* The frame before it may be on its way when interrupts are off */
+    if (lcd_sync_pending)
+        (void)lcd_dma_idle();
 
     int oldlevel = disable_irq_save();
     if (lcd_sync_pending)
@@ -1073,23 +1101,12 @@ static void lcd_sync_wait(void)
     }
 }
 
-/* Bounded, and safe with interrupts off. A frame takes a few milliseconds. */
+/* Wait until everything has been sent, a frame in the queue included. */
 static bool lcd_dma_wait(void)
 {
     if (lcd_sync_pending)
         lcd_sync_wait();
-
-    for (unsigned int i = 0; i < 5000; ++i)
-    {
-        if (!(REG_SLCD_CTRL & SLCD_CTRL_DMA_START) &&
-            !(REG_SLCD_STATE & SLCD_STATE_BUSY))
-            return true;
-        udelay(20);
-        if (read_c0_status() & ST0_IE)
-            yield();
-    }
-    lcd_dma_stuck = (REG_SLCD_CTRL << 16) | (REG_SLCD_STATE << 8);
-    return false;
+    return lcd_dma_idle();
 }
 
 /* Register values are those of the stock firmware (0x800212e4 in FW2.7), in
@@ -1267,7 +1284,8 @@ static bool lcd_dma_convert(uint32_t *frame, const uint32_t *shown,
 static void lcd_dma_start(void)
 {
     ++lcd_dma_frames;
-    slcd_pixel_mode();
+    if (!lcd_dma_busy()) /* else it is in that mode, and not to be touched */
+        slcd_pixel_mode();
     if (lcd_sync)
         lcd_sync_pending = true; /* the interrupt handler does the rest */
     else
@@ -1338,6 +1356,7 @@ static void lcd_dma_stop(void)
     if (lcd_bus == LCD_BUS_GPIO)
         return;
 
+    lcd_sync_pending = false; /* what is in the queue goes nowhere now */
     REG_LCD_CTRL &= ~LCD_CTRL_ENA;
     REG_SLCD_CTRL = 0;
     lcd_bus = LCD_BUS_GPIO;
@@ -1403,9 +1422,10 @@ static bool lcd_dma_update_rects_locked(const struct lcd_rect *rects,
     int last = 0;
     bool changed = false;
 
-    /* Do not touch the only buffer while it is being sent. The other one is
-     * free: at most one frame is under way. */
-    if (!lcd_dma_double && !lcd_dma_wait())
+    /* Do not touch the only buffer while it is being sent. Of two, the other
+     * one is free unless the last frame still waits for its turn: then it is
+     * the other one that is being sent. */
+    if (lcd_dma_double ? lcd_sync_pending && !lcd_dma_idle() : !lcd_dma_wait())
         return false;
 
     /* Bring the buffer up to date where the new rectangles do not. The
@@ -1453,10 +1473,15 @@ static bool lcd_dma_update_rects_locked(const struct lcd_rect *rects,
         return true;
     }
 
-    if (lcd_dma_double && !lcd_dma_wait())
-        return false;
+    /* One frame may be on its way when this one gets in line for the next
+     * mark, but not two. Waiting for its end here would leave an animation
+     * 2 ms of each scan to spare. */
     if (lcd_dma_double)
     {
+        if (lcd_sync_pending)
+            lcd_sync_wait();
+        if (!lcd_sync && !lcd_dma_idle())
+            return false;
         memcpy(lcd_dma_stale, rects, count * sizeof(*rects));
         lcd_dma_stale_count = count;
     }

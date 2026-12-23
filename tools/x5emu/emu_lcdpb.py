@@ -47,15 +47,19 @@ class Dev:
             t, off, va, pa, fs, ms, fl, al = struct.unpack_from('<8I', elf, ph + i * 32)
             if t == 1 and fs: u.mem_write(A(va), elf[off:off + fs])
         s.p = Panel(); s.port = {q: [0xffffffff, 0] for q in range(6)}; s.cpm = {0x20: 0}; s.lcd = {}; s.err = []
-        s.busy = 0; s.window = None; s.hang = False; s.frames = 0; s.mem = {A(sym[k]): bytearray(z * W * H * 4) for k, z in (('lcd_dma_frame', 2), ('lcd_strip', 3)) if k in sym}; s.fetch = 'start'; s.latched = None; s.log = []; s.wrlow = False; s.te = 'ok'; s.ring = True; s.cur = 0; s.sending = 0; s.flags = 0; s.unmasked = False; s.delays = 0; s.synced = 0; s.raw = 0; s.isr = False
+        s.busy = 0; s.window = None; s.hang = False; s.frames = 0; s.mem = {A(sym[k]): bytearray(z * W * H * 4) for k, z in (('lcd_dma_frame', 2), ('lcd_strip', 3)) if k in sym}; s.fetch = 'start'; s.latched = None; s.log = []; s.wrlow = False; s.te = 'ok'; s.ring = True; s.cur = 0; s.sending = 0; s.flags = 0; s.unmasked = False; s.delays = 0; s.synced = 0; s.raw = 0; s.isr = False; s.long = (5,); s.queued = 0
         u.mmio_map(0x10000000, 0x20000, s.rd, None, s.wr, None); u.mmio_map(0x13050000, 0x1000, s.lrd, None, s.lwr, None)
         u.hook_add(UC_HOOK_CODE, s.udelay, None, sym['udelay'], sym['udelay'])
         for f in ('system_enable_irq', 'mdelay', 'yield', 'mutex_lock', 'mutex_unlock', 'backlight_hw_init', 'backlight_hw_on', 'mutex_init', 'commit_discard_dcache_range'): u.hook_add(UC_HOOK_CODE, s.stub, None, sym[f], sym[f])
         u.hook_add(UC_HOOK_CODE, s.commit, None, sym['commit_dcache_range'], sym['commit_dcache_range'])
         for f in ('commit_dcache', 'commit_discard_dcache'): u.hook_add(UC_HOOK_CODE, s.commit_all, None, sym[f], sym[f])
         s.img = array('H', [0]) * (W * H)
+    def pass_(s):
+        s.busy -= 1
+        if not s.busy and s.fetch == 'end': s.latched = s.desc(s.next)
     def udelay(s, u, a, z, d):
         s.delays += 1
+        if s.busy and not s.hang: s.pass_() # a transfer goes on whether anybody looks or not
         if s.delays % 100 == 0: t = A(sym['current_tick']); u.mem_write(t, struct.pack('<I', struct.unpack('<I', u.mem_read(t, 4))[0] + 1))
         if s.te == 'ok' and s.unmasked and s.delays % 7 == 0: s.isr = True; u.reg_write(UC_MIPS_REG_PC, sym['GPIO62']); return
         s.isr = False; s.stub(u, a, z, d)
@@ -98,8 +102,7 @@ class Dev:
     def lrd(s, u, off, size, d):
         s.gated(off)
         if off in (0xa4, 0xa8) and s.busy and not s.hang:
-            s.busy -= 1
-            if not s.busy and s.fetch == 'end': s.latched = s.desc(s.next)
+            s.pass_()
         if off == 0xa8: return 1 if s.busy else 0
         if off == 0x54: return struct.unpack('<I', s.u.mem_read(s.next + 4, 4))[0]
         if off == 0xa4: return s.lcd.get(off, 0) | (2 if s.busy else 0)
@@ -134,7 +137,7 @@ class Dev:
         if (f[1], f[3], f[4:7], f[7]) != (f[1], W * H, (0, 0, 0), H << 16 | W): s.err.append(f'channel 1 {f}')
         if s.ring: s.next = f[0]
         if s.fetch == 'early': s.latched = s.desc(s.next)
-        s.busy = 5
+        s.busy = random.choice(s.long)
         if s.hang: return
         b, m = home[0]; w = array('I', bytes(m[f[1] - b:f[1] - b + W * H * 4])); s.p.frame(array('H', [(x >> 8 & 0xf800) | (x >> 5 & 0x7e0) | (x >> 3 & 0x1f) for x in w]))
     def call(s, f, *a):
@@ -142,6 +145,7 @@ class Dev:
         for r, v in zip((UC_MIPS_REG_A0, UC_MIPS_REG_A1, UC_MIPS_REG_A2, UC_MIPS_REG_A3), a): u.reg_write(r, v & 0xffffffff)
         try: u.emu_start(sym[f], STOP, timeout=60_000_000)
         except UcError as e: sys.exit(f'{f}: {e} at {u.reg_read(UC_MIPS_REG_PC):#x}')
+        s.queued += bool(s.busy and s.r('lcd_sync_pending') & 0xff)
         assert u.reg_read(UC_MIPS_REG_PC) == STOP, f + ' did not return'; return u.reg_read(UC_MIPS_REG_V0) & 0xff
     def r(s, name): return struct.unpack('<I', s.u.mem_read(A(sym[name]), 4))[0]
     def draw(s, x, y, w, h):
@@ -256,6 +260,18 @@ if 'lcd_update_rects' in sym:
             if not d.shown() or d.err: break
             if i % 5 == 4: d.draw(9, 9, 30, 30); d.call('lcd_update_rect', 9, 9, 30, 30)
         d.check(f'{len(rs)} rectangles in one frame, 25 times ({mode})')
+# Transfers that last: the next picture gets in line behind them
+for mode in ('start', 'end'):
+    d = boot(mode); d.long = (5, 30, 60, 90); raw = d.raw; k = storm(d, f'long transfers: random updates ({mode})')
+    ck('  every frame started by the panel mark', k >= 60 and d.raw == raw and d.r('lcd_sync_missed') == 0, (k, d.raw - raw, d.r('lcd_sync_missed'))); ck('  frames got in line', d.queued >= 10, d.queued)
+    for i in range(20):
+        w, h = random.randint(1, W), random.randint(1, H); x, y = random.randint(0, W - w), random.randint(0, H - h); d.draw(x, y, w, h); d.call('lcd_update_rect', x, y, w, h)
+    d.check('  twenty in a row')
+    d.long = (90,); [(d.draw(0, 0, W, 50), d.call('lcd_update_rect', 0, 0, W, 50)) for _ in range(2)]; q = d.r('lcd_sync_pending') & 0xff
+    d.call('fiiox5_lcd_gpio_delay', 0); d.draw(0, 0, W, 40); d.call('fiiox5_lcd_emergency_update'); ck('  one was in line', q == 1); d.check('  panic screen then')
+    d = boot(mode); d.long = (90,); d.draw(0, 0, W, 50); d.call('lcd_update_rect', 0, 0, W, 50); d.call('lcd_dma_wait'); d.hang = True; d.call('fiiox5_lcd_gpio_delay', 0)
+    for i in range(4): d.draw(9, 9, 90, 90); d.call('lcd_update_rect', 9, 9, 90, 90)
+    ck('  stuck with one in line: back to GPIO, queue empty', (d.r('lcd_bus') & 0xff) == 0 and d.r('lcd_sync_pending') & 0xff == 0); d.err.clear(); d.draw(0, 0, W, H); d.call('lcd_update'); d.check('  picture')
 # Sleep: the panel loses its supply, and its memory and registers with it
 def asleep(d): return d.r('lcd_asleep') & 0xff
 def lose(d): d.p.gram = array('H', [0x5a5a]) * (W * H); d.p.reset()
