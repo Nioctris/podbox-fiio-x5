@@ -7,7 +7,7 @@ X5_OTG_IMG: what is on the drive. BULK_IN and BULK_OUT are on endpoint 1 of the 
 X5_OTG_DEV=uac1 (a full speed headphone adapter) or uac2 (high speed, with feedback) plugs in a
 DAC instead; what it plays goes to X5_OTG_PCM. More faults for it: no44 (refuses 44.1 kHz),
 fixed (the FIFO memory cannot be moved, one packet of 512), nodac (5V fail while the player's own
-DAC is off). Its buttons are pins in the script: h:201 volume up, 202 down, 203 play, 204 next, 205 previous."""
+DAC is off), novol (its volume cannot be set). Its buttons are pins in the script: h:201 volume up, 202 down, 203 play, 204 next, 205 previous."""
 import os, struct
 DEV=bytes([18,1,0,2,0,0,0,64,0x81,7,0x67,0x55,0,1,1,2,3,1])
 CFG=bytes([9,2,32,0,1,1,0,0x80,100, 9,4,0,0,2,8,6,0x50,0, 7,5,0x81,2,0,2,0, 7,5,2,2,0,2,0])
@@ -35,7 +35,7 @@ class Otg:
         s.size=os.fstat(s.img.fileno()).st_size//512 if s.img else 1000
         s.txcsr=s.rxcsr=s.rxcnt=0; s.txf=s.rxf=b''; s.b1=[0]*8; s.togd=[0,0]; s.togh=[0,0]; s.halt=[False,False]; s.queue=[]; s.hung=False; s.reads=0; s.sect=0; s.tur=0; s.sensed=(0,0,0)
         s.kind=os.environ.get('X5_OTG_DEV',''); s.sound=s.kind in DACS; s.dev,s.cfg=DACS.get(s.kind,(DEV,CFG)); s.hs=s.kind!='uac1'
-        s.iin=s.iout=0; s.inte=[0,0]; s.fn=s.owed=0; s.pk=[]; s.alt=0; s.rate=48000 if s.fault=='no44' else 0; s.sent=s.bytes=s.missed=0; s.sizes={}; s.request=None; s.regs2={}; s.started=False; s.keys=None; s.key_rx=0; s.key_f=b''; s.key_n=0; s.b2={}; s.dark=0
+        s.iin=s.iout=0; s.inte=[0,0]; s.fn=s.owed=0; s.pk=[]; s.alt=0; s.rate=48000 if s.fault=='no44' else 0; s.sent=s.bytes=s.missed=0; s.sizes={}; s.request=None; s.regs2={}; s.started=False; s.keys=None; s.key_rx=0; s.key_f=b''; s.key_n=0; s.vol={}; s.b2={}; s.dark=0
         s.out_pcm=open(os.environ['X5_OTG_PCM'],'wb') if s.sound and 'X5_OTG_PCM' in os.environ else None
     # The sound: a packet for every frame, an interrupt when one has gone
     def isoch(s): return s.b1[0]>>4&3==1
@@ -71,6 +71,9 @@ class Otg:
             hz=int.from_bytes(d,'little')
             if s.fault!='no44' or hz!=44100: s.rate=hz
             s.log('otg: rate %d'%hz)
+        elif r==1 and v>>8==2:
+            s.vol[v&255]=struct.unpack('<h',d)[0] if s.fault!='novol' else 0
+            s.log('otg: volume %d of channel %d'%(struct.unpack('<h',d)[0],v&255))
         elif r==1: s.log('otg: feature %04x of %04x = %s'%(v,x,d.hex()))
     def bit(s,g,b): return s.acc.get(g,(0,0))[0]>>b&1
     def step(s):
@@ -180,6 +183,8 @@ class Otg:
         elif t==0x81 and r==6 and v==0x2200 and s.sound: s.reply=(HID2 if s.hs else HID1)[:l]
         elif t==1 and r==11: s.alt=v; s.log('otg: interface %d setting %d'%(x,v))
         elif s.sound and t in (0xa2,0xa1) and r in (0x81,1) and v==0x100 and (t==0xa2 or x>>8==9): s.reply=s.rate.to_bytes(4,'little')[:l]
+        elif s.sound and t==0xa1 and v>>8==2 and r==(1 if s.hs else 0x81): s.reply=struct.pack('<h',s.vol.get(v&255,0))
+        elif s.sound and t==0xa1 and v>>8==2 and r in (0x82,0x83,0x84): s.reply=struct.pack('<h',(-15360,0,256)[r-0x82])
         elif s.sound and t==0xa1 and r==2 and v==0x100: s.reply=struct.pack('<H6I',2,44100,44100,0,48000,48000,0)[:l]
         elif s.sound and t==0xa1 and r==2: s.reply=struct.pack('<HhhH',1,-20480,0,256)[:l]
         elif s.sound and t==0xa1 and r==0x83: s.reply=b'\0\0'

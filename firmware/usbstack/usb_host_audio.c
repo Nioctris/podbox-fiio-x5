@@ -28,7 +28,9 @@
  * sample rate.
  *
  * Volume is the player's own, applied to the samples and capped at 0 dB;
- * the DAC's own is unmuted and turned to its maximum. Balance and the tone
+ * the DAC's own is unmuted and turned to its maximum. On the X5 the DAC's
+ * own follows the player's where it can, and the samples are scaled by the
+ * rest: headphones with buttons say how loud they are by it. Balance and the tone
  * controls, which the headphone codec does in hardware, do not apply
  * here. */
 
@@ -59,6 +61,7 @@
 #define UAC2_SAM_FREQ       (0x01 << 8)
 #define UAC1_EP_GENERAL     0x01
 #define UAC1_GET_CUR        0x81
+#define UAC1_GET_MIN        0x82
 #define UAC1_GET_MAX        0x83
 #define UAC2_RANGE          0x02
 #define UAC_FEATURE_UNIT    0x06
@@ -108,6 +111,14 @@ static size_t src_frames;           /* stereo frames left in it */
 static bool playing;
 static int locked;
 static int32_t gain;                /* 16.16 */
+static int gain_dac;                /* the DAC's part it was made with */
+
+#ifdef FIIO_X5
+/* The DAC's own volume, in 1/256 dB */
+static bool vol_follows;
+static int vol_min, vol_max, vol_res;
+static int vol_set;                 /* what it was asked for last */
+#endif
 
 /* Samples per start-of-(micro)frame, 16.16 */
 static uint32_t nominal(unsigned long rate)
@@ -227,13 +238,13 @@ static void offer_rates(int rates)
  * common. Class 1 reads the maximum with GET_MAX; class 2 reads a RANGE,
  * the count of subranges and then the first one's minimum, maximum and
  * resolution. */
-static void dac_unmute(void)
+static void dac_unmute(bool volume)
 {
     int index = (fu_unit << 8) | status.ac_iface;
 
     if (fu_unit == 0)
         return;
-    for (int bit = 0; bit < 2; bit++)
+    for (int bit = 0; bit < (volume ? 2 : 1); bit++)
     {
         for (int ch = 0; ch < 3; ch++)
         {
@@ -301,6 +312,120 @@ static int volume_cb(int value)
     return value;
 }
 
+#ifdef FIIO_X5
+static int volume_request(int dir, int req, int ch, void *b, int len)
+{
+    return usb_drv_host_control(dev_addr, dir | USB_TYPE_CLASS |
+                                USB_RECIP_INTERFACE, req,
+                                (UAC1_FU_VOLUME << 8) | ch,
+                                (fu_unit << 8) | status.ac_iface, b, len);
+}
+
+/* The first channel whose volume can be set, -1 for none */
+static int volume_channel(void)
+{
+    if (fu_unit != 0)
+        for (int ch = 0; ch < 3; ch++)
+            if (fu_ctl[ch] & 2)
+                return ch;
+    return -1;
+}
+
+static int volume_wanted(void)
+{
+    int v = volume_cb(sound_current(SOUND_VOLUME)) * 256 / 10;
+
+    /* Up to the next step: the samples are only ever turned down */
+    v = MIN(v, 0) + vol_max;
+    if (v <= vol_min)
+        return vol_min;
+    return vol_max - (vol_max - v) / vol_res * vol_res;
+}
+
+/* Sets it and reads it back. The samples make up for the difference only
+ * once the DAC has confirmed its part, so nothing gets louder than asked. */
+static bool volume_apply(int v)
+{
+    int first = volume_channel(), got;
+    uint8_t b[2];
+
+    for (int ch = first; ch < 3; ch++)
+    {
+        if (!(fu_ctl[ch] & 2))
+            continue;
+        b[0] = v;
+        b[1] = v >> 8;
+        if (volume_request(USB_DIR_OUT, UAC2_CUR, ch, b, 2) != 2)
+            return false;
+        if (volume_request(USB_DIR_IN, status.uac == 1 ? UAC1_GET_CUR :
+                           UAC2_CUR, ch, b, 2) != 2)
+            return false;
+        got = (int16_t)(b[0] | b[1] << 8);
+        if (got - v > 128 || v - got > 128)
+            return false;
+        if (ch == 0)
+            break;
+    }
+    vol_set = v;
+    status.dac_cb = (v - vol_max) * 10 / 256;
+    return true;
+}
+
+/* False: the DAC has none that is of use, it stays at its maximum */
+static bool volume_open(void)
+{
+    int ch = volume_channel();
+    uint8_t b[8];
+
+    status.dac_cb = 0;
+    vol_min = vol_max = vol_res = 0;
+    if (ch < 0)
+        return false;
+    if (status.uac == 1)
+    {
+        for (int i = 0; i < 3; i++)     /* minimum, maximum, step */
+            if (volume_request(USB_DIR_IN, UAC1_GET_MIN + i, ch, &b[2 + 2*i],
+                               2) != 2)
+                return false;
+    }
+    else if (volume_request(USB_DIR_IN, UAC2_RANGE, ch, b, 8) != 8 ||
+             b[0] != 1 || b[1] != 0)
+        return false;
+    vol_min = (int16_t)(b[2] | b[3] << 8);
+    vol_max = (int16_t)(b[4] | b[5] << 8);
+    vol_res = MAX((int16_t)(b[6] | b[7] << 8), 1);
+    /* Less than 20 dB are hardly dB */
+    if (vol_max - vol_min < 20 * 256)
+        return false;
+    return volume_apply(volume_wanted());
+}
+
+/* From the thread that started the DAC, every now and then */
+void usb_host_audio_volume(void)
+{
+    int v;
+
+    if (!vol_follows || strcmp(status.state, "on"))
+        return;
+    v = volume_wanted();
+    if (v == vol_set || volume_apply(v))
+        return;
+    /* First the samples do it all, then the DAC goes back up */
+    vol_follows = false;
+    status.dac_cb = 0;
+    sleep(HZ/10);
+    dac_unmute(true);
+}
+
+void usb_host_audio_volume_range(int *min, int *max, int *res, bool *follows)
+{
+    *min = vol_min;
+    *max = vol_max;
+    *res = vol_res;
+    *follows = vol_follows;
+}
+#endif /* FIIO_X5 */
+
 /* Stream interrupt: skipped while the PCM core holds the lock, and the one
  * place the volume is read. */
 static bool sink_begin(void)
@@ -310,12 +435,18 @@ static bool sink_begin(void)
     if (locked)
         return false;
     cb = volume_cb(sound_current(SOUND_VOLUME));
-    if (cb != status.gain_cb || gain == 0)
+    if (cb != status.gain_cb || status.dac_cb != gain_dac || gain == 0)
     {
         min_cb = volume_cb(sound_min(SOUND_VOLUME));
         status.gain_cb = cb;
-        gain = cb <= min_cb ? 0 :
-               cb >= 0 ? 1 << 16 : fp_factor(((long)cb << 16) / 10, 16);
+        gain_dac = status.dac_cb;
+        if (cb <= min_cb)
+            gain = 0;
+        else
+        {
+            cb -= gain_dac;
+            gain = cb >= 0 ? 1 << 16 : fp_factor(((long)cb << 16) / 10, 16);
+        }
     }
     return true;
 }
@@ -749,7 +880,14 @@ bool usb_host_audio_start(void)
      * to change and never sets the DAC to the mixer's rate. It also indexes
      * this session's rate table, which can be shorter. */
     usb_host_pcm_sink.configured_freq = DEFAULT_FREQ;
-    dac_unmute();
+#ifdef FIIO_X5
+    vol_follows = volume_open();
+    if (!vol_follows)
+        status.dac_cb = 0;
+    dac_unmute(!vol_follows);
+#else
+    dac_unmute(true);
+#endif
 
     memset(&iso, 0, sizeof iso);
     iso.addr = dev_addr;

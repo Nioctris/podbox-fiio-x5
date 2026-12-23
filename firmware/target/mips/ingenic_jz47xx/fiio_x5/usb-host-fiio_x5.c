@@ -1268,10 +1268,10 @@ void fiiox5_host_audio_note(void)
     usb_drv_host_iso_get_stats(&st);
     if (!st.frames)
         return;
-    fiiox5_host_note("sound now: %s, %lu Hz (reads %lu), %d cB, %u packets, "
+    fiiox5_host_note("sound now: %s, %lu Hz (reads %lu), %d cB (%d by the DAC), %u packets, "
                      "%u lost, %u errors, feedback %u ok %u bad %08lx",
                      a->state, (unsigned long)a->rate_set,
-                     (unsigned long)a->rate_read, a->gain_cb, st.frames,
+                     (unsigned long)a->rate_read, a->gain_cb, a->dac_cb, st.frames,
                      st.underruns, st.errors, st.fb_ok, st.fb_bad,
                      (unsigned long)st.fb_raw);
 }
@@ -1288,6 +1288,8 @@ static void audio_update(int now)
     const struct usb_host_audio_status *a = usb_host_audio_get_status();
     static long hub_tick, dac_tick;
     static bool dac_slept, dac_noted = true;
+    int min, max, res;
+    bool follows;
 
     if (now != audio_device)
     {
@@ -1320,6 +1322,8 @@ static void audio_update(int now)
         }
         if (!audio_wanted)
             audio_stop();
+        else
+            usb_host_audio_volume();
     }
     else if (now && audio_wanted && audio_try)
     {
@@ -1330,6 +1334,9 @@ static void audio_update(int now)
                              "%d of %d bits, %lu Hz", a->uac, a->iface,
                              a->alt, a->channels, a->bits, a->subslot * 8,
                              (unsigned long)a->rate_set);
+            usb_host_audio_volume_range(&min, &max, &res, &follows);
+            fiiox5_host_note("volume: %d to %d, step %d of 1/256 dB, %s", min,
+                             max, res, follows ? "follows" : "fixed");
             keys_start();
         }
         else

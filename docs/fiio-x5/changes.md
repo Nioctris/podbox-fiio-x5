@@ -3,9 +3,14 @@
 Newest first. The numbers are those of the test builds; there are no releases yet. The original's
 changes are in [`docs/podbox/upgrade-notes.md`](../podbox/upgrade-notes.md).
 
+**30**
+- The volume of a USB DAC follows the player's, where the DAC can set it. Before, the DAC stayed at
+  its maximum and the player turned the samples down, so headphones with buttons announced "maximum
+  volume" at each press.
+
 **29**
 - The buttons of a USB headphone adapter work: play and pause, next, previous, stop, volume. Hold a
-  volume button to go on. Tried in the emulator only so far.
+  volume button to go on.
 - The player's own DAC and amplifier are switched off while a USB DAC plays.
 
 **28**
