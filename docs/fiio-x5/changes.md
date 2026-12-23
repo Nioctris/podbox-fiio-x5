@@ -3,6 +3,11 @@
 Newest first. The numbers are those of the test builds; 31 is the first release. The original's
 changes are in [`docs/podbox/upgrade-notes.md`](../podbox/upgrade-notes.md).
 
+**33**
+- An album's image is found whatever its name: `Front.jpg`, `cover8.jpg`, or the only image in the
+  folder. It is used when there is no `cover` or `folder` image and none inside the file.
+- The vinyl theme takes the gaps between songs from the cuesheet of an album in one file.
+
 **32**
 - The vinyl theme: the cover keeps its brightness as it turns (it was three quarters of a step too
   dark) and is dithered; a still light and a shade at the edge lie on the label; a little dust and a

@@ -6,7 +6,8 @@
  *
  * Finds the image file standing for a track's cover: one in /Artwork/Covers
  * named for its album, else one named after the track, cover.* or folder.*
- * in its folder, or in the folder above a disc folder.
+ * in its folder, or in the folder above a disc folder; and, for a track with
+ * none of these and none inside, the folder's image whatever its name.
  ****************************************************************************/
 
 #include <stdio.h>
@@ -183,6 +184,128 @@ found:
 bool art_folder_file(const char *path, char *buf, int buflen)
 {
     return folder_file(path, buf, buflen, false);
+}
+
+/* What an image's name says of it: 3 for a front cover, 2 for nothing, 1 for
+ * another side of the sleeve or a small copy, 0 for one that is not the
+ * folder's: a hidden file, or a thumbnail of some other file */
+static int cover_rank(const char *name, const char *dot)
+{
+    static const char * const front[] =
+        { "cover", "front", "folder", "albumart", "обложка", "Обложка" };
+    static const char * const other[] =
+        { "back", "inlay", "inside", "inner", "booklet", "tray", "matrix",
+          "reverse", "small", "spine", "obi" };
+    char stem[MAX_PATH];
+    bool is_front = false;
+    unsigned int i;
+
+    if (name[0] == '.' || (size_t)(dot - name) >= sizeof(stem))
+        return 0;
+    memcpy(stem, name, dot - name);
+    stem[dot - name] = '\0';
+    if (strcasestr(stem, "_thumb"))
+        return 0;
+    if (!strcasecmp(stem, "cd") || !strcasecmp(stem, "disc")
+        || is_disc_folder(stem, stem + strlen(stem)))
+        return 1;
+    for (i = 0; i < ARRAYLEN(front); i++)
+        if (strcasestr(stem, front[i]))
+            is_front = true;
+    for (i = 0; i < ARRAYLEN(other); i++)
+        if (strcasestr(stem, other[i]))
+            return 1;
+    return is_front ? 3 : 2;
+}
+
+/* Whether the folder [dir, dir + dirlen) has another file with the name of
+ * the image 'name': the image is then that file's */
+static bool names_a_file(const char *dir, size_t dirlen, const char *name)
+{
+    size_t stem = strrchr(name, '.') - name;
+    char p[MAX_PATH];
+    struct dirent *e;
+    bool found = false;
+    DIR *d;
+
+    memcpy(p, dir, dirlen);
+    p[dirlen] = '\0';
+    if (!(d = opendir(p)))
+        return false;
+    while (!found && (e = readdir(d)))
+    {
+        const char *dot = strrchr(e->d_name, '.');
+
+        found = dot && (size_t)(dot - e->d_name) == stem
+                && !strncasecmp(e->d_name, name, stem)
+                && !art_image_ext(dot) && strcasecmp(dot, ".cue")
+                && strcasecmp(dot, ".log") && strcasecmp(dot, ".m3u")
+                && strcasecmp(dot, ".m3u8") && strcasecmp(dot, ".txt");
+    }
+    closedir(d);
+    return found;
+}
+
+/* The image of the folder [dir, dir + dirlen), the length counting its slash,
+ * whatever it is called: the first by name of those called a front cover,
+ * else the only one that may be it */
+static bool guess_in(const char *dir, size_t dirlen, char *buf, int buflen)
+{
+    int best = 0, same = 0;
+    char p[MAX_PATH];
+    struct dirent *e;
+    DIR *d;
+
+    /* not the root of a card, where anything may lie */
+    if (dirlen < 2 || dirlen >= sizeof(p))
+        return false;
+    memcpy(p, dir, dirlen);
+    p[dirlen] = '\0';
+    if (!(d = opendir(p)))
+        return false;
+    while ((e = readdir(d)))
+    {
+        const char *dot = strrchr(e->d_name, '.');
+        int rank = art_image_ext(dot) ? cover_rank(e->d_name, dot) : 0;
+
+        if (rank == 0 || rank < best
+            || (rank == 3 && best == 3
+                && strcasecmp(e->d_name, buf + dirlen) >= 0)
+            || dirlen + strlen(e->d_name) >= (size_t)MIN(buflen, MAX_PATH))
+            continue;
+        strcpy(p + dirlen, e->d_name);
+        if (!art_file_usable(p))
+            continue;
+        same = rank == best ? same + 1 : 1;
+        best = rank;
+        strcpy(buf, p);
+    }
+    closedir(d);
+    return best == 3
+           || (best && same == 1 && !names_a_file(dir, dirlen, buf + dirlen));
+}
+
+bool art_folder_guess(const char *path, bool folder_only, char *buf,
+                      int buflen)
+{
+    const char *sep = strrchr(path, '/'), *start;
+
+    if (!sep)
+        return false;
+    /* "song.mp3_thumb.jpg", as Telegram exports it */
+    if (!folder_only && strlen(path) + 7 <= (size_t)MIN(buflen, MAX_PATH) - 4)
+    {
+        strcpy(buf, path);
+        strcat(buf, "_thumb.");
+        if (try_exts(buf, strlen(buf)))
+            return true;
+    }
+    if (guess_in(path, sep - path + 1, buf, buflen))
+        return true;
+    for (start = sep; start > path && start[-1] != '/'; start--)
+        ;
+    return is_disc_folder(start, sep)
+           && guess_in(path, start - path, buf, buflen);
 }
 
 /* Whether the folder of the file at 'path' is named for 'person', matched as

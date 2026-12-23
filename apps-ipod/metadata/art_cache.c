@@ -2254,6 +2254,12 @@ static bool aa_cache_dir(const char *probe_path, unsigned int dh,
      * the one read here. */
     if (embedded && slot->stamp == AA_STAMP_EMBEDDED && aa_thumbs_exist(dh))
         return true;
+    if (source != ART_SOURCE_EMBEDDED && w->folder
+        && art_folder_guess(probe_path, true, aa_artpath, sizeof(aa_artpath)))
+    {
+        aa_note("Folder image, by a guess: %s", aa_leaf(aa_artpath));
+        goto from_file;
+    }
     /* What these thumbnails were made from is gone, or no longer a source.
      * Unstamped thumbnails never came from anything here to lose. */
     if (slot->stamp == AA_STAMP_EMBEDDED || slot->stamp > AA_STAMP_NO_EMBED)

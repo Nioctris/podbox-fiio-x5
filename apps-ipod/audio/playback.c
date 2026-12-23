@@ -2877,6 +2877,14 @@ static int audio_load_albumart(struct track_info *infop,
             }
         }
 
+        /* Nor an image with a name to look for: whatever the folder has */
+        if (!artist_art && global_settings.album_art != AA_OFF &&
+            hid < 0 && hid != ERR_BUFFER_FULL &&
+            art_folder_guess(track_id3->path, false, path, sizeof(path)))
+        {
+            hid = load_album_art_from_path(path, &user_data, is_current_track, i);
+        }
+
         /* Last resort for the non-cache-first settings: the pre-scaled cache
          * (cache-first already tried it above). */
         if (!artist_art && global_settings.album_art != AA_OFF &&

@@ -33,6 +33,14 @@ bool art_covers_find(const char *artist, const char *title, char *buf,
  * folder ("CD1") */
 bool art_folder_file(const char *path, char *buf, int buflen);
 
+/* For a file art_folder_file() finds nothing for: an image of its folder that
+ * is called some kind of cover ("Front", "cover8"), or is the only one there,
+ * else the same above a disc folder. A guess, so a track's own embedded art
+ * goes before it. Unless folder_only, a small copy exported beside the file
+ * itself ("song.mp3_thumb.jpg") comes first. */
+bool art_folder_guess(const char *path, bool folder_only, char *buf,
+                      int buflen);
+
 /* Whether the extension at 'dot' is one an image file is looked for with */
 bool art_image_ext(const char *dot);
 

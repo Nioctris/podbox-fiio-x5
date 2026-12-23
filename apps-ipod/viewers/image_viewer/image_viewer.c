@@ -1175,7 +1175,13 @@ static bool find_album_art(int *offset, int *filesize, int *status)
         }
 
         if (!embedded)
-            return false;
+        {
+            if (!art_folder_guess(current_track->path, false, np_file,
+                                  MAX_PATH))
+                return false;
+            (*status) = get_image_type(np_file, false);
+            return true;
+        }
     }
     strcpy(np_file, current_track->path);
     (*offset) = current_track->albumart.pos;

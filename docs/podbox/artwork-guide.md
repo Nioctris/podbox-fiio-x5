@@ -53,6 +53,12 @@ At step 3 the image file is used first and the embedded cover when there is none
 kind; steps 1 and 2 are used whatever it says. An album in disc folders (`CD1`, `CD2`) can
 keep its image in the folder above them. The README says which kinds of image work.
 
+With none of these, on the FiiO X5, an image of the folder is used whatever its name: one
+called some kind of cover (`Front.jpg`, `cover8.jpg`), or else the only one there. The back of
+the sleeve, a booklet or a disc is passed over when there is another. Two images that say
+nothing of themselves give no cover. `Settings > Library > Maintenance > Update Art Cache`
+finds them for music already scanned.
+
 A book's folder gives it a cover only when the book has the folder to itself. So with several
 books loose in one folder, name each one's image after the book, as in step 2. A folder named
 after the book's author is the author's, and its image is their picture, not the book's cover.

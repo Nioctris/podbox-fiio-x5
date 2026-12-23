@@ -28,6 +28,7 @@
 #include "backlight.h"
 #include "audio.h"
 #include "metadata.h"
+#include "metadata/cuesheet.h"
 #include "database/tagcache.h"
 #include "settings.h"
 #include "fixedpoint.h"
@@ -96,6 +97,7 @@ static int gaps = -1;           /* not known yet */
 /* The disc the song is on. No album_length: the arm crosses with the song. */
 static char song_path[MAX_PATH];
 static unsigned long song_start, album_length;
+static bool from_cue;           /* the gaps are those of the song's cuesheet */
 static bool disc_made;
 /* What lies on the grooves and turns with them: pixels from the middle,
  * angle in 2^32ths, brightness */
@@ -164,8 +166,8 @@ static int needle_radius(int arm_angle)
     return root(x * x + y * y);
 }
 
-/* The songs of the disc that is playing, from the library in memory. With
- * none of it the gaps are three and the arm crosses the record with the song. */
+/* The songs of the disc that is playing, from the cuesheet of an album in one
+ * file, else from the library in memory. With none of it the gaps are three and the arm crosses the record with the song. */
 static void find_album(const struct mp3entry *id3)
 {
     static struct { int number; unsigned long length; } song[MAX_SONGS];
@@ -184,7 +186,22 @@ static void find_album(const struct mp3entry *id3)
     song_start = album_length = 0;
     gaps = 0;
 
-    if (row >= 0 && tagcache_album_get(row, &album)
+    const struct cuesheet *cue = id3->cuesheet;
+
+    from_cue = cue != NULL;
+    if (cue && cue->track_count >= 2 && cue->track_count <= MAX_SONGS
+        && id3->length >= 1000)
+    {
+        for (int n = 1; n < cue->track_count; n++)
+            if (cue->tracks[n].offset > cue->tracks[n - 1].offset
+                && cue->tracks[n].offset < id3->length)
+                gap_arm[gaps++] = ARM_FIRST
+                    + (int)(cue->tracks[n].offset / 1000
+                            * (ARM_LAST - ARM_FIRST) / (id3->length / 1000));
+    }
+    if (gaps)
+        ;       /* and the arm crosses with the file */
+    else if (row >= 0 && tagcache_album_get(row, &album)
         && tagcache_entry_seek(idx, tag_album) >= 0
         && tagcache_entry_numeric(idx, tag_discnumber, &disc))
     {
@@ -213,7 +230,9 @@ static void find_album(const struct mp3entry *id3)
             total += length;
         }
     }
-    if (self >= 0 && count >= 2 && count <= MAX_SONGS && total >= 1000)
+    if (gaps)
+        ;
+    else if (self >= 0 && count >= 2 && count <= MAX_SONGS && total >= 1000)
     {
         for (int n = 0; n < count; n++)
         {
@@ -768,7 +787,7 @@ static int arm_target(void)
 
     if (!id3)
         return ARM_REST;
-    if (strcmp(song_path, id3->path))
+    if (strcmp(song_path, id3->path) || from_cue != (id3->cuesheet != NULL))
         find_album(id3);
     if (album_length)
         return ARM_FIRST + (int)((song_start + MIN(id3->elapsed, id3->length))
