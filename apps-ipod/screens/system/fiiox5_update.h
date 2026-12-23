@@ -11,7 +11,7 @@
 #include <stdbool.h>
 
 /* The number of this build: podboxN. An update is offered when its is higher */
-#define FIIOX5_BUILD 35
+#define FIIOX5_BUILD 36
 
 /* At boot, once the cards are mounted and before a file of the program is
  * read: puts the files of an update in their places and restarts */
