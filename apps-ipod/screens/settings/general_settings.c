@@ -1316,7 +1316,13 @@ MENUITEM_SETTING(trim_titles, &global_settings.trim_titles, NULL);
 
 /* One list under two names: Appearance > Now Playing Screen, and Appearance
  * inside Playback > Now Playing Screen. */
+#ifdef HAVE_LIST_ANIMATION
+MENUITEM_SETTING(vinyl_half_rate, &global_settings.vinyl_half_rate, NULL);
+#define WPS_APPEARANCE_ITEMS &album_art, &wps_art_source, &trim_titles, \
+                             &vinyl_half_rate
+#else
 #define WPS_APPEARANCE_ITEMS &album_art, &wps_art_source, &trim_titles
+#endif
 MAKE_MENU(wps_appearance_menu, ID2P(LANG_WPS), 0, Icon_NOICON,
             WPS_APPEARANCE_ITEMS);
 MAKE_MENU(wps_appearance_link, ID2P(LANG_APPEARANCE), 0, Icon_NOICON,

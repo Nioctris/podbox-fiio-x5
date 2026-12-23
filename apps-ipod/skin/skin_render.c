@@ -1793,6 +1793,14 @@ static void vb_call(int op, int x, int y, int w, int h)
     VB_MIX(vp->drawmode); VB_MIX(vp->font);
 }
 
+bool skin_render_is_trial(const struct screen *display)
+{
+    if (display != &vb_screen)
+        return false;
+    vb_unhashable = true;
+    return true;
+}
+
 static void vb_mix_str(const unsigned char *s)
 {
     while (s && *s)

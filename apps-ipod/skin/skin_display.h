@@ -27,6 +27,10 @@ void wps_display_images(struct gui_wps *gwps, struct viewport* vp);
 
 /* Returns whether anything reached the framebuffer, so a caller that owns the
  * flush knows whether this viewport's rectangle is owed one. */
+/* For what draws past the screen's functions and never looks the same twice:
+ * true in the pass that only finds out whether the backdrop layer changed,
+ * where nothing may be drawn. The layer then counts as changed. */
+bool skin_render_is_trial(const struct screen *display);
 bool skin_render_viewport(struct skin_element* viewport, struct gui_wps *gwps,
                         struct skin_viewport* skin_viewport, unsigned long refresh_type);
 

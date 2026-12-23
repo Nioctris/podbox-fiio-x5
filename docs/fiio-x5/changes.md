@@ -3,6 +3,20 @@
 Newest first. The numbers are those of the test builds; 31 is the first release. The original's
 changes are in [`docs/podbox/upgrade-notes.md`](../podbox/upgrade-notes.md).
 
+**32**
+- The vinyl theme: the cover keeps its brightness as it turns (it was three quarters of a step too
+  dark) and is dithered; a still light and a shade at the edge lie on the label; a little dust and a
+  hair turn with the record.
+- The gaps on the record are those between the songs of the album, by their lengths, and the arm
+  stands where the song is on it. This needs the library in memory; without it there are three gaps
+  and the arm crosses the record with the song, as before. The needle is drawn where it is reckoned
+  to be now: it was seven pixels nearer the middle.
+- The arm is redrawn only when it moves.
+- Appearance → Now Playing Screen → Turning Record: Battery Saver draws 31 pictures a second
+  instead of 62.
+- Fixed, from 31: after the start of a song the record could be drawn over itself, which left
+  another arm on the screen and a dark ring round the record.
+
 **31**
 - Merged with the original PodBox as of 3eed7dcdb0, 683 commits: Signal Path, On Repeat,
   Radio (stations made of the library), rounded dialogs, tracks numbered by disc, a scroll bar

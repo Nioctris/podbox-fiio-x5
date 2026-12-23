@@ -1155,7 +1155,7 @@ void draw_album_art(struct gui_wps *gwps, struct skin_albumart *aa,
     {
         struct bitmap *art = NULL;
 
-        if (clear)
+        if (clear || skin_render_is_trial(gwps->display))
             return;
         if (handle_id != SKIN_ART_BACKGROUND
             && bufgetdata(handle_id, 0, (void *)&art) <= 0)

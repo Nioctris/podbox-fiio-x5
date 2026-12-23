@@ -33730,3 +33730,45 @@
     lcd_color: "Default Background"
   </voice>
 </phrase>
+<phrase>
+  id: LANG_TURNING_RECORD
+  desc: in Now Playing Screen: how often the record of the player is drawn
+  user: core
+  <source>
+    *: "Turning Record"
+  </source>
+  <dest>
+    *: "Turning Record"
+  </dest>
+  <voice>
+    *: "Turning Record"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_RECORD_SMOOTH
+  desc: a choice of Turning Record: every picture
+  user: core
+  <source>
+    *: "Smooth"
+  </source>
+  <dest>
+    *: "Smooth"
+  </dest>
+  <voice>
+    *: "Smooth"
+  </voice>
+</phrase>
+<phrase>
+  id: LANG_RECORD_SAVER
+  desc: a choice of Turning Record: every second picture
+  user: core
+  <source>
+    *: "Battery Saver"
+  </source>
+  <dest>
+    *: "Battery Saver"
+  </dest>
+  <voice>
+    *: "Battery Saver"
+  </voice>
+</phrase>

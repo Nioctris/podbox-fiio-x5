@@ -41,7 +41,7 @@ void lcd_end_hold(void);
 #ifdef HAVE_LCD_UPDATE_RECTS
 /* Several rectangles in one picture. A hold keeps up to this many apart, for
  * small changes far from each other to cost no more than their own size. */
-#define LCD_MAX_RECTS 8
+#define LCD_MAX_RECTS 12
 struct lcd_rect { int left, top, right, bottom; };
 void lcd_update_rects(const struct lcd_rect *rects, int count);
 #endif

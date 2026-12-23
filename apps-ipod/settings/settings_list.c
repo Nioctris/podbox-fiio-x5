@@ -1166,6 +1166,11 @@ const struct settings_list settings[] = {
     INT_SETTING(F_THEMESETTING, scrollbar_width, LANG_SCROLLBAR_WIDTH, 6,
                 "scrollbar width",UNIT_INT, 3, MAX(LCD_WIDTH/10,25), 1,
                 NULL, NULL, NULL),
+#ifdef HAVE_LIST_ANIMATION
+    BOOL_SETTING(0, vinyl_half_rate, LANG_TURNING_RECORD, false,
+                 "turning record", "smooth,battery saver",
+                 LANG_RECORD_SAVER, LANG_RECORD_SMOOTH, NULL),
+#endif
     TABLE_SETTING(F_THEMESETTING|F_ALLOW_ARBITRARY_VALS, list_separator_height, LANG_LIST_SEPARATOR,
                   0, "list separator height", "auto,off", UNIT_PIXEL,
                   list_pad_formatter, list_pad_getlang, NULL, 15,

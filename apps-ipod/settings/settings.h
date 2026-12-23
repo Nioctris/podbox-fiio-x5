@@ -722,6 +722,9 @@ struct user_settings
 
     int scrollbar;    /* SCROLLBAR_* enum values */
     int scrollbar_width;
+#ifdef HAVE_LIST_ANIMATION
+    bool vinyl_half_rate;   /* the turning record, every second picture */
+#endif
 
     int list_separator_height; /* -1=auto (== 1 currently), 0=disabled, X=height in pixels */
     int list_separator_color;
