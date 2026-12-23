@@ -38,6 +38,14 @@ void lcd_release_updates(void);
  * whole screen. */
 void lcd_end_hold(void);
 
+#ifdef HAVE_LCD_UPDATE_RECTS
+/* Several rectangles in one picture. A hold keeps up to this many apart, for
+ * small changes far from each other to cost no more than their own size. */
+#define LCD_MAX_RECTS 8
+struct lcd_rect { int left, top, right, bottom; };
+void lcd_update_rects(const struct lcd_rect *rects, int count);
+#endif
+
 /* The driver's hook, first thing in each of its update calls: true when
  * the rectangle was deferred and the caller is to send nothing. A hold
  * whose time is up ends here, sending what it deferred first. */

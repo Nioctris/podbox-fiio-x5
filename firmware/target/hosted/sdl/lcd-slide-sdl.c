@@ -56,3 +56,13 @@ bool lcd_slide_rect(int x, int y, int width, int height, int split,
                    background ? UI_LCD_POSX : 0, background ? UI_LCD_POSY : 0);
     return true;
 }
+
+#ifdef HAVE_LCD_UPDATE_RECTS
+void lcd_update_rects(const struct lcd_rect *rects, int count)
+{
+    for (int i = 0; i < count; i++)
+        lcd_update_rect(rects[i].left, rects[i].top,
+                        rects[i].right - rects[i].left,
+                        rects[i].bottom - rects[i].top);
+}
+#endif

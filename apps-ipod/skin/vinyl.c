@@ -502,16 +502,20 @@ void vinyl_step(void)
                                      + 3 * HZ + HZ / 3))
         first = 36 - TOP;
     draw_moving(FBADDR(LEFT, TOP), LCD_WIDTH, first);
+    if (!holding)
+    {
+        lcd_hold_updates(HZ / 10);
+        holding = true;
+    }
+    /* Two rectangles go out as one picture, see vinyl_rest() */
+    lcd_update_rect(LEFT + CX - LABEL, TOP + CY - LABEL,
+                    2 * LABEL + 1, 2 * LABEL + 1);
     if (whole)
-        lcd_update_rect(LEFT + CX - LABEL, TOP + first,
-                        WIDTH - CX + LABEL, HEIGHT - first);
-    else
-        lcd_update_rect(LEFT + CX - LABEL, TOP + CY - LABEL,
-                        2 * LABEL + 2, 2 * LABEL + 1);
+        lcd_update_rect(LEFT + BOX_X, TOP + BOX_Y,
+                        BOX_WIDTH, BOX_HEIGHT + SHADOW_MAX + 1);
     whole = first != 0;
     lcd_release_updates();
     lcd_hold_updates(HZ / 10);
-    holding = true;
 }
 
 void vinyl_rest(void)

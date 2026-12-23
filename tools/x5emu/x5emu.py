@@ -160,11 +160,27 @@ def slide():
 slides=[]
 hook('lcd_init_device',lambda:ret())
 hook('lcd_update_rect',lambda:upd(0)); hook('lcd_update',lambda:upd(1))
+if 'lcd_update_rects' in sym: hook('lcd_update_rects',lambda:upd(0))
 if 'lcd_slide_rect' in sym: hook('lcd_slide_rect',slide)
 for f in ('backlight_hw_init',): hook(f,lambda:ret(1))
 hook('backlight_hw_brightness',lambda:ret())
 lit=[1]
 import os,atexit
+if os.environ.get('PROFILE'): # PROFILE=function,tick: instructions by function from its entry to its return, after that tick
+    pf,pt=os.environ['PROFILE'].split(','); pt=int(pt); import bisect,collections
+    prof=collections.Counter(); pst={'ra':None,'n':0}; adr=sorted((v&0x1fffffff,k) for k,v in sym.items() if v>=0x80000000); ks=[a for a,_ in adr]
+    def pblk(uc,a,n,_):
+        a&=0x1fffffff
+        if pst['ra'] is None:
+            if a==sym[pf]&0x1fffffff and tick>=pt: pst['ra']=R(RA)&0x1fffffff; pst['n']+=1
+            else: return
+        elif a==pst['ra']: pst['ra']=None; return
+        prof[adr[bisect.bisect_right(ks,a)-1][1]]+=n//4
+    u.hook_add(UC_HOOK_BLOCK,pblk)
+    atexit.register(lambda:print('profile',pf,'calls',pst['n'],'each',sum(prof.values())//max(pst['n'],1),[(k,v//max(pst['n'],1)) for k,v in prof.most_common(22)]))
+for f in filter(None,os.environ.get('RECTS','').split(',')): # RECTS=function,...: its last calls with x, y, width, height
+    L=[]; u.hook_add(UC_HOOK_CODE,lambda uc,a,n,L:L.append((tick,R(A0),R(A1),R(A2),R(A3),where(R(RA)).split()[1])),L,sym[f],sym[f])
+    atexit.register(lambda f=f,L=L:print('rects',f,len(L),*L[-70:],sep='\n '))
 for f in filter(None,os.environ.get('TICKS','').split(',')): # TICKS=function,...: when each is called
     L=[]; u.hook_add(UC_HOOK_CODE,lambda uc,a,n,L:L.append(tick),L,sym[f],sym[f])
     atexit.register(lambda f=f,L=L:print('ticks',f,len(L),L[-400:]))

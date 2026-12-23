@@ -21,12 +21,44 @@
  * and nothing reaches the panel. Only the main core is held, and nothing
  * drawn with interrupts off, so a panic or crash screen always shows. */
 #include "config.h"
+#include <string.h>
 #include "kernel.h"
 #include "system.h"
 #include "lcd-slide.h"
 
 static bool held;
 static long held_until;
+#ifdef HAVE_LCD_UPDATE_RECTS
+static struct lcd_rect deferred[LCD_MAX_RECTS];
+static int deferred_count;
+
+static void drop_deferred(void)
+{
+    deferred_count = 0;
+}
+
+static void defer(int left, int top, int right, int bottom)
+{
+    struct lcd_rect *r = deferred;
+
+    if (left >= right || top >= bottom)
+        return;
+    for (int i = 0; i < deferred_count; i++)
+        if (left >= r[i].left && right <= r[i].right &&
+            top >= r[i].top && bottom <= r[i].bottom)
+            return;
+    if (deferred_count < LCD_MAX_RECTS)
+    {
+        r[deferred_count++] = (struct lcd_rect){ left, top, right, bottom };
+        return;
+    }
+    r += LCD_MAX_RECTS - 1;
+    r->left = MIN(r->left, left);
+    r->top = MIN(r->top, top);
+    r->right = MAX(r->right, right);
+    r->bottom = MAX(r->bottom, bottom);
+}
+#else
 /* What was deferred, [x0,x1) by [y0,y1); empty while x0 >= x1 */
 static int x0 = LCD_WIDTH, y0 = LCD_HEIGHT, x1, y1;
 
@@ -36,6 +68,7 @@ static void drop_deferred(void)
     y0 = LCD_HEIGHT;
     x1 = y1 = 0;
 }
+#endif
 
 void lcd_hold_updates(long ticks)
 {
@@ -54,6 +87,18 @@ bool lcd_updates_held(void)
  * with a buffer of its own set. */
 static void send_deferred(void)
 {
+#ifdef HAVE_LCD_UPDATE_RECTS
+    struct lcd_rect rects[LCD_MAX_RECTS];
+    int count = deferred_count;
+
+    if (count == 0)
+        return;
+    memcpy(rects, deferred, sizeof(rects));
+    drop_deferred();
+    struct viewport *vp = lcd_set_viewport(NULL);
+    lcd_update_rects(rects, count);
+    lcd_set_viewport(vp);
+#else
     if (x0 >= x1)
         return;
     int x = x0, y = y0, width = x1 - x0, height = y1 - y0;
@@ -61,6 +106,7 @@ static void send_deferred(void)
     struct viewport *vp = lcd_set_viewport(NULL);
     lcd_update_rect(x, y, width, height);
     lcd_set_viewport(vp);
+#endif
 }
 
 void lcd_release_updates(void)
@@ -94,9 +140,14 @@ bool lcd_hold_rect(int x, int y, int width, int height)
     }
     if (width <= 0 || height <= 0)
         return true;
+#ifdef HAVE_LCD_UPDATE_RECTS
+    defer(MAX(x, 0), MAX(y, 0), MIN(x + width, LCD_WIDTH),
+          MIN(y + height, LCD_HEIGHT));
+#else
     x0 = MIN(x0, MAX(x, 0));
     y0 = MIN(y0, MAX(y, 0));
     x1 = MAX(x1, MIN(x + width, LCD_WIDTH));
     y1 = MAX(y1, MIN(y + height, LCD_HEIGHT));
+#endif
     return true;
 }

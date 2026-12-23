@@ -241,6 +241,21 @@ for mode in ('start', 'end', 'early'):
 d = boot('end'); d.te = 'dead'; slide(d, 0, 0, W, H, 100, 300, 0); d.check('slide with the mark lost'); d.te = 'ok'
 d = boot('end'); d.hang = True; d.call('fiiox5_lcd_gpio_delay', 0); [slide(d, 0, 0, W, H, k, W - k, 0) for k in (100, 200, 300)]; ck('stuck controller: slide refused', slide(d, 0, 0, W, H, 100, 300, 0) == 0 and (d.r('lcd_bus') & 0xff) == 0); d.err.clear(); d.draw(0, 0, W, H); d.call('lcd_update'); d.check('  picture by GPIO')
 d = Dev(); d.call('lcd_set_viewport', 0); d.call('lcd_init_device'); ck('GPIO only: no slide', slide(d, 0, 0, W, H, 100, 300, 0) == 0)
+# Several rectangles, one picture
+if 'lcd_update_rects' in sym:
+    for mode in ('start', 'end'):
+        d = boot(mode)
+        for i in range(25):
+            rs = []
+            for _ in range(random.randint(1, 8)):
+                w, h = random.choice(((280, 3), (46, 15), (165, 165), (random.randint(1, W), random.randint(1, 60)))); rs.append((random.randint(0, W - w), random.randint(0, H - h), w, h))
+            for r in rs: d.draw(*r)
+            d.u.mem_write(A(0x83e80000), b''.join(struct.pack('<4i', x, y, x + w, y + h) for x, y, w, h in rs)); d.call('lcd_dma_wait'); k = d.frames
+            d.call('lcd_update_rects', 0x83e80000, len(rs)); d.call('lcd_dma_wait')
+            if d.frames != k + 1: d.err.append(f'{d.frames - k} frames')
+            if not d.shown() or d.err: break
+            if i % 5 == 4: d.draw(9, 9, 30, 30); d.call('lcd_update_rect', 9, 9, 30, 30)
+        d.check(f'{len(rs)} rectangles in one frame, 25 times ({mode})')
 # Sleep: the panel loses its supply, and its memory and registers with it
 def asleep(d): return d.r('lcd_asleep') & 0xff
 def lose(d): d.p.gram = array('H', [0x5a5a]) * (W * H); d.p.reset()

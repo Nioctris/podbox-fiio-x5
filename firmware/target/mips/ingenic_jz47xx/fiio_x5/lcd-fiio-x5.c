@@ -182,7 +182,8 @@ static uint32_t lcd_dma_frame[2][LCD_FRAME_PIXELS]
 static bool lcd_dma_double;
 static unsigned int lcd_dma_front; /* the buffer sent last */
 /* What the other buffer has not got yet */
-static struct { int left, top, right, bottom; } lcd_dma_stale;
+static struct lcd_rect lcd_dma_stale[LCD_MAX_RECTS];
+static int lcd_dma_stale_count;
 
 /* The panel scans in the order in which it is written, but faster. A frame that
  * starts together with a scan stays behind it and never shows half drawn. */
@@ -1265,8 +1266,13 @@ static void lcd_dma_start(void)
 
 static void lcd_dma_stale_none(void)
 {
-    lcd_dma_stale.left = lcd_dma_stale.top = 0;
-    lcd_dma_stale.right = lcd_dma_stale.bottom = 0;
+    lcd_dma_stale_count = 0;
+}
+
+static void lcd_dma_stale_all(void)
+{
+    lcd_dma_stale[0] = (struct lcd_rect){ 0, 0, LCD_WIDTH, LCD_HEIGHT };
+    lcd_dma_stale_count = 1;
 }
 
 /* Clear both buffers and start the controller on the first one. */
@@ -1376,42 +1382,60 @@ static void lcd_dma_commit(const uint32_t *start, unsigned int pixels)
         commit_dcache_range(start, pixels * sizeof(*start));
 }
 
-static bool lcd_dma_update_locked(int x, int y, int width, int height,
-                                  lcd_fbaddr_fn fbaddr, bool force)
+static bool lcd_dma_update_rects_locked(const struct lcd_rect *rects,
+                                        int count, lcd_fbaddr_fn fbaddr,
+                                        bool force)
 {
     const uint32_t *shown = lcd_dma_frame[lcd_dma_front];
     unsigned int back = lcd_dma_double ? !lcd_dma_front : lcd_dma_front;
     uint32_t *frame = lcd_dma_frame[back];
-    int first = x;
-    int last = x + width;
+    int first = LCD_WIDTH;
+    int last = 0;
+    bool changed = false;
 
     /* Do not touch the only buffer while it is being sent. The other one is
      * free: at most one frame is under way. */
     if (!lcd_dma_double && !lcd_dma_wait())
         return false;
 
-    /* Bring the buffer up to date where the new rectangle does not. The
+    /* Bring the buffer up to date where the new rectangles do not. The
      * framebuffer may hold things there that are not to be shown yet. */
-    if (lcd_dma_stale.left < lcd_dma_stale.right &&
-        (lcd_dma_stale.left < x || lcd_dma_stale.right > x + width ||
-         lcd_dma_stale.top < y || lcd_dma_stale.bottom > y + height))
+    for (int i = 0; i < lcd_dma_stale_count; ++i)
     {
-        for (int column = lcd_dma_stale.left; column < lcd_dma_stale.right;
-             ++column)
+        const struct lcd_rect *old = &lcd_dma_stale[i];
+        int n = 0;
+
+        while (n < count &&
+               (old->left < rects[n].left || old->right > rects[n].right ||
+                old->top < rects[n].top || old->bottom > rects[n].bottom))
+            ++n;
+        if (n < count)
+            continue;
+        for (int column = old->left; column < old->right; ++column)
         {
-            unsigned int index = column * LCD_HEIGHT + lcd_dma_stale.top;
+            unsigned int index = column * LCD_HEIGHT + old->top;
 
             memcpy(&frame[index], &shown[index],
-                   (lcd_dma_stale.bottom - lcd_dma_stale.top) *
-                   sizeof(*frame));
+                   (old->bottom - old->top) * sizeof(*frame));
         }
-        first = MIN(first, lcd_dma_stale.left);
-        last = MAX(last, lcd_dma_stale.right);
+        first = MIN(first, old->left);
+        last = MAX(last, old->right);
     }
 
-    bool changed = lcd_dma_convert(frame, shown, x, y, width, height, fbaddr);
+    for (int i = 0; i < count; ++i)
+    {
+        const struct lcd_rect *r = &rects[i];
 
-    lcd_dma_commit(&frame[first * LCD_HEIGHT], (last - first) * LCD_HEIGHT);
+        changed |= lcd_dma_convert(frame, shown, r->left, r->top,
+                                   r->right - r->left, r->bottom - r->top,
+                                   fbaddr);
+        first = MIN(first, r->left);
+        last = MAX(last, r->right);
+    }
+
+    if (first < last)
+        lcd_dma_commit(&frame[first * LCD_HEIGHT],
+                       (last - first) * LCD_HEIGHT);
     lcd_dma_stale_none();
     if (!changed && !force)
     {
@@ -1423,17 +1447,26 @@ static bool lcd_dma_update_locked(int x, int y, int width, int height,
         return false;
     if (lcd_dma_double)
     {
-        lcd_dma_stale.left = x;
-        lcd_dma_stale.top = y;
-        lcd_dma_stale.right = x + width;
-        lcd_dma_stale.bottom = y + height;
+        memcpy(lcd_dma_stale, rects, count * sizeof(*rects));
+        lcd_dma_stale_count = count;
     }
     lcd_dma_front = back;
     lcd_dma_start();
     ++lcd_perf_presented;
     ++lcd_perf_flush_completed;
-    lcd_perf_presented_pixels += (uint64_t)width * height;
+    for (int i = 0; i < count; ++i)
+        lcd_perf_presented_pixels +=
+            (uint64_t)(rects[i].right - rects[i].left) *
+            (rects[i].bottom - rects[i].top);
     return true;
+}
+
+static bool lcd_dma_update_locked(int x, int y, int width, int height,
+                                  lcd_fbaddr_fn fbaddr, bool force)
+{
+    const struct lcd_rect rect = { x, y, x + width, y + height };
+
+    return lcd_dma_update_rects_locked(&rect, 1, fbaddr, force);
 }
 
 static void *lcd_screen_address(int x, int y);
@@ -1753,9 +1786,7 @@ unsigned int fiiox5_lcd_convert_bench(void)
     /* It now holds the framebuffer, not what is shown: copy it all next time */
     if (lcd_dma_double)
     {
-        lcd_dma_stale.left = lcd_dma_stale.top = 0;
-        lcd_dma_stale.right = LCD_WIDTH;
-        lcd_dma_stale.bottom = LCD_HEIGHT;
+        lcd_dma_stale_all();
     }
     mutex_unlock(&lcd_mutex);
     return start * (1000000 / HZ) / 20;
@@ -1996,6 +2027,33 @@ void lcd_update_rect(int x, int y, int width, int height)
     else
         ++lcd_perf_failed;
     mutex_unlock(&lcd_mutex);
+}
+
+/* From lcd-slide.c: within the screen, none empty, not held */
+void lcd_update_rects(const struct lcd_rect *rects, int count)
+{
+    mutex_lock(&lcd_mutex);
+    if (lcd_ready && !lcd_asleep && lcd_bus == LCD_BUS_DMA)
+    {
+        bool ok = lcd_dma_update_rects_locked(rects, count,
+                             FB_CURRENTVP_BUFFER->get_address_fn, false);
+
+        ++lcd_perf_requests;
+        if (!ok)
+        {
+            ++lcd_dma_failures;
+            lcd_dma_stop();
+        }
+        mutex_unlock(&lcd_mutex);
+        if (!ok)
+            lcd_update();
+        return;
+    }
+    mutex_unlock(&lcd_mutex);
+    for (int i = 0; i < count; ++i)
+        lcd_update_rect(rects[i].left, rects[i].top,
+                        rects[i].right - rects[i].left,
+                        rects[i].bottom - rects[i].top);
 }
 
 void fiiox5_lcd_emergency_update(void)
