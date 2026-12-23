@@ -347,8 +347,13 @@ static int read_header(int fd)
     static uint8_t mixed[512], plain[512];
     unsigned long long len;
 
-    if (lseek(fd, 0, SEEK_SET) || read(fd, head.b, 512) != 512
-        || memcmp(head.h.magic, "X5UPDATE", 8))
+    /* X5 Link has another answer when the network has another version. A read
+     * of a few sectors only is answered by the disk cache, always the same:
+     * more than DC_RA_MAXREQ go to the drive. */
+    if (lseek(fd, 0, SEEK_SET) || read(fd, piece, 4096) != 4096)
+        return 0;
+    memcpy(head.b, piece, 512);
+    if (memcmp(head.h.magic, "X5UPDATE", 8))
         return 0;
     memcpy(mixed, head.h.signature, 64);
     memcpy(mixed + 64, head.b, SIGNED);
