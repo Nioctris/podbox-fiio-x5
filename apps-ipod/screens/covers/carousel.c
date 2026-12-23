@@ -1199,8 +1199,12 @@ static int create_empty_slide(bool force)
 static void thread(void)
 {
     /* SSD mode: poll more frequently since disk access is cheap */
+#ifdef HAVE_FLASH_STORAGE
+    long sleep_time = HZ;
+#else
     long sleep_time = (global_settings.storage_mode == 2)
                       ? HZ : 5 * HZ;
+#endif
     struct queue_event ev;
     while (1) {
         queue_wait_w_tmo(&thread_q, &ev, sleep_time);

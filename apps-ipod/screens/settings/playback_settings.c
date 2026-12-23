@@ -155,10 +155,12 @@ MENUITEM_SETTING(cuesheet, &global_settings.cuesheet,
 MENUITEM_SETTING(chapter_marks, &global_settings.chapter_marks,
                  cuesheet_buffer_callback);
 
+#ifndef FIIO_X5   /* the jack does not report a plug */
 MENUITEM_SETTING(unplug_mode, &global_settings.unplug_mode, NULL);
 MENUITEM_SETTING(unplug_autoresume, &global_settings.unplug_autoresume, NULL);
 MAKE_MENU(unplug_menu, ID2P(LANG_HEADPHONE_UNPLUG), 0, Icon_NOICON,
           &unplug_mode, &unplug_autoresume);
+#endif
 
 MENUITEM_SETTING(skip_length, &global_settings.skip_length, NULL);
 MENUITEM_SETTING(spoken_skip_length, &global_settings.spoken_skip_length,
@@ -181,7 +183,9 @@ MAKE_MENU(playback_settings,ID2P(LANG_PLAYBACK),0,
           &replaygain_settings_menu, &beep,
 
           &next_folder, &cuesheet, &chapter_marks
+#ifndef FIIO_X5
          ,&unplug_menu
+#endif
          ,&skip_length, &spoken_skip_length, &spoken_speed, &prevent_skip
           ,&play_frequency
         ,&playback_log

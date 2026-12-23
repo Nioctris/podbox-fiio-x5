@@ -2,7 +2,7 @@
  * GNU General Public License (version 2+)
  *
  * A cart's high scores as tables, drawn the way the Arcade draws: its CAPS
- * font at the game's 160x120, doubled, in the theme's colours, the album's
+ * font at the game's 160x120, enlarged as the game is, in the theme's colours, the album's
  * vivid colour marking the score just set when dynamic colours are on. The
  * mark and the header's bar carry text in the background colour, so the
  * accent is moved to ACCENT_CONTRAST from it: a sleeve whose vivid colour is
@@ -40,12 +40,12 @@
 #include "skin/skin_albumart_color.h"
 #include "games/arcade/arcade.h"
 #include "games/arcade/core_font.h"
+#include "games/arcade/panel.h"
 #include "games/arcade/shell_table.h"
 
 /* ---- drawing ------------------------------------------------------------- */
 
-#define W 160                   /* the game's screen, each dot 2x2 */
-#define DOT 2
+#define W PANEL_W               /* the game's screen */
 #define CHAR_W 4                /* 3 wide and a space */
 #define ROW_H 9
 #define ACCENT_CONTRAST 300     /* hundredths: 3:1, for blocky capitals */
@@ -78,7 +78,8 @@ static void colours(void)
 static void box(int x, int y, int w, int h, unsigned c)
 {
     lcd_set_foreground(c);
-    lcd_fillrect(x * DOT, y * DOT, w * DOT, h * DOT);
+    lcd_fillrect(PANEL_X(x), PANEL_Y(y), PANEL_X(x + w) - PANEL_X(x),
+                 PANEL_Y(y + h) - PANEL_Y(y));
 }
 
 /* The width of s in dots: a character a code point */
@@ -88,6 +89,19 @@ static int text_w(const char *s)
     for (; *s; s++)
         n += ((unsigned char)*s & 0xc0) != 0x80;
     return n ? n * CHAR_W - 1 : 0;
+}
+
+static void dot(int x, int y)
+{
+    lcd_fillrect(PANEL_X(x), PANEL_Y(y), PANEL_X(x + 1) - PANEL_X(x),
+                 PANEL_Y(y + 1) - PANEL_Y(y));
+}
+
+/* The whole panel, the bars around the page too */
+static void wipe(void)
+{
+    lcd_set_foreground(c_bg);
+    lcd_fillrect(0, 0, LCD_WIDTH, LCD_HEIGHT);
 }
 
 /* s at x, y, cut at the right edge xmax */
@@ -103,7 +117,7 @@ static void text(const char *s, int x, int y, int xmax, unsigned c)
         unsigned g = font_small[ch - 32];
         for (int b = 0; b < 15; b++)
             if (g & (1u << (14 - b)))
-                lcd_fillrect((x + b % 3) * DOT, (y + b / 3) * DOT, DOT, DOT);
+                dot(x + b % 3, y + b / 3);
         x += CHAR_W;
     }
 }
@@ -214,7 +228,7 @@ static void played_page(const struct pages *p, int page, bool clearable)
 
 static void draw_page(const struct pages *p, int page, int rank, bool clearable)
 {
-    box(0, 0, W, 120, c_bg);
+    wipe();
     if (page < p->boards)
         board_page(p, page, page, rank);
     else if (page < p->boards + p->ach)
@@ -318,7 +332,7 @@ static void list_page(const char *title, const char *(*name)(int row),
                       int count, int sel, int top)
 {
     char where[24];
-    box(0, 0, W, 120, c_bg);
+    wipe();
     box(0, 0, W, 11, c_accent);
     text(title, 4, 3, 100, c_bg);
     snprintf(where, sizeof(where), "%d OF %d", sel + 1, count);

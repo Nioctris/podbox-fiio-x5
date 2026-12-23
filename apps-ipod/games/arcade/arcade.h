@@ -415,6 +415,11 @@ void arcade_present_lut(const struct arcade_screen *s, uint32_t lut2[256],
 void arcade_present_rows(const struct arcade_screen *s,
                          const uint32_t lut2[256], void *fb, int stride,
                          int r0, int r1);
+/* Rows row and row + 1, row even, at two and a half times the size: five
+ * lines of the panel from fb */
+void arcade_present_pair(const struct arcade_screen *s,
+                         const uint32_t lut2[256], uint16_t *fb, int stride,
+                         int row);
 
 /* The 256 saved values, for the host to write out: their 32 bits, a bit
  * each saying which are fractions, and whether any changed since the last

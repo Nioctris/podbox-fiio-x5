@@ -90,7 +90,9 @@ MENUITEM_SETTING(tagcache_scan_on_eject, &global_settings.tagcache_scan_on_eject
 MENUITEM_SETTING(tagcache_scan_on_startup,
                  &global_settings.tagcache_scan_on_startup, NULL);
 MENUITEM_SETTING(year_from_folder, &global_settings.year_from_folder, NULL);
+#ifndef FIIO_X5
 MENUITEM_SETTING(skip_ipod_games, &global_settings.skip_ipod_games, NULL);
+#endif
 
 MENUITEM_FUNCTION(tc_export, MENU_ADVANCED, ID2P(LANG_TAGCACHE_EXPORT),
                   browser_db_export,
@@ -104,7 +106,10 @@ MENUITEM_FUNCTION(tc_paths, MENU_ADVANCED, ID2P(LANG_SELECT_DATABASE_DIRS),
 
 MAKE_MENU(tagcache_menu, ID2P(LANG_TAGCACHE), 0, Icon_NOICON,
                 &tagcache_scan_on_startup, &tagcache_scan_on_eject,
-                &tc_paths, &year_from_folder, &skip_ipod_games,
+                &tc_paths, &year_from_folder,
+#ifndef FIIO_X5
+                &skip_ipod_games,
+#endif
                 &tc_export, &tc_import
                 );
 
@@ -462,12 +467,14 @@ int fiiox5_usb_mode_menu(void)
 #else
 MENUITEM_SETTING(usb_mode, &global_settings.usb_mode, NULL);
 #endif
+#ifndef FIIO_X5   /* cards have nothing to spin down */
 /* Disk */
 MENUITEM_SETTING(disk_spindown, &global_settings.disk_spindown, NULL);
 MENUITEM_SETTING_W_LABEL(storage_mode, &global_settings.storage_mode,
                          ID2P(LANG_STORAGE_MODE_SHORT), NULL);
 MAKE_MENU(storage_menu, ID2P(LANG_STORAGE), 0, Icon_NOICON,
           &disk_spindown, &storage_mode);
+#endif
 
 /* Limits menu */
 MENUITEM_SETTING(max_files_in_dir, &global_settings.max_files_in_dir, NULL);
@@ -505,14 +512,21 @@ MENUITEM_SETTING(volume_adjust_norm_steps,
 /* Keyclick menu */
 MENUITEM_SETTING(keyclick, &global_settings.keyclick, NULL);
 MENUITEM_SETTING(keyclick_repeats, &global_settings.keyclick_repeats, NULL);
+#ifndef FIIO_X5
 MENUITEM_SETTING(keyclick_hardware, &global_settings.keyclick_hardware, NULL);
+#endif
 MAKE_MENU(keyclick_menu, ID2P(LANG_KEYCLICK), 0, Icon_NOICON,
-           &keyclick, &keyclick_hardware, &keyclick_repeats);
+           &keyclick,
+#ifndef FIIO_X5
+           &keyclick_hardware,
+#endif
+           &keyclick_repeats);
 
 MENUITEM_SETTING(car_adapter_mode, &global_settings.car_adapter_mode, NULL);
 MENUITEM_SETTING(car_adapter_mode_delay, &global_settings.car_adapter_mode_delay, NULL);
 MAKE_MENU(car_adapter_mode_menu, ID2P(LANG_CAR_ADAPTER_MODE), 0, Icon_NOICON,
            &car_adapter_mode, &car_adapter_mode_delay);
+#ifndef FIIO_X5   /* no dock connector */
 MENUITEM_SETTING(iap_enabled, &global_settings.iap_enabled, NULL);
 /* Accessory Protocol off silences every accessory transport, iAP2 included,
  * so the rows that only shape what an accessory is told are hidden while it
@@ -539,6 +553,7 @@ MENUITEM_SETTING(serial_bitrate, &global_settings.serial_bitrate,
                  iap_only_callback);
 MENUITEM_SETTING(accessory_supply, &global_settings.accessory_supply, NULL);
 MENUITEM_SETTING(lineout_onoff, &global_settings.lineout_active, NULL);
+#endif
 #ifdef HAVE_COMPOSITE_VIDEO_OUT
 /* Turn On starts the picture with the format set below it, and nothing
  * saves it: a restart always comes back with the TV off. */
@@ -852,6 +867,7 @@ MAKE_MENU(usb_menu, ID2P(LANG_USB), 0, Icon_NOICON,
          );
 #endif /* FIIO_X5 */
 
+#ifndef FIIO_X5
 /* The dock connector's other pins, and the headphone jack's remote. */
 MAKE_MENU(accessories_menu, ID2P(LANG_ACCESSORIES), 0, Icon_NOICON,
             &lineout_onoff,
@@ -868,6 +884,7 @@ MAKE_MENU(accessories_menu, ID2P(LANG_ACCESSORIES), 0, Icon_NOICON,
             , &remote_track_skip
 #endif
          );
+#endif /* !FIIO_X5 */
 
 /* system_menu itself is built at the foot of this file, once the menus it
    gathers -- Startup/Shutdown, Language & Text -- have been defined. */
@@ -995,7 +1012,9 @@ MAKE_MENU(power_menu, ID2P(LANG_BATTERY_POWER), 0, Icon_System_menu,
             &backlight_menu,
             &poweroff,
             &sleep_timer_menu,
+#ifndef FIIO_X5
             &storage_menu,
+#endif
 #if BATTERY_CAPACITY_INC > 0
             &battery_capacity,
 #endif
@@ -1388,7 +1407,9 @@ MAKE_MENU(library_menu, ID2P(LANG_LIBRARY), 0, Icon_Playlist,
 MAKE_MENU(system_menu, ID2P(LANG_SYSTEM),
           0, Icon_System_menu,
             &usb_menu,
+#ifndef FIIO_X5
             &accessories_menu,
+#endif
             &shortcuts_replaces_quickscreen,
             &keyclick_menu,
             &limits_menu,

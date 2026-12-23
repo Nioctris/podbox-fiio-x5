@@ -32,7 +32,11 @@
 #define AB_QR_SIZE ((ABOUT_QR_N + 2 * AB_QR_QUIET) * AB_QR_PX)
 #define AB_TEXT_W  (LCD_WIDTH - 2 * AB_PAD - AB_GAP - AB_QR_SIZE)
 
+#ifdef FIIO_X5
+static const char ab_tagline[] = "PodBox for the FiiO X5.";
+#else
 static const char ab_tagline[] = "Rockbox, reworked for the iPod.";
+#endif
 static const char ab_licence[] = "GPL v2, no warranty.";
 
 static int ab_luma(unsigned c)

@@ -30,6 +30,7 @@
 static volatile unsigned int wheel_state;
 static volatile int wheel_phase;
 static volatile int wheel_steps;
+static volatile int wheel_edges;  /* for button_wheel_clicks() */
 static volatile bool button_device_ready;
 #ifdef FIIO_X5_HWSTUB_RECOVERY
 static volatile unsigned int hwstub_return_ticks;
@@ -55,6 +56,7 @@ static void wheel_sample(void)
     int delta = wheel_transition[(wheel_state << 2) | new_state];
 
     wheel_phase += delta;
+    wheel_edges -= delta;
     wheel_state = new_state;
 
     /* A mechanical detent is one complete four-edge quadrature cycle. Keep
@@ -73,6 +75,16 @@ static void wheel_sample(void)
         wheel_phase += 4;
     }
 
+}
+
+int button_wheel_clicks(void)
+{
+    int level = disable_irq_save();
+    int edges = wheel_edges;
+
+    wheel_edges = 0;
+    restore_irq(level);
+    return edges;
 }
 
 void button_init_device(void)

@@ -101,9 +101,11 @@ MENUITEM_SETTING_W_LABEL(backlight_timeout, &global_settings.backlight_timeout,
 MENUITEM_SETTING_W_LABEL(backlight_timeout_plugged,
                          &global_settings.backlight_timeout_plugged,
                          ID2P(LANG_BACKLIGHT_PLUGGED_IN), NULL);
+#ifndef FIIO_X5   /* no hold switch */
 MENUITEM_SETTING_W_LABEL(backlight_on_button_hold,
                          &global_settings.backlight_on_button_hold,
                          ID2P(LANG_BACKLIGHT_LOCKED), NULL);
+#endif
 MENUITEM_SETTING_W_LABEL(caption_backlight, &global_settings.caption_backlight,
                          ID2P(LANG_BACKLIGHT_TRACK_CHANGE), NULL);
 #if defined(HAVE_BACKLIGHT_FADING_INT_SETTING)
@@ -128,20 +130,26 @@ MENUITEM_FUNCTION(sel_backlight_mask, 0, ID2P(LANG_SETTINGS),
 MAKE_MENU(sel_backlight, ID2P(LANG_BACKLIGHT_EXEMPTIONS),
           NULL, Icon_NOICON, &bl_selective_actions, &sel_backlight_mask);
 
+#ifndef FIIO_X5   /* always sleeps soon after the backlight */
 MENUITEM_SETTING(lcd_sleep_after_backlight_off,
                  &global_settings.lcd_sleep_after_backlight_off, NULL);
+#endif
 
 /* Listed under Battery & Power, which general_settings.c builds -- hence
    exported. */
 MAKE_MENU(backlight_menu, ID2P(LANG_BACKLIGHT), NULL, Icon_NOICON,
           &backlight_timeout,
           &backlight_timeout_plugged,
+#ifndef FIIO_X5
           &backlight_on_button_hold,
+#endif
           &caption_backlight,
 #if defined(HAVE_BACKLIGHT_FADING_INT_SETTING)
           &backlight_fade_in, &backlight_fade_out,
 #endif
+#ifndef FIIO_X5
           &lcd_sleep_after_backlight_off,
+#endif
           &bl_filter_first_keypress,
           &sel_backlight);
 /* Listed under both Appearance and Battery & Power: it is how bright the

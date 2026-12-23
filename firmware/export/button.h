@@ -86,6 +86,12 @@ int wheel_status(void);
 void wheel_send_events(bool send);
 #endif
 
+#ifdef HAVE_WHEEL_CLICKS
+/* How far a wheel without a position has turned since the last call: about
+ * 96 to a turn, clockwise positive, apart from the events it sends */
+int button_wheel_clicks(void);
+#endif
+
 #ifdef HAVE_WHEEL_ACCELERATION
 int button_apply_acceleration(const unsigned int data);
 #endif

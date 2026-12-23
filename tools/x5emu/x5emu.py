@@ -305,6 +305,8 @@ def step_script():
     elif c[0]=='k': pressed=KEYS[c[1]]; pins[pressed]=1; until=tick+(int(c[2]) if len(c)>2 else 8)
     elif c[0] in 'ud':
         a=P(sym['wheel_steps']); u.mem_write(a,struct.pack('<i',1 if c[0]=='u' else -1)); until=tick+5
+        if 'wheel_edges' in sym: # what the games read: four edges a step, clockwise positive
+            a=P(sym['wheel_edges']); u.mem_write(a,struct.pack('<i',struct.unpack('<i',u.mem_read(a,4))[0]+(-4 if c[0]=='u' else 4)))
     elif c[0]=='p': u.mem_write(P(sym[c[1]]),struct.pack('<I',(int(c[2][1:])+tick if c[2][0]=='+' else int(c[2],0))&0xffffffff))   # +N: N ticks from now
     elif c[0]=='b': u.mem_write(P(sym[c[1]]),bytes([int(c[2],0)]))
     elif c[0]=='x': axp[int(c[1],0)]=int(c[2],0)

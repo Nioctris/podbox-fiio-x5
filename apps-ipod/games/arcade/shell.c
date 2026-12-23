@@ -47,6 +47,7 @@
 #include "widgets/splash.h"
 #include "root_menu.h"        /* GO_TO_* */
 #include "games/arcade/arcade.h"
+#include "games/arcade/panel.h"
 #include "games/arcade/shell.h"
 #include "games/arcade/shell_tracks.h"
 #include "games/arcade/shell_score.h"
@@ -666,7 +667,7 @@ static void sound_fill(void)
 }
 
 /* ---- present ---------------------------------------------------------------
- * The 160x120 screen fills the panel, each pixel two wide and two high;
+ * The 160x120 screen fills the panel, or its width (panel.h);
  * only rows drawn since the last present are converted, and they go to
  * the panel as one full-width band, the shape the 5G pushes cheapest. On
  * the 5G the band goes by DMA while the next tick runs, moved along by
@@ -674,6 +675,19 @@ static void sound_fill(void)
  * anything draws there again. */
 
 static uint32_t lut2[256];
+
+#if PANEL_TOP > 0
+/* The bars above and below the game, black: nothing else redraws them */
+static void present_bars(void)
+{
+    unsigned was = lcd_get_foreground();
+    lcd_set_foreground(LCD_BLACK);
+    lcd_fillrect(0, 0, LCD_WIDTH, PANEL_TOP);
+    lcd_fillrect(0, PANEL_Y(PANEL_H), LCD_WIDTH,
+                 LCD_HEIGHT - PANEL_Y(PANEL_H));
+    lcd_set_foreground(was);
+}
+#endif
 
 static uint16_t pack(uint32_t c)
 {
@@ -687,25 +701,34 @@ static void present_wait(void)
 #endif
 }
 
-#ifdef CPU_ARM
+#ifdef PANEL_FIVE_HALVES
+/* The pair of rows each lies in: two rows share a line of the panel */
+static void present_rows(const struct arcade_screen *s, int r0, int r1)
+{
+    int stride = (int)(FBADDR(0, 1) - FBADDR(0, 0));
+    for (int y = r0 & ~1; y <= r1; y += 2)
+        arcade_present_pair(s, lut2, (uint16_t *)FBADDR(0, PANEL_Y(y)),
+                            stride, y);
+}
+#elif defined(CPU_ARM)
 void present_row_arm(const uint8_t *src, uint32_t *d0, uint32_t *d1,
                      const uint32_t lut2[256], int n);
 
 /* arcade_present_rows(), each row in assembly (present_arm.S) */
-static void present_rows(const struct arcade_screen *s, void *fb, int stride,
-                         int r0, int r1)
+static void present_rows(const struct arcade_screen *s, int r0, int r1)
 {
+    int stride = (int)(FBADDR(0, 1) - FBADDR(0, 0));
     for (int y = r0; y <= r1; y++) {
-        uint16_t *row = (uint16_t *)fb + y * 2 * stride;
+        uint16_t *row = (uint16_t *)FBADDR(0, 0) + y * 2 * stride;
         present_row_arm(s->px + y * s->width, (uint32_t *)row,
                         (uint32_t *)(row + stride), lut2, s->width / 8);
     }
 }
 #else
-static void present_rows(const struct arcade_screen *s, void *fb, int stride,
-                         int r0, int r1)
+static void present_rows(const struct arcade_screen *s, int r0, int r1)
 {
-    arcade_present_rows(s, lut2, fb, stride, r0, r1);
+    arcade_present_rows(s, lut2, FBADDR(0, 0),
+                        (int)(FBADDR(0, 1) - FBADDR(0, 0)), r0, r1);
 }
 #endif
 
@@ -769,6 +792,9 @@ static bool row_changed(uint32_t *was, const uint32_t *now, int n)
 static void present(struct vm *vm, bool all)
 {
     const struct arcade_screen *s = arcade_screen(vm);
+#if PANEL_TOP > 0
+    bool bars = all;
+#endif
 
     if (s->palette_changed || all) {
         arcade_present_lut(s, lut2, pack);
@@ -795,8 +821,10 @@ static void present(struct vm *vm, bool all)
         sw1 = sweep + SWEEP_ROWS;
         sweep = sw1 >= s->height ? 0 : sw1;
     }
-    int stride = (int)(FBADDR(0, 1) - FBADDR(0, 0));
     int first = -1, last = -1;
+#ifdef PANEL_FIVE_HALVES
+    int pair = -1;              /* the last one converted */
+#endif
     for (int y = 0; y < s->height; y++) {
         bool dirty = y >= r0 && y <= r1, swept = y >= sw0 && y < sw1;
         if (!dirty && !swept)
@@ -812,7 +840,13 @@ static void present(struct vm *vm, bool all)
             present_wait();
             first = y;
         }
-        present_rows(s, FBADDR(0, 0), stride, y, y);
+#ifdef PANEL_FIVE_HALVES
+        if (y / 2 != pair)
+            present_rows(s, y, y);
+        pair = y / 2;
+#else
+        present_rows(s, y, y);
+#endif
         last = y;
     }
     /* the copy holds every row once a whole screen has gone */
@@ -820,11 +854,25 @@ static void present(struct vm *vm, bool all)
         seen_valid = false;
     else if (!compare && r0 == 0 && r1 == s->height - 1)
         seen_valid = true;
+#ifdef PANEL_FIVE_HALVES
+    /* whole pairs */
+    if (first >= 0) {
+        first &= ~1;
+        last |= 1;
+    }
+#endif
+#if PANEL_TOP > 0
+    if (bars) {
+        present_bars();
+        lcd_update();
+    } else
+#endif
     if (first >= 0) {
 #ifdef HAVE_LCD_UPDATE_ASYNC
         lcd_update_start(first * 2, (last - first + 1) * 2);
 #else
-        lcd_update_rect(0, first * 2, LCD_WIDTH, (last - first + 1) * 2);
+        lcd_update_rect(0, PANEL_Y(first), LCD_WIDTH,
+                        PANEL_LEN(last - first + 1));
 #endif
     }
     if (banner_ach >= 0)
@@ -836,6 +884,18 @@ static void present(struct vm *vm, bool all)
 
 static int last_wheel = -1;
 
+#ifdef HAVE_WHEEL_CLICKS
+/* A wheel that turns and has no position: its clicks not yet given to the
+ * game */
+static int wheel_turned;
+
+static bool wheel_moved(void)
+{
+    wheel_turned += button_wheel_clicks();
+    return wheel_turned != 0;
+}
+#endif
+
 /* The wheel's absolute position, 0-95, or -1 untouched; a build with no
  * position to read (the simulator) never has a finger on it. */
 static int wheel_position(void)
@@ -844,6 +904,16 @@ static int wheel_position(void)
     return wheel_status();
 #else
     return -1;
+#endif
+}
+
+/* A finger on the wheel, or a turn of one that cannot tell */
+static bool wheel_touched(void)
+{
+#ifdef HAVE_WHEEL_CLICKS
+    return wheel_moved();
+#else
+    return wheel_position() >= 0;
 #endif
 }
 
@@ -902,6 +972,11 @@ static unsigned buttons(struct vm *vm, int status)
 static int wheel_clicks(int pos)
 {
     int d = 0;
+#ifdef HAVE_WHEEL_CLICKS
+    wheel_moved();
+    d = wheel_turned;
+    wheel_turned = 0;
+#endif
     if (pos >= 0 && last_wheel >= 0) {
         d = pos - last_wheel;
         if (d > 48)
@@ -947,6 +1022,7 @@ static void take_screen(struct viewport *vp)
     lcd_clear_display();
     lcd_update();
     wheel_events(false);
+    wheel_clicks(-1);           /* turned before this is not the game's */
     hold_backlight(true);
     cpu_boost(true);
 }
@@ -1050,7 +1126,7 @@ static int host_frame(void *ctx, unsigned *held, int *wheel)
     if (status & BUTTON_MENU)   h |= ARCADE_MENU;
     *held = h;
     *wheel = wheel_clicks(pos);
-    if (status || pos >= 0) {
+    if (status || pos >= 0 || *wheel) {
         dialog_touched = current_tick;
         reset_poweroff_timer();
     }
@@ -1378,7 +1454,7 @@ static int hold_pause(struct vm *vm, bool idle)
             r = event(vm, b);
         else if (b & BUTTON_MULTIMEDIA)
             default_event_handler(b);
-        else if (b != BUTTON_NONE || wheel_position() >= 0)
+        else if (b != BUTTON_NONE || wheel_touched())
             idle = false;
     }
     cpu_boost(true);
@@ -1519,7 +1595,7 @@ static int run(const char *path, void *mem, size_t size)
         if (menu_held_long(button_status()))
             menu_pressed = true;
         /* a finger on the wheel counts, though it sends no events */
-        if (button_status() || wheel_position() >= 0) {
+        if (button_status() || wheel_touched()) {
             touched = current_tick;
             reset_poweroff_timer();
         } else if (TIME_AFTER(current_tick, touched + IDLE_PAUSE))
