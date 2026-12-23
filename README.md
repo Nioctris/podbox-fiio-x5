@@ -72,7 +72,9 @@ For everything else the interface does, see the
 [`docs/podbox`](docs/podbox). They are written for the iPod: its Menu button is the X5's **Back**,
 its Play button is **Shortcuts**.
 
-There are no ready-made packages yet: it has to be built.
+Ready-made packages are under
+[Releases](https://github.com/Nioctris/podbox-fiio-x5/releases): unpack one into the root of the
+card.
 
 ## Branches
 

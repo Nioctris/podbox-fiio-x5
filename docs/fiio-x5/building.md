@@ -22,7 +22,11 @@ export PATH=/path/to/toolchain/bin:$PATH
 ```
 
 It makes the directory anew and takes a minute or two. Everything for the card is then in
-`build-hw-fiiox5/card`; see [installing](installing.md).
+`build-hw-fiiox5/card`; see [installing](installing.md). To pack it for download:
+
+```sh
+python3 tools/x5_release/make_release.py build-hw-fiiox5/card NUMBER OUTDIR
+```
 
 `rockbox.x5` may be 0x2FC000 bytes at most, or it would run into the recovery stub.
 

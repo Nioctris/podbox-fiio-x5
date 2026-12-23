@@ -1,6 +1,6 @@
 # Changes in the FiiO X5 port
 
-Newest first. The numbers are those of the test builds; there are no releases yet. The original's
+Newest first. The numbers are those of the test builds; 31 is the first release. The original's
 changes are in [`docs/podbox/upgrade-notes.md`](../podbox/upgrade-notes.md).
 
 **31**

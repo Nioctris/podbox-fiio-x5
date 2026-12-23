@@ -8,7 +8,9 @@ the first card when **Shortcuts** is held at power-on, loads it into RAM and sta
 
 ## What you need
 
-- the `card` directory made by [the build](building.md), with `factory.x5` in it;
+- `podbox-fiio-x5-N.zip` from the
+  [releases](https://github.com/Nioctris/podbox-fiio-x5/releases), or the `card` directory made by
+  [the build](building.md), with `factory.x5` in it;
 - a card formatted as FAT32, for the first slot (TF1). exFAT is not read.
 
 `factory.x5` and `.rockbox` belong together: always copy both from the same build.
@@ -17,7 +19,8 @@ the first card when **Shortcuts** is held at power-on, loads it into RAM and sta
 
 1. If the card has a `.rockbox` directory from another Rockbox, rename it, for example to
    `.rockbox-old`. Its settings do not suit PodBox.
-2. Copy `card/.rockbox` and `card/factory.x5` to the root of the card.
+2. Unpack the archive into the root of the card, or copy `card/.rockbox` and `card/factory.x5`
+   there. `.rockbox` is hidden on Linux and macOS.
 3. Eject the card properly and put it in the first slot.
 4. Hold **Shortcuts** and switch the player on.
 
