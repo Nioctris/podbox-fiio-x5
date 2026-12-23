@@ -11,6 +11,7 @@
 #include "system.h"
 #include "usb.h"
 #include "power-fiio_x5.h"
+#include "usb-host-fiio_x5.h"
 #include "idle-fiio_x5.h"
 #include <string.h>
 
@@ -21,6 +22,9 @@
 #define AXP192_REG_SHUTDOWN         0x32
 #define AXP192_REG_CHARGE_CONTROL   0x33
 #define AXP192_REG_INTERNAL_TEMP    0x5e
+#define AXP192_REG_ADC_ENABLE1      0x82
+#define AXP192_ADC1_ACIN            0x20
+#define AXP192_ADC1_VBUS            0x08
 #define AXP192_REG_ADC_ENABLE2      0x83
 #define AXP192_REG_ADC_INPUT_RANGE  0x85
 #define AXP192_REG_GPIO0_CONTROL    0x90
@@ -336,7 +340,7 @@ static void charge_policy_step(void)
 #endif
              );
 
-    if (charge && current == FIIOX5_CURRENT_AUTO &&
+    if (!fiiox5_usb_supply_on && charge && current == FIIOX5_CURRENT_AUTO &&
         !charge_disabled && !limit_changed)
         return;
 
@@ -349,6 +353,11 @@ static void charge_policy_step(void)
     {
         charge = true;
         current = FIIOX5_CURRENT_AUTO;
+    }
+    if (fiiox5_usb_supply_on)
+    {
+        charge = false;
+        current = FIIOX5_CURRENT_100MA;
     }
 
     mutex_lock(&axp192_i2c_mutex);
@@ -473,6 +482,9 @@ unsigned int power_input_status(void)
 
     charge_policy_step();
 
+    if (fiiox5_usb_supply_on)
+        return input;
+
     if (axp192_read(AXP192_REG_POWER_STATUS, &status, 1) < 0)
         return input;
 
@@ -484,6 +496,33 @@ unsigned int power_input_status(void)
         input |= POWER_INPUT_USB_CHARGER;
 
     return input;
+}
+
+bool fiiox5_external_power(void)
+{
+    unsigned char status;
+
+    return axp192_read(AXP192_REG_POWER_STATUS, &status, 1) == 0 &&
+           (status & (AXP192_STATUS_AC_PRESENT | AXP192_STATUS_VBUS_PRESENT));
+}
+
+int fiiox5_usb_voltage(bool acin)
+{
+    const unsigned char channel = acin ? AXP192_ADC1_ACIN : AXP192_ADC1_VBUS;
+    unsigned char data[2], value;
+
+    if (axp192_read(AXP192_REG_ADC_ENABLE1, &value, 1) != 0)
+        return -1;
+    if (!(value & channel))
+    {
+        mutex_lock(&axp192_i2c_mutex);
+        axp192_write_unlocked(AXP192_REG_ADC_ENABLE1, value | channel);
+        mutex_unlock(&axp192_i2c_mutex);
+        sleep(HZ/10);
+    }
+    if (axp192_read(acin ? 0x56 : 0x5a, data, 2) != 0)
+        return -1;
+    return ((data[0] << 4) | (data[1] & 0x0f)) * 17 / 10;
 }
 
 bool charging_state(void)

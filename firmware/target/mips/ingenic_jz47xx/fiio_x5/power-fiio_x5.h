@@ -5,6 +5,8 @@
 #ifndef POWER_FIIO_X5_H
 #define POWER_FIIO_X5_H
 
+#include <stdbool.h>
+
 /* Same order as the choices in settings_list.c */
 enum
 {
@@ -24,5 +26,9 @@ void fiiox5_set_usb_charging(int policy);
 void fiiox5_set_usb_current(int policy);
 void fiiox5_power_restore(void); /* interrupts must be disabled */
 void fiiox5_charge_debug_state(int *state);
+/* Something on the socket's supply, from outside or from the player */
+bool fiiox5_external_power(void);
+/* On the power chip's VBUS or ACIN input, in mV; < 0 on an error */
+int fiiox5_usb_voltage(bool acin);
 
 #endif /* POWER_FIIO_X5_H */

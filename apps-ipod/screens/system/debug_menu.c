@@ -107,6 +107,10 @@
 #ifdef HAVE_USB_HOST_AUDIO
 #include "usb_host_audio.h"
 #endif
+#if defined(HAVE_USB_HOST) && defined(FIIO_X5)
+#include "usb-host-fiio_x5.h"
+#include "backlight.h"
+#endif
 #ifdef USB_ENABLE_AUDIO
 #include "../usbstack/usb_audio.h"
 #endif
@@ -1365,7 +1369,7 @@ static int usb_info_callback(int btn, struct gui_synclist *lists)
     simplelist_addline("Charge only: %s", r->power_only ? "YES" : "no");
     simplelist_addline("Host present: %s", usb_host_is_present() ? "Yes" : "No");
 
-#ifdef HAVE_USB_HOST
+#if defined(HAVE_USB_HOST) && !defined(FIIO_X5)
     const struct usb_drv_hw_info *hw = usb_drv_get_hw_info();
     simplelist_setline("Controller:");
     if (hw->nregs == 0)
@@ -1553,6 +1557,30 @@ static void usb_host_probe_dac_lines(void)
 }
 #endif
 
+#ifdef FIIO_X5
+/* What is new in the driver's journal, to the card */
+static void otg_save_journal(void)
+{
+    static size_t saved;
+    size_t len;
+    const char *journal = fiiox5_host_journal(&len);
+    int fd;
+
+    if (len < saved)
+        saved = 0;
+    if (len == saved)
+        return;
+    fd = open(ROCKBOX_DIR "/otg.txt", O_WRONLY|O_CREAT|O_APPEND, 0666);
+    if (fd < 0)
+        return;
+    if (saved == 0)
+        write(fd, "\n", 1);
+    if (write(fd, journal + saved, len - saved) == (ssize_t)(len - saved))
+        saved = len;
+    close(fd);
+}
+#endif
+
 /* The USB host probe: the controller turned round to be a host, and what
  * its root port sees. The port belongs to the probe from entry to exit, so
  * a cable does not start USB mode while this screen is open. */
@@ -1576,14 +1604,43 @@ static int usb_host_probe_callback(int btn, struct gui_synclist *lists)
         btn = ACTION_REDRAW;
 #endif
 
+#ifdef FIIO_X5
+    if (btn == ACTION_STD_OK)
+    {
+        fiiox5_host_retry();
+        btn = ACTION_REDRAW;
+    }
+#endif
+
     usb_drv_host_poll(&st);
     simplelist_reset_lines();
     if (!st.active)
     {
-        simplelist_addline("Starting...");
+#ifdef FIIO_X5
+        usb_set_host_probe(true);
+#endif
+        simplelist_addline(usb_get_mode() == USB_MODE_MASS_STORAGE ?
+                           "Not in the Files mode" : "Starting...");
         return btn == ACTION_NONE ? ACTION_REDRAW : btn;
     }
 
+#ifdef FIIO_X5
+    otg_save_journal();
+    backlight_on();
+    reset_poweroff_timer();
+
+    struct fiiox5_host_info x5;
+    fiiox5_host_get_info(&x5);
+    if (usb_host_get_enum()->result == 1)
+        simplelist_addline("Found: %s %s", usb_host_get_enum()->manufacturer,
+                           usb_host_get_enum()->product);
+    else
+        simplelist_addline("%s", x5.state);
+    simplelist_addline("OTG adapter: %s", x5.adapter ? "Yes" : "no");
+    simplelist_addline("Socket: %d mV (ACIN %d mV)", x5.vbus_mv, x5.acin_mv);
+    simplelist_addline("Battery: %d mA", x5.drain_ma);
+    simplelist_addline("Way: %s, board %s", x5.way, x5.board);
+#endif
     simplelist_addline("Host mode: %s", st.host_mode ? "Yes" : "NO");
     simplelist_addline("VBUS: %s", st.vbus ? "Yes" : "no");
     simplelist_addline("Connected: %s", st.connected ? "YES" : "no");
@@ -1617,13 +1674,23 @@ static int usb_host_probe_callback(int btn, struct gui_synclist *lists)
     return btn == ACTION_NONE ? ACTION_REDRAW : btn;
 }
 
+#ifdef FIIO_X5
+bool usb_otg_test_screen(void)
+#else
 static bool dbg_usb_host_probe(void)
+#endif
 {
     struct simplelist_info info;
     bool ret;
 
     usb_set_host_probe(true);
-    simplelist_info_init(&info, "USB Host Probe", 0, NULL);
+    simplelist_info_init(&info, 
+#ifdef FIIO_X5
+                         "USB OTG Test"
+#else
+                         "USB Host Probe"
+#endif
+                        , 0, NULL);
     info.action_callback = usb_host_probe_callback;
     info.scroll_all = true;
     info.timeout = HZ/2;
@@ -1636,6 +1703,12 @@ static bool dbg_usb_host_probe(void)
         return ret;
 #endif
     usb_set_host_probe(false);
+#ifdef FIIO_X5
+    /* After 5V is off, so that this is in it too */
+    for (int i = 0; i < 30 && usb_host_probe_active(); i++)
+        sleep(HZ/10);
+    otg_save_journal();
+#endif
     return ret;
 }
 #endif /* HAVE_USB_HOST */
@@ -2112,7 +2185,7 @@ static const struct {
 #ifdef HAVE_USBSTACK
         { "USB info", dbg_usb_info, false, NULL },
         { "USB log", dbg_usb_log, false, NULL },
-#ifdef HAVE_USB_HOST
+#if defined(HAVE_USB_HOST) && !defined(FIIO_X5)
         { "USB host probe", dbg_usb_host_probe, false, NULL },
 #endif
 #endif

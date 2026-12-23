@@ -1459,6 +1459,8 @@ Lyre prototype 1 */
 #if CONFIG_USBOTG == USBOTG_ARC || CONFIG_USBOTG == USBOTG_DESIGNWARE
 #define HAVE_USB_HOST
 #define HAVE_USB_HOST_AUDIO
+#elif defined(FIIO_X5_USB_MODE_SELECTOR)
+#define HAVE_USB_HOST
 #endif
 
 #endif /* BOOTLOADER */

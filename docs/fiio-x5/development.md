@@ -37,6 +37,9 @@ sh ../tools/x5emu/mkcard.sh /tmp/x5emu/card.img card ~/some-music
 OPT="--usb --audio --marks" sh ../tools/x5emu/run.sh "w:2500,s:menu,d,w:30,k:SELECT,w:200,s:music"
 ```
 
+`X5_OTG=0` puts a flash drive on an OTG adapter; `h:22` in the script plugs the adapter in and `l:22`
+pulls it out. The faults it can have are listed in `x5otg.py`.
+
 Screenshots go to `/tmp/x5emu/emu/a`. In the script, `w:N` waits N ticks of 10 ms, `k:BUTTON[:N]`
 presses a button, `u` and `d` turn the wheel, and `s:NAME` takes a screenshot. `run.sh` starts it
 through [uv](https://docs.astral.sh/uv/), which fetches Unicorn.
@@ -62,5 +65,6 @@ Others write to the hardware. Read `debug-fiio_x5.c` before using one you do not
 
 - lowering the processor's clock, or suspending it, when idle;
 - 24-bit output, 176.4 and 192 kHz, S/PDIF;
-- USB host mode (OTG): the processor has it, but whether the X5's connector can supply 5 V is not
-  known.
+- USB host mode (OTG). The connector can supply 5 V: the stock firmware used flash drives from 2.0 to
+  2.6. There is a driver, `usb-host-fiio_x5.c`, and a test screen, System → USB OTG Test, which keeps
+  a journal in `/.rockbox/otg.txt`. Not tried on the player yet; flash drives and DACs are to follow.

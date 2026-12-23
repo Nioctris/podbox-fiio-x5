@@ -18,4 +18,9 @@ int  debug_menu(void);
  * ordinary exit or for a label that names no screen. */
 bool run_debug_screen(char* screen);
 
+#ifdef FIIO_X5
+/* The player as a USB host: what is on the OTG adapter */
+bool usb_otg_test_screen(void);
+#endif
+
 #endif

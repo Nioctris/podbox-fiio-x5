@@ -455,10 +455,24 @@ MENUITEM_FUNCTION(bg_task_info, MENU_FUNC_CHECK_RETVAL,
                   ID2P(LANG_BG_TASK_INFO),
                   bg_task_info_item, NULL, Icon_NOICON);
 
+#if defined(FIIO_X5) && defined(HAVE_USB_HOST)
+static int usb_otg_test_item(void)
+{
+    return usb_otg_test_screen() ? MENU_ATTACHED_USB : 0;
+}
+
+MENUITEM_FUNCTION(usb_otg_test, MENU_FUNC_CHECK_RETVAL, "USB OTG Test",
+                  usb_otg_test_item, NULL, Icon_System_menu);
+#endif
+
 MAKE_MENU(info_menu, ID2P(LANG_SYSTEM), 0, Icon_System_menu,
           &show_about_item, &show_info_item, &show_credits_item,
           &bg_task_info, &show_license_item,
-          &debug_menu_item);
+          &debug_menu_item
+#if defined(FIIO_X5) && defined(HAVE_USB_HOST)
+          , &usb_otg_test
+#endif
+          );
 
 MENUITEM_FUNCTION(main_menu_config_item, 0, ID2P(LANG_MAIN_MENU_SETTINGS),
                   main_menu_config, NULL, Icon_NOICON);

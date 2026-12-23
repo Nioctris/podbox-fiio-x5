@@ -35,10 +35,11 @@ regs={}; pins={}; log=[]; unknown={}
 tick=0; dma=None; pcm=0; pcmsum=0; stats={'rd':0,'wr':0,'upd':0,'slide':0}
 OSTB=0
 acc={}
-usb=None
+usb=otg=None
+hostmode=lambda: u.mem_read(P(sym['host_active']),1)[0]
 def rd(uc,off,size,base):
     a=base+off
-    if usb and 0x13440000<=a<0x13441000: return usb.rd(a&0xfff,size)
+    if usb and 0x13440000<=a<0x13441000: return (otg if otg and hostmode() else usb).rd(a&0xfff,size)
     if 0x10010000<=a<0x10010600 and (a&0xff)==0:
         port=(a-0x10010000)>>8; v=0xffffffff
         for p in pins:
@@ -56,7 +57,7 @@ def rd(uc,off,size,base):
 def wr(uc,off,size,val,base):
     global dma
     a=base+off
-    if usb and 0x13440000<=a<0x13441000: usb.wr(a&0xfff,size,val); return
+    if usb and 0x13440000<=a<0x13441000: (otg if otg and hostmode() else usb).wr(a&0xfff,size,val); return
     if '--audio' in sys.argv and (a<0x10000100 or 0x10020000<=a<0x10021000 or 0x13420300<=a<0x13420400) and tick<3000:
         seq.write('t%d %x=%x %s\n'%(tick,a,val,where(R(PC)).split()[1].split('+')[0]))
     if '--audio' in sys.argv:
@@ -309,6 +310,8 @@ def step_script():
             a=P(sym['wheel_edges']); u.mem_write(a,struct.pack('<i',struct.unpack('<i',u.mem_read(a,4))[0]+(-4 if c[0]=='u' else 4)))
     elif c[0]=='p': u.mem_write(P(sym[c[1]]),struct.pack('<I',(int(c[2][1:])+tick if c[2][0]=='+' else int(c[2],0))&0xffffffff))   # +N: N ticks from now
     elif c[0]=='b': u.mem_write(P(sym[c[1]]),bytes([int(c[2],0)]))
+    elif c[0]=='h': pins[int(c[1])]=1        # a pin low until l:PIN
+    elif c[0]=='l': pins.pop(int(c[1]),None)
     elif c[0]=='x': axp[int(c[1],0)]=int(c[2],0)
     elif c[0]=='r': print('tick',tick,'words',c[1],[hex(w32(sym[c[1]]+4*i)) for i in range(int(c[2]))])
     elif c[0]=='s': shot(c[1]); print('shot %s tick %d real %.1fs'%(c[1],tick,time.time()-T0),dict(stats),'pcm',pcm,'bytes sum',pcmsum)
@@ -318,6 +321,8 @@ def onwait(uc,a,sz,d): waiting[0]=a+4; uc.emu_stop()
 m=bytes(u.mem_read(0x4000,0x280000)); o=-1
 while (o:=m.find(struct.pack('<I',0x42000020),o+1))>=0:
     if o%4==0: u.hook_add(UC_HOOK_CODE,onwait,None,0x80004000+o,0x80004000+o)
+if 'X5_OTG' in os.environ:
+    import x5otg; otg=x5otg.Otg(regs,acc,pins,axp,lambda m:print('  t%d %s'%(tick,m)))
 KEYS={'POWER': 59, 'SELECT': 171, 'SHORTCUT': 123, 'BACK': 137, 'PREV': 113, 'NEXT': 136, 'VOL_UP': 95, 'VOL_DOWN': 93}
 flush=[0]; trace=os.open(out+'/trace.txt',os.O_CREAT|os.O_WRONLY|os.O_TRUNC); lastcodec=['']
 def oncodec(uc,a,sz,d): lastcodec[0]=(lastcodec[0]+' '+rdstr(R(A0)))[-300:]
@@ -365,6 +370,7 @@ while not dead and time.time()-T0<LIMIT:
     if usb:
         for _ in range(USTEP):
             usb.step()
+            if otg: otg.step()
             if usb.irq(): call(sym['OTG'])
         uslice+=1
         if uslice%UDIV: continue

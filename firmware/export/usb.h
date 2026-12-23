@@ -123,6 +123,7 @@ enum
     USB_MODE_CHANGED,        /* Event - detach and enumerate the selected class */
     USB_PARK,                /* Event - transceiver off, nobody is there */
     USB_UNPARK,              /* Event - external power is back */
+    USB_HOST_SWITCH,         /* Event - start or stop being a host */
     USB_MODE_TEARDOWN,       /* Event - retire the old core after soft detach */
 #endif
     USB_HOST_PROBE,          /* Event - data: port to the host probe or back */

@@ -4,6 +4,8 @@ Newest first. The numbers are those of the test builds; there are no releases ye
 changes are in [`docs/podbox/upgrade-notes.md`](../podbox/upgrade-notes.md).
 
 **21**
+- System → USB OTG Test: the player as a USB host. It switches 5 V on for a device on an OTG adapter
+  and shows what the device says about itself. Nothing uses the device yet. Not tried on the player.
 - One script builds everything for the card, `factory.x5` included.
 - The About screen says that this is an unofficial port and links to it.
 

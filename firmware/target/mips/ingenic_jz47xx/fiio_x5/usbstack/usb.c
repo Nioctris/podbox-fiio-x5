@@ -171,6 +171,9 @@ static struct timeout usb_mode_teardown_timeout;
 /* Off until external power appears */
 static volatile bool usb_parked;
 static bool usb_parking;
+/* The host probe: only while parked */
+static volatile bool usb_host_wanted;
+static volatile bool usb_host_on;
 
 static int usb_mode_teardown_callback(struct timeout *tmo)
 {
@@ -206,6 +209,19 @@ void fiiox5_usb_park(bool park)
                !exclusive_storage_requested && !exclusive_storage_enabled :
                usb_parked)
         queue_post(&usb_queue, park ? USB_PARK : USB_UNPARK, 0);
+}
+
+void usb_set_host_probe(bool on)
+{
+    if (on == usb_host_wanted && on == usb_host_on)
+        return;
+    usb_host_wanted = on;
+    queue_post(&usb_queue, USB_HOST_SWITCH, 0);
+}
+
+bool usb_host_probe_active(void)
+{
+    return usb_host_on;
 }
 
 bool fiiox5_usb_parked(void)
@@ -686,12 +702,37 @@ static void NORETURN_ATTR usb_thread(void)
 
 #ifdef FIIO_X5_USB_MODE_SELECTOR
         case USB_UNPARK:
-            if (usb_parked)
+            if (usb_parked && !usb_host_on && !usb_host_wanted)
             {
                 usb_parked = false;
                 queue_post(&usb_queue, USB_INSERTED, 0);
             }
             break;
+
+        case USB_HOST_SWITCH:
+            if (usb_host_wanted == usb_host_on)
+                break;
+            if (!usb_host_wanted)
+            {
+                usb_drv_host_stop();
+                fiiox5_usb_phy(false);
+                usb_host_on = false;
+                queue_post(&usb_queue, USB_UNPARK, 0);
+                break;
+            }
+            if (usb_parked)
+            {
+                usb_drv_host_start();
+                usb_host_on = true;
+                break;
+            }
+            /* Parks first; the teardown comes back here. The screen asks
+             * again if a change of mode was under way. */
+            if (usb_parking || usb_state != USB_INSERTED ||
+                usb_mode == USB_MODE_MASS_STORAGE)
+                break;
+            usb_parking = true;
+            goto detach;
 
         case USB_PARK:
             if (usb_state != USB_INSERTED ||
@@ -701,6 +742,12 @@ static void NORETURN_ATTR usb_thread(void)
             goto detach;
 
         case USB_MODE_CHANGED:
+            if (usb_host_on)
+            {
+                usb_drv_host_stop();
+                usb_host_on = false;
+            }
+            usb_host_wanted = false;
             usb_parking = usb_parked = false;
         detach:
             /* Disconnect hardware before class teardown. This prevents the
@@ -725,6 +772,8 @@ static void NORETURN_ATTR usb_thread(void)
                 usb_parking = false;
                 fiiox5_usb_phy(false);
                 usb_parked = true;
+                if (usb_host_wanted)
+                    queue_post(&usb_queue, USB_HOST_SWITCH, 0);
                 break;
             }
             timeout_register(&usb_mode_reconnect_timeout,

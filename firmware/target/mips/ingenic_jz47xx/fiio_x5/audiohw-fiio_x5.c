@@ -11,6 +11,7 @@
 #include "i2c.h"
 #include "kernel.h"
 #include "pcm1792.h"
+#include "usb-host-fiio_x5.h"
 #include "idle-fiio_x5.h"
 #ifdef FIIO_X5_USB_AUDIO_DIRECT_24
 #include "pcm-fiio-x5-direct.h"
@@ -76,7 +77,9 @@ static void analog_power_restore(void)
         i2c_write(AXP192_ADDR, write_buf, 2);
     }
 
-    __gpio_clear_pin(GPIO_ANALOG_POWER);
+    /* A USB device may be fed from the same supply */
+    if (!fiiox5_usb_supply_on)
+        __gpio_clear_pin(GPIO_ANALOG_POWER);
 }
 
 void pcm1792_set_ml_dir(const int dir)
