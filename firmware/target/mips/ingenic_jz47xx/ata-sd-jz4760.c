@@ -1996,3 +1996,38 @@ int sd_event(long id, intptr_t data)
 
     return rc;
 }
+
+#ifdef FIIO_X5
+/* For another start of the player: nobody uses the cards any more */
+void fiiox5_sd_hold(void)
+{
+    mutex_lock(&sd_mtx[SD_SLOT_1]);
+    mutex_lock(&sd_mtx[SD_SLOT_2]);
+}
+
+/* After that, with interrupts off: both cards lose their
+ * supply, and no pin feeds them meanwhile. Whoever comes next switches it on. */
+void fiiox5_sd_quiet(void)
+{
+    static const unsigned int gate[] = { CLKGR0_MSC0, CLKGR0_MSC1 };
+
+    for (unsigned int n = 0; n < ARRAYLEN(gate); n++)
+    {
+        if (REG_CPM_CLKGR0 & gate[n])
+            continue;
+        REG_MSC_STRPCL(n) = MSC_STRPCL_CLOCK_CONTROL_STOP;
+        for (int i = 0; i < 1000 && (REG_MSC_STAT(n) & MSC_STAT_CLK_EN); i++)
+            udelay(10);
+    }
+    REG_GPIO_PXDIRC(3) = 0x03f00000;
+    REG_GPIO_PXPES(3)  = 0x03f00000;
+    REG_GPIO_PXSELC(3) = 0x03f00000;
+    REG_GPIO_PXFUNC(3) = 0x03f00000;
+    REG_GPIO_PXDIRC(4) = 0x30f00000;
+    REG_GPIO_PXPES(4)  = 0x30f00000;
+    REG_GPIO_PXSELC(4) = 0x30f00000;
+    REG_GPIO_PXFUNC(4) = 0x30f00000;
+    REG_GPIO_PXDATC(FIIO_X5_SD_POWER_PORT) = FIIO_X5_SD_POWER_MASK;
+    mdelay(100);
+}
+#endif

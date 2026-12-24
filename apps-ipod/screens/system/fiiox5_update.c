@@ -15,6 +15,9 @@
  * before any of them is in use, and does that again after a loss of power: to
  * move a file is several writes on FAT, and one can get lost between them. The
  * internal memory is not touched.
+ *
+ * Both restarts start factory.x5 from the RAM (restart-fiio_x5.c). Where that
+ * cannot be, the boot loader does it, and that wants the Shortcuts button.
  ****************************************************************************/
 
 #include "config.h"
@@ -39,8 +42,10 @@
 #include "misc.h"
 #include "mv.h"
 #include "powermgmt.h"
+#include "restart-fiio_x5.h"
 #include "rbpaths.h"
 #include "widgets/splash.h"
+#include "sound.h"
 #include "system.h"
 #include "system/ed25519_verify.h"
 #include "system/sha256.h"
@@ -155,6 +160,84 @@ static char *next_line(char **at)
     if (end)
         *end = '\0';
     return line;
+}
+
+/** The restart **/
+
+/* The boot loader's encoding: XOR with the low bytes of the first primes */
+#define KEY_LENGTH   172
+
+static void decode(uint8_t *p, uint32_t size)
+{
+    uint8_t key[KEY_LENGTH];
+
+    for (int n = 2, found = 0; found < KEY_LENGTH; n++)
+    {
+        int d = 2;
+
+        while (d * d <= n && n % d)
+            d++;
+        if (d * d > n)
+            key[found++] = n;
+    }
+    for (uint32_t i = 0; i < size; i++)
+        p[i] ^= key[i % KEY_LENGTH];
+}
+
+/* Brings /factory.x5 to where fiiox5_restart() takes it from. That it is one is
+ * seen from its size and from the recovery stub at its end, the same in all of
+ * them. The code at its start then checks the program, as at every start, but
+ * can only stop there: so all of it is read a second time here. */
+static bool load_player(void)
+{
+    static const uint8_t stub[32] = {
+        0xe3, 0x02, 0xfe, 0x3e, 0x3a, 0x63, 0x13, 0xb4,
+        0xcb, 0x38, 0xf8, 0x34, 0x4c, 0x12, 0x27, 0x68,
+        0x04, 0x38, 0x8e, 0xed, 0x80, 0x46, 0x95, 0x6b,
+        0xc6, 0x66, 0xa4, 0x03, 0x84, 0x0b, 0x09, 0xd5,
+    };
+    uint8_t *image = FIIOX5_RESTART_IMAGE, digest[32];
+    struct sha256_ctx c;
+    int fd = open("/factory.x5", O_RDONLY);
+    bool ok = fd >= 0 && lseek(fd, 0, SEEK_END) == (off_t)FIIOX5_FACTORY_SIZE;
+
+    fiiox5_restart_arm(false);
+    for (int pass = 0; ok && pass < 2; pass++)
+    {
+        ok = lseek(fd, 0, SEEK_SET) == 0;
+        for (uint32_t at = 0; ok && at < FIIOX5_FACTORY_SIZE; at += PIECE)
+        {
+            int n = MIN(FIIOX5_FACTORY_SIZE - at, PIECE);
+
+            ok = read(fd, piece, n) == n;
+            if (ok && !pass)
+                memcpy(image + at, piece, n);
+            else if (ok)
+                ok = !memcmp(image + at, piece, n);
+        }
+    }
+    if (fd >= 0)
+        close(fd);
+    if (!ok)
+        return false;
+    decode(image, FIIOX5_FACTORY_SIZE);
+    sha256_init(&c);
+    sha256_update(&c, image + FIIOX5_FACTORY_STUB,
+                  FIIOX5_FACTORY_SIZE - FIIOX5_FACTORY_STUB);
+    sha256_final(&c, digest);
+    if (memcmp(digest, stub, sizeof(stub)))
+        return false;
+    fiiox5_restart_arm(true);
+    return true;
+}
+
+void fiiox5_restart_player(void)
+{
+    splash(0, "Restarting PodBox");
+    if (load_player())
+        sys_reboot();
+    else
+        splash(3 * HZ, "factory.x5 cannot be read");
 }
 
 /** The change at boot **/
@@ -313,6 +396,13 @@ void fiiox5_update_finish(void)
     log_line("installed", list);
     lcd_clear_display();
     lcd_putsf(0, 0, "podbox%d is installed", to);
+    lcd_puts(0, 1, "Restarting...");
+    lcd_update();
+    if (load_player())
+    {
+        audiohw_close();
+        fiiox5_restart();
+    }
     lcd_puts(0, 1, "Hold Shortcuts (upper left)");
     lcd_puts(0, 2, "until the player starts");
     lcd_update();
@@ -618,8 +708,12 @@ static bool battery_ok(void)
 static void restart(void)
 {
     backlight_on();
-    splash(0, "Hold Shortcuts (upper left) until the player starts");
-    wait_shortcuts();
+    splash(0, "Restarting to install");
+    if (!load_player())
+    {
+        splash(0, "Hold Shortcuts (upper left) until the player starts");
+        wait_shortcuts();
+    }
     sys_reboot();
 }
 

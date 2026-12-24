@@ -89,7 +89,7 @@ class Otg:
         func=s.bit(0x10010440,10); high=s.bit(0x10010410,10) and s.bit(0x10010460,10)
         lit=bool(s.bit(0x10010210,28) and (s.ses and func or high))
         if lit!=s.lit:
-            s.lit=lit; s.log('otg: 5V %s'%('on' if lit else 'off'))
+            s.lit=lit; s.log('otg: 5V %s (session %d, controller %d, by hand %d)'%('on' if lit else 'off',s.ses,func,high))
             if lit and s.axp[0]&0xa0: s.log('otg: BAD 5V AGAINST EXTERNAL POWER')
             if lit and 22 not in s.pins: s.log('otg: BAD 5V WITHOUT ADAPTER')
             s.axp[0]=s.axp[0]&~0x20|(0x20 if lit else 0); s.wait=0

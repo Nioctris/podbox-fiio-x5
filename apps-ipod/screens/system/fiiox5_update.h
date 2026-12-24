@@ -11,7 +11,7 @@
 #include <stdbool.h>
 
 /* The number of this build: podboxN. An update is offered when its is higher */
-#define FIIOX5_BUILD 38
+#define FIIOX5_BUILD 39
 
 /* At boot, once the cards are mounted and before a file of the program is
  * read: puts the files of an update in their places and restarts */
@@ -23,5 +23,9 @@ bool fiiox5_update_poll(void);
 
 /* System > Update. True when USB was connected. */
 bool fiiox5_update_screen(void);
+
+/* System > Restart PodBox: without a reset, so that the boot loader does not
+ * start the stock firmware. Reboot does. */
+void fiiox5_restart_player(void);
 
 #endif

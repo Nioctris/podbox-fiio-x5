@@ -33,6 +33,7 @@
 #include "usb.h"
 #if defined(FIIO_X5) && !defined(SIMULATOR)
 #include "idle-fiio_x5.h"
+#include "restart-fiio_x5.h"
 #endif
 #include "powermgmt.h"
 #include "backlight.h"
@@ -1133,6 +1134,10 @@ void shutdown_hw(enum shutdown_type sd_type)
         break;
 
     case SHUTDOWN_REBOOT:
+#if defined(FIIO_X5) && !defined(BOOTLOADER) && !defined(SIMULATOR)
+        if (fiiox5_restart_armed())
+            fiiox5_restart();
+#endif
         system_reboot();
         break;
     }
@@ -1207,6 +1212,9 @@ void cancel_shutdown(void)
 #endif
 
     shutdown_timeout = 0;
+#if defined(FIIO_X5) && !defined(BOOTLOADER) && !defined(SIMULATOR)
+    fiiox5_restart_arm(false);
+#endif
 #ifdef HAVE_IDLE_SLEEP
     backlight_shutdown_cancelled();
 #endif

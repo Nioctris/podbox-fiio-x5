@@ -2115,6 +2115,7 @@ target/mips/ingenic_jz47xx/fiio_x5/lag-fiio_x5.c
 target/mips/ingenic_jz47xx/fiio_x5/lcd-fiio-x5.c
 target/mips/ingenic_jz47xx/fiio_x5/podbox-fiio_x5.c
 target/mips/ingenic_jz47xx/fiio_x5/power-fiio_x5.c
+target/mips/ingenic_jz47xx/fiio_x5/restart-fiio_x5.c
 #ifdef FIIO_X5_PLL172_DIAGNOSTIC
 target/mips/ingenic_jz47xx/fiio_x5/pll172-diag-fiio-x5.c
 #endif

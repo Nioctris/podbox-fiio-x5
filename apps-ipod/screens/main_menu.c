@@ -192,6 +192,15 @@ static int update_item_fn(void)
 
 MENUITEM_FUNCTION(update_item, MENU_FUNC_CHECK_RETVAL, "Update",
                   update_item_fn, NULL, Icon_System_menu);
+
+static int restart_item_fn(void)
+{
+    fiiox5_restart_player();
+    return 0;
+}
+
+MENUITEM_FUNCTION(restart_item, 0, "Restart PodBox",
+                  restart_item_fn, NULL, Icon_System_menu);
 #endif
 
 static int signal_path_item_fn(void)
@@ -211,7 +220,7 @@ MAKE_MENU(info_menu, ID2P(LANG_SYSTEM), 0, Icon_System_menu,
           , &usb_otg_test
 #endif
 #if defined(FIIO_X5) && defined(HAVE_USB_HOST) && !defined(SIMULATOR)
-          , &update_item
+          , &update_item, &restart_item
 #endif
           );
 

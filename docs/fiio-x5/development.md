@@ -62,6 +62,16 @@ lists them. Some that only read:
 
 Others write to the hardware. Read `debug-fiio_x5.c` before using one you do not know.
 
+## Restart without a reset
+
+After a reset the boot loader starts the stock firmware unless Shortcuts is held. `fiiox5_restart()`
+in `restart-fiio_x5.c` does without it: `factory.x5` is decoded into RAM that nothing uses (from
+0x82400000), the display controller, DMA, interrupts, cards and the socket are stopped by hand, and a
+few instructions outside of it all copy it to 0x80001000 and jump there. What the drivers need for that
+is in `fiiox5_lcd_quiet()`, `fiiox5_sd_quiet()` and `fiiox5_power_hold()`. On the JZ4760 PXFLGC is
+PXDATS as well: never clear the flags of a whole port. The emulator follows the jump, if the program is
+the same one.
+
 ## Updates from a drive
 
 `tools/x5_update/make_update.py CARD NUMBER OUT.x5u` packs a build. The player finds it on a drive on

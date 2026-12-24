@@ -292,4 +292,18 @@ if 'lcd_sleep' in sym:
     d.call('lcd_sleep'); lose(d); d.call('fiiox5_lcd_gpio_delay', 0); d.draw(0, 0, W, 40); d.call('fiiox5_lcd_emergency_update'); d.check('panic screen from sleep')
     d = boot('end'); d.u.hook_add(UC_HOOK_CODE, d.stub, None, sym['send_event'], sym['send_event']); d.call('fiiox5_lcd_gpio_delay', 0)
     d.call('lcd_sleep'); lose(d); d.hang = True; d.draw(0, 0, W, H); d.call('lcd_awake'); d.err.clear(); d.check('controller stuck at waking: picture by GPIO')
+# The player starts itself again (fiiox5_restart): the RAM is new, the hardware stays as it was
+def again(d, tag):
+    d.call('fiiox5_lcd_quiet')
+    ck(tag + ': controller off and free, first clock back, mark masked', not d.lcd[0x30] & 8 and not d.busy and d.cpm[0x64] == 0x18 and not d.err, d.err[:2])
+    e = Dev(); e.fetch = d.fetch; e.lcd = dict(d.lcd); e.cpm = dict(d.cpm); e.port = {q: list(v) for q, v in d.port.items()}; e.p = d.p
+    e.lcd[0x40] = e.lcd[0x50] = 0xdead000                    # what was there is overwritten
+    e.call('lcd_set_viewport', 0); e.call('lcd_init_device')
+    ck('  DMA at once, two buffers, sync on', (e.r('lcd_bus') & 0xff) == 2 and e.r('lcd_dma_double') & 0xff == 1 and e.r('lcd_sync') & 0xff == 1 and e.cpm[0x64] == 13); e.check('  black, no noise')
+    e.draw(0, 0, W, H); e.call('lcd_update'); e.check('  picture'); storm(e, '  random updates', 8); return e
+if 'fiiox5_lcd_quiet' in sym:
+    for mode in ('start', 'end', 'early'):
+        d = again(again(boot(mode), f'restart ({mode})'), '  and once more')
+    d = boot('end'); d.long = (90,); [(d.draw(0, 0, W, 50), d.call('lcd_update_rect', 0, 0, W, 50)) for _ in range(2)]; again(d, 'restart with a frame on its way and one in line')
+    d = boot('end'); d.u.hook_add(UC_HOOK_CODE, d.stub, None, sym['send_event'], sym['send_event']); d.call('lcd_sleep'); lose(d); again(d, 'restart while the panel sleeps')
 print('ALL OK' if not bad else f'{bad} FAILED'); sys.exit(bool(bad))

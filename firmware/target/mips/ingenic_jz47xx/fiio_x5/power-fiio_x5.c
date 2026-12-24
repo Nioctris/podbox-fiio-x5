@@ -13,6 +13,7 @@
 #include "power-fiio_x5.h"
 #include "usb-host-fiio_x5.h"
 #include "idle-fiio_x5.h"
+#include "restart-fiio_x5.h"
 #include <string.h>
 
 #define AXP192_ADDR                 0x34
@@ -401,6 +402,12 @@ static void charge_policy_step(void)
     }
 
     mutex_unlock(&axp192_i2c_mutex);
+}
+
+/* Not to be stopped in the middle of a transfer: the chip would hold the bus */
+void fiiox5_power_hold(void)
+{
+    mutex_lock(&axp192_i2c_mutex);
 }
 
 /* Undo the above on the way out, with interrupts disabled. The PMIC keeps its

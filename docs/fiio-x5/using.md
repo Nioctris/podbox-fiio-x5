@@ -19,6 +19,7 @@ On every screen:
 
 - **Shortcuts + Power**, held: restart. Keep Shortcuts held to come back to PodBox, let go for the
   stock firmware.
+- **System → Restart PodBox**: the same without holding a button. If the player hangs at it, press RESET.
 - **Select + Shortcuts + Back**, held for a second: stop in recovery mode.
 
 ## USB modes

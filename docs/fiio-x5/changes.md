@@ -3,6 +3,18 @@
 Newest first. The numbers are those of the test builds; 31 is the first release. The original's
 changes are in [`docs/podbox/upgrade-notes.md`](../podbox/upgrade-notes.md).
 
+**39**
+- System → Restart PodBox starts it again without the Shortcuts button: `factory.x5` is loaded into the
+  RAM and started from there, with no reset. An update restarts that way too, both times. Reboot still
+  is a reset, and leads to the stock firmware unless Shortcuts is held.
+
+**38**
+- An update that appears on the drive while it is plugged in is found.
+
+**37**
+- An update keeps the short name of `factory.x5` on the card. The boot loader did not find the file
+  after the first one.
+
 **35**
 - Updates from a drive on the OTG adapter: the main menu offers a newer build, System → Update
   installs one and goes back to the build before. Packages are signed, only files that differ are

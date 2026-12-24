@@ -94,6 +94,7 @@ def wr(uc,off,size,val,base):
             o=a&0x3f
             if o in(8,12): old=acc.get(4,(0,0)); acc[4]=(old[0]|val if o==8 else old[0]&~val,old[1]|val)
     if a==0x10003000+0x3c: regs[a]=val|0x80000000; return
+    if 0x10010000<=a<0x10010600 and a&0xff in (0x14,0x18) and bin(val).count('1')>16: print('!! BAD: port %d, %d pins at once set %s, at'%((a-0x10010000)>>8,bin(val).count('1'),'high' if a&0xff==0x14 else 'low'),where(R(PC)))
     was=regs.get(a,0); regs[a]=val
     if usb and a==0x1000003c and was&~val&1<<22 and not val>>31: usb.phy_reset()
     if usb and a==0x1000003c and not val>>31: usb.vbus(bool(val>>24&1))
@@ -105,10 +106,11 @@ if '--usb' in sys.argv:
 u.mmio_map(0x10000000,0x100000,rd,0x10000000,wr,0x10000000)
 u.mmio_map(0x13000000,0x500000,rd,0x13000000,wr,0x13000000)
 DIE=('panicf','UIE','exception_handler','cache_error','tlb_refill_handler','system_reboot','power_off')
+patches=[]
 def hook(name,fn):
     if name not in sym: print('no symbol',name); return
     for a in every[name]:
-        if name not in DIE: u.mem_write(P(a),struct.pack('<II',0x03e00008,0))
+        if name not in DIE: u.mem_write(P(a),struct.pack('<II',0x03e00008,0)); patches.append(P(a))
         u.hook_add(UC_HOOK_CODE,lambda uc,a,s,d:fn(),None,a,a)
 # clocks: 576 MHz as on the player
 regs[0x10000010]=0x48000520; regs[0x10000000]=0x42222220
@@ -363,6 +365,18 @@ def onflush(uc,a,sz,d):
     else: flush[0]=1; uc.emu_stop()
 for f in ('commit_discard_idcache','discard_icache'):
     if f in sym: u.hook_add(UC_HOOK_CODE,onflush,None,sym[f],sym[f])
+# The player started itself from the RAM (fiiox5_restart): the same program again, for it is hooked by address
+restarts=[]
+def onstart(uc,a,sz,d):
+    same=bytes(u.mem_read(0x4000,0x1000))==first
+    D_=0x13420000
+    print('  t%d started again: same program %s, irq %s, lcd ctrl %x clock %x, dma on %s, card power %s, 5V %s, msc clocks %x'%(tick,same,'on' if R(UC_MIPS_REG_CP0_STATUS)&1 else 'off',
+        regs.get(0x13050030,0),regs.get(0x10000064,0),[i for i in range(12) if regs.get(D_+(i//6)*0x100+i%6*0x20+0x10,0)&1],bool(acc.get(0x10010510,(0,0))[0]>>7&1),regs.get('5v'),regs.get(0x10000020,0)&0x808))
+    if not same: dead.append('other program'); u.emu_stop(); return
+    for p in patches: u.mem_write(p,struct.pack('<II',0x03e00008,0))
+    regs.pop(0x10002034,None); regs.pop(0x100020e0,None); restarts.append(tick); flush[0]=1; uc.emu_stop()
+first=bytes(u.mem_read(0x4000,0x1000))
+u.hook_add(UC_HOOK_CODE,lambda uc,a,sz,d:onstart(uc,a,sz,d) if not (restarts and restarts[-1]==tick) else None,None,0x80004000,0x80004000)
 def branch(w):
     op=w>>26
     return op in (1,2,3,4,5,6,7,20,21,22,23) or (op==0 and (w&63) in (8,9)) or op==17 and (w>>21&31)==8
@@ -397,7 +411,7 @@ while not dead and time.time()-T0<LIMIT:
     st=R(UC_MIPS_REG_CP0_STATUS)
     if waiting[0]: pc=waiting[0]; waiting[0]=0; Wr(PC,pc); idle+=1
     elif not st&1 or st&6: continue
-    if 'current_tick' in sym and regs.get(0x10002000+0x34) is None and tick==0 and 0x100020e0 not in regs: continue
+    if 'current_tick' in sym and regs.get(0x10002000+0x34) is None and (tick==0 or restarts) and 0x100020e0 not in regs: continue
     if usb:
         for _ in range(USTEP):
             usb.step()
@@ -423,7 +437,7 @@ while not dead and time.time()-T0<LIMIT:
         if cur is None: gaps+=1
     if not step_script(): break
 if otg and otg.sound: print(otg.summary())
-print('end tick',tick,'real %.1f'%(time.time()-T0),'slices',slices,'idle',idle,stats,'pcm',pcm,'stops',gaps,'skipped',skipped,'kicks',kicks,'repeats',repeats[0],'dead',dead,'pc',where(pc))
+print('end tick',tick,'restarts',restarts,'real %.1f'%(time.time()-T0),'slices',slices,'idle',idle,stats,'pcm',pcm,'stops',gaps,'skipped',skipped,'kicks',kicks,'repeats',repeats[0],'dead',dead,'pc',where(pc))
 print('busy in',sorted(hist.items(),key=lambda x:-x[1])[:8])
 print('unknown regs',{hex(a):c for a,c in sorted(unknown.items(),key=lambda x:-x[1])[:12]})
 shot('last')

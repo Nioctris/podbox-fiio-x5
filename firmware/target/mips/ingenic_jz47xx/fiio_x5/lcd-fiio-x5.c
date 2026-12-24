@@ -1376,11 +1376,14 @@ static bool lcd_dma_set_clock(unsigned int divider)
 /* Use the controller from the start as the boot loader left it, except for the
  * clock: with the one of the stock firmware a frame takes 14 ms instead of 25,
  * less than a scan of the panel. */
+static uint32_t lcd_boot_clock;
+
 static bool lcd_dma_autostart(void)
 {
     if (!lcd_dma_preconfigured())
         return false;
 
+    lcd_boot_clock = REG_CPM_LPCDR;
     lcd_dma_controller_init();
     lcd_bus = LCD_BUS_SLCD;
     if (panel_power_on())
@@ -1505,6 +1508,23 @@ static bool lcd_dma_update_locked(int x, int y, int width, int height,
 }
 
 static void *lcd_screen_address(int x, int y);
+
+/* For another start of the player: the controller stops reading the RAM and is
+ * left as the boot loader leaves it, with its clock running. */
+void fiiox5_lcd_quiet(void)
+{
+    mutex_lock(&lcd_mutex);
+    if (!lcd_asleep && lcd_bus == LCD_BUS_DMA)
+        (void)lcd_dma_wait();
+    __gpio_mask_irq(LCD_FRAME_MARK);
+    lcd_sync_pending = false;
+    REG_LCD_CTRL &= ~LCD_CTRL_ENA;
+    if (lcd_boot_clock)
+    {
+        REG_CPM_LPCDR = lcd_boot_clock;
+        udelay(100);
+    }
+}
 
 /* The stock firmware's order (0x800227b0): display off, supply off, and the
  * bus as inputs so that it does not feed the panel. */
