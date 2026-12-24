@@ -29,8 +29,9 @@ Your music can be on either card.
 ## Updating
 
 Copy both over the old ones; your settings, library and playlists stay. You can do it from the
-player: choose **USB: Files** in the main menu, copy, eject, press **Back**, then hold
-**Shortcuts and Power** to restart into the new version.
+player: choose **USB: Files** in the main menu, copy, eject, press **Back**, then choose
+**System → Restart PodBox**. Builds before 39 do not have that: hold **Shortcuts and Power** instead,
+and keep Shortcuts held until the player starts.
 
 ## Removing
 
@@ -40,5 +41,4 @@ the card, delete `factory.x5` and `.rockbox`.
 ## If it hangs
 
 Hold **Select, Shortcuts and Back** together for a second: the player stops and waits for a
-computer in a recovery mode (hwstub). That always works
-unless the processor itself has stopped; then only an empty battery ends it.
+computer in a recovery mode (hwstub). If that does nothing, press **RESET**.

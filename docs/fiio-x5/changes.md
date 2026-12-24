@@ -7,6 +7,7 @@ changes are in [`docs/podbox/upgrade-notes.md`](../podbox/upgrade-notes.md).
 - System → Restart PodBox starts it again without the Shortcuts button: `factory.x5` is loaded into the
   RAM and started from there, with no reset. An update restarts that way too, both times. Reboot still
   is a reset, and leads to the stock firmware unless Shortcuts is held.
+- Runs on the player; there, the restart from the menu was tried, that of an update not yet.
 
 **38**
 - An update that appears on the drive while it is plugged in is found.

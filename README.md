@@ -41,7 +41,7 @@ Checked on the player:
 - the interface at up to 62 frames a second, in step with the panel;
 - USB Files, a USB DAC (16-bit, up to 96 kHz, asynchronous), charging only, and a debug port;
 - the **vinyl** theme, a record that turns with the cover on its label;
-- power-off, reboot, and switching the screen, the USB transceiver and the audio path off when
+- power-off, reboot, a restart into PodBox from its menu, and switching the screen, the USB transceiver and the audio path off when
   they are not needed.
 
 Tried in the emulator so far: the games at the full width of the screen, steered with the wheel,
